@@ -880,6 +880,8 @@ export type WfCardMeta = {
   /** 秒 */
   updatedAt?: number;
   usage?: string;
+  /** 干活的会话导不进 Lody 时的说明（如 Cursor 卡） */
+  noImport?: string;
 };
 
 export type SessionMeta = {

@@ -432,6 +432,8 @@ export interface SessionChatInputAreaProps {
   availableCommands?: AcpCommandSummary[];
   /** False while this retained composer is hidden behind another session tab. */
   commandsEnabled?: boolean;
+  /** wf 管的会话：说明这里说的话交给 wf，不直接发给模型（监工 P1-7） */
+  wfNotice?: string | null;
   freeTurnLimitNotice?: {
     current: number;
     limit: number;
@@ -508,6 +510,7 @@ export const SessionChatInputArea = memo(
       availableCommands,
       commandsEnabled = true,
       freeTurnLimitNotice,
+      wfNotice,
       queueDisplay,
       mcp,
       skipNextViewportResizeAutoScrollRef,
@@ -2705,6 +2708,11 @@ export const SessionChatInputArea = memo(
           {queueDisplay ? <div className="pb-2">{queueDisplay}</div> : null}
           {externalHistorySyncNode}
           {freeTurnLimitNoticeNode}
+          {wfNotice ? (
+            <div className="mb-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-950 dark:text-sky-100">
+              {wfNotice}
+            </div>
+          ) : null}
           {attachmentAddEnabled ? (
             <input
               ref={attachmentInputRef}

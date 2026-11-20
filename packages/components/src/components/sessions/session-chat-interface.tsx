@@ -56,6 +56,7 @@ import { MessageQueueDisplay, shouldRequestNativeQueueSteer } from './message-qu
 import { useTranslation } from 'react-i18next';
 import { useRouter } from '@tanstack/react-router';
 import { toast } from 'sonner';
+import { useSendCommand } from '@/components/jiangong/wf-command';
 import type {
   LocalProjectId,
   MessageContent,
@@ -293,6 +294,21 @@ import {
 } from '@/ui/alert-dialog';
 import { resolveSessionHtmlAttachmentAction } from './session-html-attachment-action';
 
+/** wf 会话聊天框上方的说明：长官在这里说的话去哪了。 */
+function wfNoticeText(wf: WfCardMeta): string {
+  const how =
+    wf.status === 'running'
+      ? '这张卡 wf 正在跑。你在这里说的话不直接发给模型：wf 先停稳，再带着你的原话接着做（半分钟内生效）。'
+      : '这是 wf 的卡。你在这里说的话交给 wf：带着你的原话接着做，做完照常验收、回传项目经理。';
+  const where =
+    wf.role === '写手'
+      ? '这里是写手会话，干活的是执行会话；你的话照样交给这张卡。'
+      : wf.role?.startsWith('分块')
+        ? '分块已经合回主卡，你的话交给主卡接着做。'
+        : '';
+  return [how, where, wf.noImport ?? ''].filter(Boolean).join(' ');
+}
+
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === 'string') return err;
@@ -377,7 +393,7 @@ import {
   getDurationSinceMs,
   getPerformanceNowMs,
 } from '@/lib/posthog-analytics';
-import { isAskUserQuestionPermissionMeta, type AnalyticsOutcome } from '@lody/shared';
+import { isAskUserQuestionPermissionMeta, type AnalyticsOutcome, type WfCardMeta } from '@lody/shared';
 import { collectPendingScheduledTasksFromHistory, type PendingScheduledTask } from '@lody/shared';
 import { buildAuthorFixPrompt } from '@lody/shared';
 import { ACP_PLAN_PERMISSION_MODE_ID } from '@lody/shared';
@@ -2219,6 +2235,14 @@ export const SessionChatInterface = memo(
       >
     >(new Map());
     const isArchivedSession = session.isArchived === true;
+    // P1-7：wf 管的会话（监工同步程序写了 meta.wf）里说的话不直接发给模型——后台 wf 可能正在用同一个会话，
+    // 而且同步程序会用 wf 的记录整段替换这个会话。改成交给 wf：在跑的先停稳，再带着长官原话续跑。
+    const wfManaged = session.wf?.card && !String(session.id).startsWith('wf-card-') ? session.wf : null;
+    const sendWfCommand = useSendCommand();
+    const inputAreaSession = useMemo(
+      () => (wfManaged && session.isArchived ? { ...session, isArchived: false } : session),
+      [session, wfManaged]
+    );
     const [pendingGoalCommand, setPendingGoalCommand] = useState<{
       threadId: string;
       command: GoalCommand;
@@ -3783,6 +3807,24 @@ export const SessionChatInterface = memo(
         if (normalized.length === 0) {
           return false;
         }
+        if (wfManaged) {
+          const text = normalized
+            .flatMap((b) => (b.type === 'text' ? [b.text] : []))
+            .join('\n')
+            .trim();
+          if (!text) {
+            toast.error('这是 wf 的会话，只能把文字交给 wf；图片和文件请发给项目经理');
+            return false;
+          }
+          if (normalized.some((b) => b.type !== 'text')) {
+            toast.warning('图片和文件没转过去：wf 续跑只收文字');
+          }
+          return await sendWfCommand(
+            session.machineId,
+            wfManaged.status === 'running' ? '停下按你的话改' : '交给 wf 接着做',
+            { action: 'redirect', card: wfManaged.card, text, from: 'chat' }
+          );
+        }
 
         const turnModeId =
           options?.modeIdOverride !== undefined ? options.modeIdOverride : selectedModeId;
@@ -3896,6 +3938,9 @@ export const SessionChatInterface = memo(
         return accepted;
       },
       [
+        wfManaged,
+        sendWfCommand,
+        session.machineId,
         captureSessionEvent,
         configOptionValues,
         directDispatchInputBlocks,
@@ -5896,7 +5941,8 @@ export const SessionChatInterface = memo(
                   ) : (
                     <SessionChatInputArea
                       ref={inputAreaRef}
-                      session={session}
+                      session={inputAreaSession}
+                      wfNotice={wfManaged ? wfNoticeText(wfManaged) : null}
                       sessionLocalProjectRootPath={resolvedLocalProjectMeta?.rootPath ?? null}
                       isMachineRemoved={isMachineRemoved}
                       isAgentBusy={isAgentBusy}
