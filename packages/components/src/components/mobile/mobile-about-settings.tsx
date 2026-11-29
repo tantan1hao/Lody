@@ -16,6 +16,7 @@ import { JoinCommunityButton } from '@/components/settings/join-community-dialog
 import { openExternalUrl } from '@/lib/native-browser';
 import { getIpcServices } from '@/lib/electron-ipc-client';
 import { getDownloadPageUrl, getWebsiteUrl } from '@/lib/lody-urls';
+import { useAppCapability } from '@/lib/app-platform';
 import { LODY_APP_INFO_UPDATED_EVENT, readNativeAppInfo } from '@/lib/native-app-info';
 import {
   MobileSettingsRow,
@@ -122,6 +123,7 @@ export function MobileAboutSettings() {
   const [inboxBetaEnabled, setInboxBetaEnabled] = useAtom(inboxBetaEnabledAtom);
   const [revealTaps, setRevealTaps] = useState(0);
   const updaterState = useElectronUpdaterState();
+  const helpLinksAvailable = useAppCapability('helpLinks');
   const [isInstalling, setIsInstalling] = useState(false);
   const [nativeAppVersion, setNativeAppVersion] = useState<string | null>(() =>
     readNativeAppVersion()
@@ -207,19 +209,23 @@ export function MobileAboutSettings() {
 
       <MobileSettingsSection title={t('settings.about.linksTitle', 'Links')}>
         <MobileSettingsRowGroup>
-          <MobileSettingsRow label={t('settings.about.community', 'Community')}>
-            <JoinCommunityButton />
-          </MobileSettingsRow>
-          <MobileSettingsRow
-            label={t('settings.about.downloadApps', 'Download apps')}
-            onClick={handleOpenDownloadPage}
-            trailing={<ExternalLink className="h-4 w-4" />}
-          />
-          <MobileSettingsRow
-            label={t('settings.about.website', 'Website')}
-            onClick={handleOpenWebsite}
-            trailing={<ExternalLink className="h-4 w-4" />}
-          />
+          {helpLinksAvailable ? (
+            <>
+              <MobileSettingsRow label={t('settings.about.community', 'Community')}>
+                <JoinCommunityButton />
+              </MobileSettingsRow>
+              <MobileSettingsRow
+                label={t('settings.about.downloadApps', 'Download apps')}
+                onClick={handleOpenDownloadPage}
+                trailing={<ExternalLink className="h-4 w-4" />}
+              />
+              <MobileSettingsRow
+                label={t('settings.about.website', 'Website')}
+                onClick={handleOpenWebsite}
+                trailing={<ExternalLink className="h-4 w-4" />}
+              />
+            </>
+          ) : null}
           {/* Dialog is self-contained (renders its own DialogTrigger button); we
              keep the trigger button in the row's right slot rather than making
              the entire row tappable so the dialog's controlled-open state stays

@@ -29,6 +29,7 @@ import {
   MonitorSmartphone,
   Plus,
   Search,
+  Radar,
   Settings,
   X,
 } from 'lucide-react';
@@ -467,6 +468,8 @@ export type MobileHomeScreenProps = {
   /** Fires when the gear chip in the top header is tapped. Navigates to
      the settings surface. */
   onSettingsOpen?: () => void;
+  /** 手机首页顶栏的「监工」入口；不传就不显示。 */
+  onJiangongOpen?: () => void;
   /** Fires when the standalone new-conversation chip in the bottom dock
      is tapped. Optional — when omitted the chip is not rendered. */
   onNewChat?: () => void;
@@ -1276,6 +1279,7 @@ export function MobileHomeScreen({
   onChatRestore,
   onChatPermanentDelete,
   onSettingsOpen,
+  onJiangongOpen,
   onNewChat,
   onDownloadClient,
   showArchived = false,
@@ -1518,6 +1522,12 @@ export function MobileHomeScreen({
                   onClick={() => setAddMenuOpen(true)}
                 >
                   <Plus className="h-5 w-5 text-current" aria-hidden="true" strokeWidth={1.75} />
+                </GlassIconButton>
+              ) : null}
+
+              {onJiangongOpen ? (
+                <GlassIconButton label="监工" onClick={onJiangongOpen}>
+                  <Radar className="h-5 w-5 text-current" aria-hidden="true" strokeWidth={1.75} />
                 </GlassIconButton>
               ) : null}
 

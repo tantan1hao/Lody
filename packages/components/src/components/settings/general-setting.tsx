@@ -115,6 +115,7 @@ function useElectronEnabledSetting(
 export function GeneralSettingsComponent() {
   const { t } = useTranslation();
   const githubIntegrationAvailable = useAppCapability('githubIntegration');
+  const experimentalFeaturesAvailable = useAppCapability('experimentalFeatures');
   const postHog = usePostHog();
   const user = useAtomValue(userAtom);
   const [electronCompletionNotificationsEnabled, setElectronCompletionNotificationsEnabled] =
@@ -918,7 +919,7 @@ export function GeneralSettingsComponent() {
 
         <AutoExternalAgentHistorySection />
 
-        <ExperimentalFeaturesSection />
+        {experimentalFeaturesAvailable ? <ExperimentalFeaturesSection /> : null}
 
         {isElectron && (
           <div id="path-launchers" className="scroll-mt-24">

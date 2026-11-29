@@ -1313,7 +1313,7 @@ function NodeInspector({
               <StepList steps={w.cardSteps} now={now} />
             </div>
           ) : (
-            <div className="text-[11.5px] text-muted-foreground">无导入会话</div>
+            <div className="text-[11.5px] text-muted-foreground">{w.noImport || '无导入会话'}</div>
           )}
         </div>
 

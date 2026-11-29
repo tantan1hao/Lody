@@ -1385,6 +1385,10 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const [sidebarSearchQuery, setSidebarSearchQuery] = useState('');
   const searchActive = sidebarQueryIsActive(sidebarSearchQuery);
   const multiWorkspaceAvailable = useAppCapability('multiWorkspace');
+  const agentRolesAvailable = useAppCapability('agentRoles');
+  const helpLinksAvailable = useAppCapability('helpLinks');
+  const bugReportAvailable = useAppCapability('bugReport');
+  const updateBannerAvailable = useAppCapability('updateBanner');
   const { openSettings } = useOpenSettings();
 
   const user = useAtomValue(userAtom);
@@ -1422,7 +1426,10 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     setMobileDrawerOpen(false);
   }, [isMobile, setMobileDrawerOpen]);
 
-  const updateBanner = useMemo(() => readUpdateBannerState(updaterState), [updaterState]);
+  const updateBanner = useMemo(
+    () => (updateBannerAvailable ? readUpdateBannerState(updaterState) : null),
+    [updateBannerAvailable, updaterState]
+  );
   // The changelog follows the language the UI actually rendered in, which is
   // i18next's resolved language rather than the stored preference.
   const resolvedLanguage = i18n.resolvedLanguage;
@@ -3216,10 +3223,13 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         onTasksClicked={handleTasksClicked}
         onNewTaskClicked={handleNewTaskClicked}
         showTasks={tasksEnabled}
-        onDocsClicked={handleDocsClicked}
-        onJoinCommunityClicked={handleJoinCommunityClicked}
-        onFeedbackClicked={handleFeedbackClicked}
-        onBugReportClicked={handleBugReportClicked}
+        onDocsClicked={helpLinksAvailable ? handleDocsClicked : undefined}
+        onJoinCommunityClicked={helpLinksAvailable ? handleJoinCommunityClicked : undefined}
+        onFeedbackClicked={helpLinksAvailable ? handleFeedbackClicked : undefined}
+        onBugReportClicked={
+          helpLinksAvailable && bugReportAvailable ? handleBugReportClicked : undefined
+        }
+        showNewGroup={agentRolesAvailable}
         onSettingsClicked={handleSettingsClicked}
         onInviteClicked={handleInviteClicked}
         onLinkRepoClicked={handleLinkRepoClicked}

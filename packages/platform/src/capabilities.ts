@@ -35,6 +35,16 @@ export const PLATFORM_CAPABILITIES = [
   'telemetry',
   /** Official hosted `/session-images` upload and download. */
   'officialAttachments',
+  /** Agent Role library and Agent Role group-chat rooms (sidebar New group, Settings → Agent Roles). */
+  'agentRoles',
+  /** Links to the hosted product: docs, community, feedback, download page, website. */
+  'helpLinks',
+  /** "Add GitHub repository" entry points that lead to the GitHub integration settings. */
+  'githubRepos',
+  /** In-app update banner backed by the official release feed. */
+  'updateBanner',
+  /** Settings → Experimental features (Review agent). */
+  'experimentalFeatures',
 ] as const;
 
 export type PlatformCapability = (typeof PLATFORM_CAPABILITIES)[number];

@@ -579,6 +579,7 @@ function WorkspaceChatLanding({
   const workspaceRuntime = useAtomValue(runtimeAtom);
   const postHog = usePostHog();
   const multiWorkspaceAvailable = useAppCapability('multiWorkspace');
+  const githubReposAvailable = useAppCapability('githubRepos');
   const managedMachineEnrollment = useAppCapability('managedMachineEnrollment');
   const selfHostedConfig = useSelfHostedConfig();
   const currentUser = useAtomValue(userAtom);
@@ -6375,7 +6376,7 @@ function WorkspaceChatLanding({
           selectedProjectsSubTab={selectedProjectsSubTab}
           onProjectsSubTabSelect={handleMobileHomeProjectsSubTabSelect}
           onAddLocalProject={() => openAddProjectDialog()}
-          onAddGitHubRepository={handleConnectGitRepo}
+          onAddGitHubRepository={githubReposAvailable ? handleConnectGitRepo : undefined}
           localProjects={mobileHomeLocalProjects}
           recentLocalProjects={mobileHomeRecentLocalProjects}
           githubRepositories={mobileHomeGitHubRepositories}
@@ -6533,6 +6534,12 @@ function WorkspaceChatLanding({
           onSettingsOpen={() => {
             void navigate({
               to: '/$workspaceName/settings',
+              params: { workspaceName: workspaceSlug },
+            });
+          }}
+          onJiangongOpen={() => {
+            void navigate({
+              to: '/$workspaceName/jiangong',
               params: { workspaceName: workspaceSlug },
             });
           }}

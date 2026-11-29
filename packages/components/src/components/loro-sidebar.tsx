@@ -266,6 +266,8 @@ export interface LoroSidebarProps {
   onJoinCommunityClicked?: () => void;
   onFeedbackClicked?: () => void;
   onBugReportClicked?: () => void;
+  /** Hide the Agent Role group-chat entry when the platform has no Agent Roles. */
+  showNewGroup?: boolean;
   onChatScopeChanged?: (scope: LoroSidebarChatScope) => void;
   onWidthChange?: (width: number) => void;
   /**
@@ -701,6 +703,7 @@ export const LoroSidebar = memo(function LoroSidebar({
   onJoinCommunityClicked,
   onFeedbackClicked,
   onBugReportClicked,
+  showNewGroup = true,
   onWidthChange,
   collapsed = false,
   onRequestCollapse,
@@ -1048,9 +1051,11 @@ export const LoroSidebar = memo(function LoroSidebar({
             icon={<SquarePen className="h-4 w-4" />}
             onClick={onHomeClicked}
           />
-          <div className="px-1">
-            <CreateGroupChatButton />
-          </div>
+          {showNewGroup ? (
+            <div className="px-1">
+              <CreateGroupChatButton />
+            </div>
+          ) : null}
           {/* Tasks sits with New Chat rather than in the bottom icon rail: it is a
              primary destination, and the rail reads as utilities (docs, feedback,
              settings). Still gated — see `showTasks`. */}
@@ -1308,31 +1313,41 @@ export const LoroSidebar = memo(function LoroSidebar({
               <Settings className="h-4 w-4" />
             </IconButton>
 
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <IconButton label="Help">
-                  <CircleHelp className="h-4 w-4" />
-                </IconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="start" className="min-w-[140px]">
-                <DropdownMenuItem onSelect={() => onDocsClicked?.()}>
-                  <BookOpen className="h-4 w-4" />
-                  {mergedLabels.docs}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onJoinCommunityClicked?.()}>
-                  <Users className="h-4 w-4" />
-                  {mergedLabels.joinCommunity}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onFeedbackClicked?.()}>
-                  <MessageSquareMore className="h-4 w-4" />
-                  {mergedLabels.feedback}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onBugReportClicked?.()}>
-                  <Bug className="h-4 w-4" />
-                  {mergedLabels.bugReport}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {onDocsClicked || onJoinCommunityClicked || onFeedbackClicked || onBugReportClicked ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton label="Help">
+                    <CircleHelp className="h-4 w-4" />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" className="min-w-[140px]">
+                  {onDocsClicked ? (
+                    <DropdownMenuItem onSelect={() => onDocsClicked?.()}>
+                      <BookOpen className="h-4 w-4" />
+                      {mergedLabels.docs}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onJoinCommunityClicked ? (
+                    <DropdownMenuItem onSelect={() => onJoinCommunityClicked?.()}>
+                      <Users className="h-4 w-4" />
+                      {mergedLabels.joinCommunity}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onFeedbackClicked ? (
+                    <DropdownMenuItem onSelect={() => onFeedbackClicked?.()}>
+                      <MessageSquareMore className="h-4 w-4" />
+                      {mergedLabels.feedback}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onBugReportClicked ? (
+                    <DropdownMenuItem onSelect={() => onBugReportClicked?.()}>
+                      <Bug className="h-4 w-4" />
+                      {mergedLabels.bugReport}
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
 
             <IconButton label="Archive" active={activeNav === 'archive'} onClick={onArchiveClicked}>
               <Archive className="h-4 w-4" />

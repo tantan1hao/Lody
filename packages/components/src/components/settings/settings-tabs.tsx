@@ -137,6 +137,7 @@ export const SETTINGS_TAB_CONFIGS: SettingsTabConfig[] = [
     labelKey: 'settings.tabs.agentRoles',
     descriptionKey: 'settings.categories.agentRoles.description',
     icon: UserRoundCog,
+    capability: 'agentRoles',
     path: '/$workspaceName/settings/agent-roles',
   },
   {
