@@ -2804,7 +2804,8 @@ const UserMessageRowView = ({
 
   return (
     <div className={cn('flex w-full flex-row-reverse', isMobile ? 'gap-2 pl-7' : 'gap-2.5')}>
-      <div className="mt-0.5 shrink-0 text-muted-foreground">
+      {/* ChatGPT 风：用户消息只留右对齐灰气泡，头像隐藏（代码保留）。 */}
+      <div className="mt-0.5 hidden shrink-0 text-muted-foreground">
         <UserAvatar user={user} className={cn(isMobile ? 'h-7 w-7' : 'h-8 w-8')} showIcon />
       </div>
       <div
@@ -2813,7 +2814,15 @@ const UserMessageRowView = ({
           isMobile ? 'max-w-[min(100%,28rem)] gap-1' : 'max-w-[80%] gap-1.5 sm:max-w-[70%]'
         )}
       >
-        <div className="flex flex-row-reverse items-center gap-1.5 text-[11px] text-muted-foreground">
+        <div
+          className={cn(
+            'flex flex-row-reverse items-center gap-1.5 text-[11px] text-muted-foreground',
+            /* 已送达时时间和对勾只在悬停时出现；没送达 / 排队中一直显示。 */
+            isDelivered && !isUndelivered && !isPendingApply
+              ? 'opacity-0 transition-opacity group-hover/usermsg:opacity-100 group-focus-within/usermsg:opacity-100'
+              : ''
+          )}
+        >
           {timestampLabel ? <span className="tabular-nums">{timestampLabel}</span> : null}
           {isUndelivered ? (
             onResendUndelivered ? (
@@ -5122,7 +5131,7 @@ const UserPlainTextBlock = ({
 
   return (
     <div className="flex max-w-full justify-end sm:pl-2">
-      <div className="min-w-0 max-w-full rounded-[1.15rem] border border-foreground/[0.08] bg-foreground/[0.05] px-3.5 py-2 sm:rounded-2xl sm:px-4 sm:py-2.5">
+      <div className="min-w-0 max-w-full rounded-bubble bg-bubble px-4 py-2.5">
         <div
           className={cn(
             // overflow-wrap:anywhere (not break-words) is load-bearing: only `anywhere`

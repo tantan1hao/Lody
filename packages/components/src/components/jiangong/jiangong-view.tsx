@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useAtom, useAtomValue } from 'jotai';
 import { useRouter } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
-import { Archive, Minus, PanelLeft, Plus, Trash2 } from 'lucide-react';
+import { Archive, Minus, PanelLeft, Plus, Radar, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getMachineRoomId, getSessionRoomId, type SessionMeta, type WfCardMeta, type WfHoldInfo } from '@lody/shared';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
@@ -85,56 +85,58 @@ const CARD_W = 540;
 /** 同一个发起人下面，卡按这个顺序排：等你 → 在跑 → 没过 → 通过 → 已停 */
 const TONE_ORDER: Tone[] = ['wait', 'warn', 'run', 'bad', 'ok', 'off'];
 
-export const TONE_STYLE: Record<Tone, { bar: string; card: string; badge: string; dot: string }> = {
+export const TONE_STYLE: Record<Tone, { bar: string; card: string; badge: string; dot: string; ink: string }> = {
+  // 配色只用状态 token：在跑=琥珀，等你=黑底白字（要你动手），没验全=琥珀，没过=红，通过=绿。
+  // 卡片本身一律白底细边，状态只落在小字和圆点上（v3 稿的 .rc）。
   run: {
-    bar: 'bg-blue-500',
-    card: 'border-blue-300 bg-blue-50/40 dark:bg-blue-950/20 shadow-[0_0_0_1px_rgba(59,130,246,0.15)]',
-    badge: 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-200',
-    dot: 'bg-blue-500 animate-pulse',
+    bar: 'bg-status-running',
+    card: 'border-border bg-card',
+    badge: 'bg-status-running-bg text-status-running',
+    dot: 'bg-status-running animate-pulse',
+    ink: 'text-status-running',
   },
   wait: {
-    bar: 'bg-amber-500',
-    card: 'border-amber-300 bg-amber-50 dark:bg-amber-950/25',
-    badge: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200',
-    dot: 'bg-amber-500',
+    bar: 'bg-foreground',
+    card: 'border-foreground/30 bg-card',
+    badge: 'bg-primary text-primary-foreground',
+    dot: 'bg-primary-foreground',
+    ink: 'text-foreground',
   },
   warn: {
-    bar: 'bg-orange-500',
-    card: 'border-orange-300 bg-orange-50/70 dark:bg-orange-950/25',
-    badge: 'bg-orange-100 text-orange-800 dark:bg-orange-900/50 dark:text-orange-200',
-    dot: 'bg-orange-500',
+    bar: 'bg-status-warning',
+    card: 'border-border bg-card',
+    badge: 'bg-status-running-bg text-status-warning',
+    dot: 'bg-status-warning',
+    ink: 'text-status-warning',
   },
   bad: {
-    bar: 'bg-red-500',
-    card: 'border-red-200 bg-red-50/70 dark:bg-red-950/25',
-    badge: 'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200',
-    dot: 'bg-red-500',
+    bar: 'bg-status-fail',
+    card: 'border-border bg-card',
+    badge: 'bg-status-fail-bg text-status-fail',
+    dot: 'bg-status-fail',
+    ink: 'text-status-fail',
   },
   ok: {
-    bar: 'bg-emerald-500',
-    card: 'border-border bg-background',
-    badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-200',
-    dot: 'bg-emerald-500',
+    bar: 'bg-status-pass',
+    card: 'border-border bg-card',
+    badge: 'bg-status-pass-bg text-status-pass',
+    dot: 'bg-status-pass',
+    ink: 'text-status-pass',
   },
   off: {
     bar: 'bg-muted-foreground/30',
-    card: 'border-border bg-background opacity-75',
+    card: 'border-border bg-card opacity-75',
     badge: 'bg-muted text-muted-foreground',
     dot: 'bg-muted-foreground/40',
+    ink: 'text-muted-foreground',
   },
 };
 
-const KIND_STYLE: Record<string, string> = {
-  实施: 'border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300',
-  验收: 'border-violet-200 text-violet-700 dark:border-violet-800 dark:text-violet-300',
-  集成: 'border-teal-200 text-teal-700 dark:border-teal-800 dark:text-teal-300',
-};
-
 export const HARNESS_STYLE: Record<string, string> = {
-  Codex: 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900',
-  Grok: 'bg-zinc-600 text-white',
-  Antigravity: 'bg-sky-600 text-white',
-  Cursor: 'bg-stone-500 text-white',
+  Codex: 'bg-gray-button text-foreground',
+  Grok: 'bg-gray-button text-foreground',
+  Antigravity: 'bg-gray-button text-foreground',
+  Cursor: 'bg-gray-button text-foreground',
 };
 
 function isSessionUnread(session: SessionMeta): boolean {
@@ -696,7 +698,7 @@ function OwnerBadge({ group, compact }: { group: OwnerGroup; compact?: boolean }
         compact ? 'w-full px-2.5 py-2' : 'w-full px-3 py-2.5 md:w-[200px]'
       )}
     >
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-purple-100 text-sm font-semibold text-purple-700 dark:bg-purple-900/40 dark:text-purple-200">
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-muted-foreground  ">
         {group.owner.slice(0, 1)}
       </div>
       <div className="min-w-0">
@@ -704,17 +706,17 @@ function OwnerBadge({ group, compact }: { group: OwnerGroup; compact?: boolean }
         <div className="text-[11px] text-muted-foreground">
           {t('jiangong.ownerCount', '{{count}} 张卡', { count: countCards(group.cards) })}
           {group.waiting ? (
-            <span className="font-medium text-amber-600"> · {t('jiangong.ownerWaiting', '{{count}} 个等你', { count: group.waiting })}</span>
+            <span className="font-medium text-status-warning"> · {t('jiangong.ownerWaiting', '{{count}} 个等你', { count: group.waiting })}</span>
           ) : null}
           {group.running ? (
-            <span className="text-blue-600"> · {t('jiangong.ownerRunning', '{{count}} 个在跑', { count: group.running })}</span>
+            <span className="text-status-running"> · {t('jiangong.ownerRunning', '{{count}} 个在跑', { count: group.running })}</span>
           ) : null}
           {group.cbFail ? (
-            <span className="font-semibold text-red-600"> · {group.cbFail} 个回传没送到</span>
+            <span className="font-semibold text-status-fail"> · {group.cbFail} 个回传没送到</span>
           ) : null}
-          {group.warn ? <span className="text-orange-600"> · {group.warn} 个没验全</span> : null}
+          {group.warn ? <span className="text-status-warning"> · {group.warn} 个没验全</span> : null}
           {group.bad ? (
-            <span className="text-red-600"> · {t('jiangong.ownerBad', '{{count}} 个没过', { count: group.bad })}</span>
+            <span className="text-status-fail"> · {t('jiangong.ownerBad', '{{count}} 个没过', { count: group.bad })}</span>
           ) : null}
         </div>
       </div>
@@ -787,9 +789,9 @@ function JiangongCard({
           if (e.key === 'Enter') onOpen(item.main.session.id);
         }}
         className={cn(
-          'group/jgcard relative flex cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border py-1 pl-2.5 pr-1.5 text-[12px] transition-colors hover:border-blue-400',
+          'group/jgcard relative flex cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border py-1 pl-2.5 pr-1.5 text-[12px] transition-colors hover:border-status-running/40',
           style.card,
-          current && 'ring-2 ring-blue-500 ring-offset-1 ring-offset-background'
+          current && 'ring-2 ring-status-running ring-offset-1 ring-offset-background'
         )}
       >
         <span className={cn('absolute inset-y-0 left-0 w-1', style.bar)} aria-hidden />
@@ -801,16 +803,16 @@ function JiangongCard({
           <span className="shrink-0 rounded border border-dashed px-1 text-[10px] text-muted-foreground">无会话</span>
         ) : null}
         {isWriterRole(item.main.wf.role) ? (
-          <span className="shrink-0 rounded bg-fuchsia-600 px-1 text-[10px] font-semibold text-white">✍</span>
+          <span className="shrink-0 rounded bg-foreground/80 px-1 text-[10px] font-semibold text-background">✍</span>
         ) : null}
         <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
         {wf.cbFail ? (
-          <span className="shrink-0 rounded bg-red-600 px-1 text-[10px] font-semibold text-white" title="回传没送到项目经理">
+          <span className="shrink-0 rounded bg-status-fail px-1 text-[10px] font-semibold text-background" title="回传没送到项目经理">
             回传
           </span>
         ) : null}
         {item.unread && !item.running ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-blue-600" title="还没打开看过" />
+          <span className="h-2 w-2 shrink-0 rounded-full bg-status-running" title="还没打开看过" />
         ) : null}
         {onArchive && !item.running ? (
           <button
@@ -829,6 +831,17 @@ function JiangongCard({
       </div>
     );
   }
+  // 整页版：照 v3 稿的结果卡（.rc）——左边 34px 图标方格，标题 + 一行状态小字，
+  // 右边「打开」描边胶囊；下面每个会话一行，右侧是它的状态。
+  const metaBits = [
+    item.card,
+    wf.harness,
+    ...shortBits,
+    wf.kind,
+    item.rel ? `↳ ${item.rel}` : '',
+    wf.reviewFixes ? `返修 ${wf.reviewFixes} 次` : '',
+    item.waitsFor.length ? `等 ${item.waitsFor.length} 张` : '',
+  ].filter(Boolean);
   return (
     <div
       data-jg-card
@@ -845,154 +858,87 @@ function JiangongCard({
         if (e.key === 'Enter') onOpen(item.main.session.id);
       }}
       className={cn(
-        'group/jgcard relative cursor-pointer overflow-hidden border transition-colors hover:border-blue-400',
-        compact ? 'rounded-lg py-1.5 pl-3 pr-2' : 'w-full max-w-[540px] rounded-xl py-2.5 pl-4 pr-3',
+        'group/jgcard relative w-full max-w-[540px] cursor-pointer overflow-hidden rounded-card border transition-colors hover:border-foreground/25',
         style.card,
-        current && 'ring-2 ring-blue-500 ring-offset-1 ring-offset-background'
+        current && 'ring-2 ring-foreground/30 ring-offset-1 ring-offset-background'
       )}
     >
-      <span className={cn('absolute inset-y-0 left-0', compact ? 'w-1' : 'w-1.5', style.bar)} aria-hidden />
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-3 py-3 pl-3.5 pr-3">
         <span
-          className={cn(
-            'inline-flex shrink-0 items-center gap-1 rounded-md font-semibold',
-            compact ? 'px-1 py-px text-[10px]' : 'px-1.5 py-0.5 text-[11px]',
-            style.badge
-          )}
+          className="relative grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] border border-border text-muted-foreground"
+          aria-hidden
         >
-          <span className={cn('h-1.5 w-1.5 rounded-full', style.dot)} />
-          <span title={wf.unverified && wf.unverifiedWhy ? '没验全：' + wf.unverifiedWhy : undefined}>
-            {wf.label ?? wf.status}
-          </span>
+          <Radar className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          {item.unread && !item.running ? (
+            <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-card bg-foreground" />
+          ) : null}
         </span>
-        {item.rel ? (
-          <span
-            className={cn(
-              'shrink-0 rounded-md bg-muted text-muted-foreground',
-              compact ? 'px-1 text-[10px]' : 'px-1.5 py-0.5 text-[11px]'
-            )}
-          >
-            ↳ {item.rel}
-          </span>
-        ) : null}
-        {item.noSession ? (
-          <span
-            className="shrink-0 rounded-md border border-dashed px-1.5 py-0.5 text-[11px] text-muted-foreground"
-            title="这张卡在 Lody 里没有会话：还在排队、还没开工，或 wf 自己做完的"
-          >
-            无会话
-          </span>
-        ) : null}
-        {isWriterRole(item.main.wf.role) ? (
-          item.running ? (
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14.5px] font-medium leading-[1.3] text-foreground">{title}</div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-x-1.5 text-[13px] leading-[1.35] text-muted-foreground">
             <span
-              className="shrink-0 rounded-md bg-fuchsia-600 px-1.5 py-0.5 text-[11px] font-semibold text-white"
-              title="还在写手阶段：写手在写这张卡的指令，执行会话还没开始"
+              className={cn('inline-flex shrink-0 items-center gap-1 font-medium', style.ink)}
+              title={wf.unverified && wf.unverifiedWhy ? '没验全：' + wf.unverifiedWhy : undefined}
             >
-              ✍写手中
+              {item.running ? <span className={cn('h-1.5 w-1.5 rounded-full', style.dot)} /> : null}
+              {wf.label ?? wf.status}
             </span>
-          ) : (
-            <span
-              className="shrink-0 rounded-md border border-fuchsia-300 bg-fuchsia-50 px-1.5 py-0.5 text-[11px] font-semibold text-fuchsia-700 dark:border-fuchsia-800 dark:bg-fuchsia-950/40 dark:text-fuchsia-300"
-              title="这张卡在 Lody 里只有写手会话（执行在 Grok、Antigravity 等，没同步进来），点开看的是写手"
+            {wf.cbFail ? (
+              <span className="shrink-0 font-medium text-status-fail" title={'回传没送到项目经理：' + (wf.callback ?? '')}>
+                · 回传没送到
+              </span>
+            ) : null}
+            {item.noSession ? (
+              <span className="shrink-0" title="这张卡在 Lody 里没有会话：还在排队、还没开工，或 wf 自己做完的">
+                · 无会话
+              </span>
+            ) : null}
+            {isWriterRole(item.main.wf.role) ? (
+              <span
+                className="shrink-0"
+                title={
+                  item.running
+                    ? '还在写手阶段：写手在写这张卡的指令，执行会话还没开始'
+                    : '这张卡在 Lody 里只有写手会话（执行在 Grok、Antigravity 等，没同步进来），点开看的是写手'
+                }
+              >
+                · {item.running ? '写手中' : '写手'}
+              </span>
+            ) : null}
+            <span className="min-w-0 truncate">· {metaBits.join(' · ')}</span>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!item.unread && fresh ? (
+            <span className="text-[12px] font-medium text-muted-foreground">{t('jiangong.fresh', '新结果')}</span>
+          ) : null}
+          {onArchive && !item.running ? (
+            <button
+              type="button"
+              className="grid h-8 w-8 place-items-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover/jgcard:opacity-100"
+              title="归档这张卡（算作看过；卡再跑起来会自动回来）"
+              aria-label="归档这张卡"
+              onClick={(e) => {
+                e.stopPropagation();
+                onArchive(item);
+              }}
             >
-              ✍写手
+              <Archive className="h-4 w-4" />
+            </button>
+          ) : null}
+          {!item.noSession ? (
+            <span className="inline-flex h-8 items-center rounded-full border border-border px-3.5 text-[14px] font-medium text-foreground transition-colors group-hover/jgcard:bg-muted">
+              打开
             </span>
-          )
-        ) : null}
-        {wf.kind ? (
-          <span
-            className={cn(
-              'shrink-0 rounded-md border font-medium',
-              compact ? 'px-1 text-[10px]' : 'px-1.5 py-0.5 text-[11px]',
-              KIND_STYLE[wf.kind] ?? 'border-border text-muted-foreground'
-            )}
-          >
-            {wf.kind}
-          </span>
-        ) : null}
-        <span className={cn('min-w-0 flex-1 truncate font-semibold', compact ? 'text-[12px]' : 'text-[13.5px]')}>
-          {title}
-        </span>
-        {item.unread && !item.running ? (
-          <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-blue-600 px-1.5 py-px text-[10px] font-semibold text-white"
-            title="还没打开看过，看过以后跑完两小时才收起"
-          >
-            未看
-          </span>
-        ) : fresh ? (
-          <span className="shrink-0 text-[11px] font-medium text-blue-600">{t('jiangong.fresh', '新结果')}</span>
-        ) : null}
-        {onArchive && !item.running ? (
-          <button
-            type="button"
-            className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover/jgcard:opacity-100"
-            title="归档这张卡（算作看过；卡再跑起来会自动回来）"
-            aria-label="归档这张卡"
-            onClick={(e) => {
-              e.stopPropagation();
-              onArchive(item);
-            }}
-          >
-            <Archive className="h-3.5 w-3.5" />
-          </button>
-        ) : null}
-      </div>
-      <div
-        className={cn(
-          'flex flex-wrap items-center text-muted-foreground',
-          compact ? 'mt-1 gap-x-1.5 gap-y-0.5 text-[10.5px]' : 'mt-1.5 gap-x-2 gap-y-1 text-[11px]'
-        )}
-      >
-        {wf.harness ? (
-          <span
-            className={cn(
-              'shrink-0 rounded px-1.5 py-px text-[10.5px] font-semibold',
-              HARNESS_STYLE[wf.harness] ?? 'bg-muted text-foreground'
-            )}
-          >
-            {wf.harness}
-          </span>
-        ) : null}
-        <span className="shrink-0 rounded bg-muted px-1.5 py-px font-mono text-[10.5px]">{item.card}</span>
-        {wf.cbFail ? (
-          <span
-            className="shrink-0 rounded-md bg-red-600 px-1.5 py-px text-[10.5px] font-semibold text-white"
-            title={'回传没送到项目经理：' + (wf.callback ?? '')}
-          >
-            回传没送到
-          </span>
-        ) : null}
-        {wf.reviewFixes ? (
-          <span
-            className="shrink-0 rounded-md border border-slate-300 px-1.5 py-px text-[10.5px] font-medium text-slate-700 dark:border-slate-600 dark:text-slate-300"
-            title="验收意见被自动交回这张卡返修的次数"
-          >
-            返修 {wf.reviewFixes} 次
-          </span>
-        ) : null}
-        {item.waitsFor.length ? (
-          <span
-            className="shrink-0 rounded border border-dashed px-1.5 py-px text-[10.5px]"
-            title={'要等这几张卡：' + item.waitsFor.join('、')}
-          >
-            {`等 ${item.waitsFor.length} 张`}
-          </span>
-        ) : null}
-        {compact ? (
-          <span className="min-w-0 flex-1" />
-        ) : (
-          <span className="min-w-0 flex-1 truncate">{shortBits.join(' · ')}</span>
-        )}
-
+          ) : null}
+        </div>
       </div>
       {!item.noSession ? <CardSteps item={item} onOpen={onOpen} /> : null}
     </div>
   );
 }
 
-/** 一张卡里的几步：写手先写指令，再执行（返修都在同一个执行会话里接着跑），分块各自一个会话。点哪步开哪个会话。 */
+/** 一张卡里的几步：写手先写指令，再执行（返修都在同一个执行会话里接着跑），分块各自一个会话。每步一行，点哪行开哪个会话。 */
 function CardSteps({ item, onOpen }: { item: CardItem; onOpen: (sessionId: string) => void }) {
   const all = [item.main, ...item.others];
   const writer = all.find((x) => isWriterRole(x.wf.role));
@@ -1000,8 +946,6 @@ function CardSteps({ item, onOpen }: { item: CardItem; onOpen: (sessionId: strin
     .filter((x) => x !== writer)
     .sort((a, b) => roleRank(a.wf.role) - roleRank(b.wf.role));
   const wf = item.main.wf;
-  const stepCls =
-    'inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-px text-[10.5px] font-semibold transition-colors';
   const open = (id: string) => (e: { stopPropagation: () => void }) => {
     e.stopPropagation();
     onOpen(id);
@@ -1010,39 +954,41 @@ function CardSteps({ item, onOpen }: { item: CardItem; onOpen: (sessionId: strin
     if (!role || role.startsWith('执行')) return wf.rounds ? `执行 · 第 ${wf.rounds} 轮` : '执行';
     return roleLabel(role);
   };
+  const rowCls =
+    'flex w-full items-center border-t border-border/60 px-3.5 py-[9px] text-left text-[14px] transition-colors hover:bg-muted/60';
+  if (!writer && !rest.length) return null;
   return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10.5px] text-muted-foreground">
+    <div>
       {writer ? (
         <button
           type="button"
-          className={cn(
-            stepCls,
-            'border-fuchsia-300 bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100 dark:border-fuchsia-800 dark:bg-fuchsia-950/40 dark:text-fuchsia-300'
-          )}
+          className={rowCls}
           title="第一步：写手读仓库，把项目经理的卡写成施工指令"
           onClick={open(writer.session.id)}
         >
-          ✍写手{rest.length ? ' ✓' : item.running ? '…' : ''}
+          <span className="text-muted-foreground">写手&nbsp;</span>
+          <span className="min-w-0 flex-1 truncate">把卡写成施工指令</span>
+          <span className={cn('ml-3 shrink-0 text-[13.5px]', rest.length ? 'text-status-pass' : item.running ? 'text-status-running' : 'text-muted-foreground')}>
+            {rest.length ? '写完' : item.running ? '在写' : '只有写手'}
+          </span>
         </button>
       ) : null}
-      {writer && rest.length ? <span aria-hidden>→</span> : null}
-      {rest.map((x, i) => (
-        <span key={x.session.id} className="inline-flex items-center gap-1">
-          {i > 0 ? <span aria-hidden>·</span> : null}
+      {rest.map((x) => {
+        const tone = TONE_STYLE[toneOf(x.wf)];
+        return (
           <button
+            key={x.session.id}
             type="button"
-            className={cn(
-              stepCls,
-              'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
-            )}
+            className={rowCls}
             title="执行会话：照指令干活；没过时返修也在这个会话里接着跑"
             onClick={open(x.session.id)}
           >
-            {execLabel(x.wf.role)}
+            <span className="text-muted-foreground">{execLabel(x.wf.role)}&nbsp;</span>
+            <span className="min-w-0 flex-1 truncate">{x.wf.model || x.wf.harness || ''}</span>
+            <span className={cn('ml-3 shrink-0 text-[13.5px]', tone.ink)}>{x.wf.label ?? x.wf.status}</span>
           </button>
-        </span>
-      ))}
-      {!writer && !rest.length ? <span>没有会话</span> : null}
+        );
+      })}
     </div>
   );
 }
@@ -1052,9 +998,9 @@ type Line = { d: string; cls: string; dash?: boolean; arrow?: boolean; ends: str
 type Rect = { left: number; right: number; top: number; bottom: number; mid: number };
 
 const REL_CLS: Record<string, string> = {
-  验收: 'stroke-violet-500',
-  续做: 'stroke-slate-500',
-  接在后面: 'stroke-teal-500',
+  验收: 'stroke-muted-foreground/60',
+  续做: 'stroke-muted-foreground/60',
+  接在后面: 'stroke-muted-foreground/60',
 };
 
 /** 以 root 为坐标原点量元素位置；root 带 CSS zoom 时换算回缩放前的坐标。 */
@@ -1096,7 +1042,7 @@ function parentChildLines(cards: Map<string, HTMLElement>, measure: (el: Element
     }
     out.push({
       d,
-      cls: REL_CLS[el.dataset.jgRel ?? ''] ?? 'stroke-slate-500',
+      cls: REL_CLS[el.dataset.jgRel ?? ''] ?? 'stroke-muted-foreground/60',
       ends: [el.dataset.jgParent ?? '', el.dataset.jgId ?? ''],
     });
   }
@@ -1266,7 +1212,7 @@ export function JiangongCardsView() {
             : `M${x0} ${y0}H${xm - 6}Q${xm} ${y0} ${xm} ${y0 + bend}V${y1 - bend}Q${xm} ${y1} ${xm + 6} ${y1}H${x1}`;
         next.push({
           d,
-          cls: card.dataset.jgRunning === '1' ? 'stroke-blue-500' : 'stroke-slate-400 dark:stroke-slate-500',
+          cls: card.dataset.jgRunning === '1' ? 'stroke-status-running' : 'stroke-muted-foreground/60 ',
           ends: [card.dataset.jgId ?? ''],
         });
       }
@@ -1290,7 +1236,7 @@ export function JiangongCardsView() {
           const d =
             `M${s0.right} ${s0.mid}H${lx - 6}Q${lx} ${s0.mid} ${lx} ${s0.mid + 6 * down}` +
             `V${c.mid - 6 * down}Q${lx} ${c.mid} ${lx - 6} ${c.mid}H${c.right + 4}`;
-          next.push({ d, cls: 'stroke-amber-500', dash: true, arrow: true, ends: [id, el.dataset.jgId ?? ''] });
+          next.push({ d, cls: 'stroke-status-warning', dash: true, arrow: true, ends: [id, el.dataset.jgId ?? ''] });
         }
       }
     }
@@ -1370,7 +1316,7 @@ export function JiangongCardsView() {
           >
             <defs>
               <marker id="jg-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
-                <path d="M0,0 L8,4 L0,8 z" className="fill-amber-500" />
+                <path d="M0,0 L8,4 L0,8 z" className="fill-status-warning" />
               </marker>
             </defs>
             {paths.map((p, i) => {

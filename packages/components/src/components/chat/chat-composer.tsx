@@ -566,14 +566,14 @@ export function ChatComposer({
    * The colour a mention decoration paints to hide the textarea's own glyphs
    * before redrawing them in the mention colour. It has to equal whatever this
    * composer paints behind the textarea, or the "invisible" cover shows up as a
-   * rectangle — which is exactly what `--input` did here, since this surface is
-   * deliberately `bg-background` rather than the muddy `bg-input`.
+   * rectangle — which is exactly what `--input` did here, since the box composer
+   * is a raised `bg-card` surface rather than the muddy `bg-input`.
    *
    * KEEP IN SYNC with the `bg-*` classes below. CSS cannot read an ancestor's
    * background, so this is a copy, and a copy can drift.
    */
   const mentionSurfaceClassName =
-    '[--mention-chip-surface:hsl(var(--background))] dark:[--mention-chip-surface:color-mix(in_srgb,hsl(var(--input))_90%,hsl(var(--background)))]';
+    '[--mention-chip-surface:hsl(var(--card))] dark:[--mention-chip-surface:hsl(var(--card))]';
 
   // Linear-like light surface: white canvas + hairline border + soft lift.
   // Avoid heavy bg-input fills that read as muddy gray on cool-white themes.
@@ -583,7 +583,8 @@ export function ChatComposer({
         'focus-within:ring-1 focus-within:ring-offset-0',
         'focus-within:outline-hidden',
         'rounded-2xl border border-foreground/[0.10] bg-background focus-within:ring-ring/30 dark:border-input-border/70 dark:bg-input/90',
-        mentionSurfaceClassName
+        // The dialog composer keeps the recessed field surface, so its cover colour differs.
+        '[--mention-chip-surface:hsl(var(--background))] dark:[--mention-chip-surface:color-mix(in_srgb,hsl(var(--input))_90%,hsl(var(--background)))]'
       )
     : undefined;
 
@@ -605,16 +606,13 @@ export function ChatComposer({
   const actionWidthClassName = isLanding ? 'w-auto shrink-0' : 'w-auto';
 
   const landingContainerClassName = cn(
-    'flex flex-col gap-4 rounded-xl border px-4 pt-4 pb-3 transition-shadow focus-within:ring-1',
-    'border-foreground/[0.10] bg-background shadow-[0_1px_2px_hsl(0_0%_0%/0.04),0_8px_24px_-12px_hsl(0_0%_0%/0.08)] focus-within:ring-ring/30',
-    'dark:border-input-border/60 dark:bg-input/90 dark:shadow-[0_22px_70px_-48px_rgba(15,23,42,0.25)] dark:focus-within:ring-ring/40',
+    // ChatGPT-style composer: borderless raised card, 28px corners, soft bloom.
+    'flex flex-col gap-4 rounded-composer border border-transparent bg-card px-4 pt-4 pb-3 shadow-card transition-shadow',
     mentionSurfaceClassName
   );
 
   const sessionContainerClassName = cn(
-    'flex flex-col gap-1 rounded-xl border px-2 py-1.5 transition-colors duration-150',
-    'border border-foreground/[0.10] bg-background focus-within:border-ring/40',
-    'dark:border-input-border/70 dark:bg-input/90',
+    'flex flex-col gap-1 rounded-composer border border-transparent bg-card px-3 py-2 shadow-card transition-colors duration-150',
     mentionSurfaceClassName
   );
 

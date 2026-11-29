@@ -9,7 +9,8 @@ import {
 
 export const languageAtom = atomWithStorage<SupportedLanguage>('lody-language', 'en');
 
-export const DEFAULT_CONVERSATION_FONT_SIZE = 14;
+// 16px body like ChatGPT (was 14). Users who picked a size keep it.
+export const DEFAULT_CONVERSATION_FONT_SIZE = 16;
 export const CONVERSATION_FONT_SIZE_MIN = 9;
 export const CONVERSATION_FONT_SIZE_MAX = 32;
 export type ConversationFontSize = number;

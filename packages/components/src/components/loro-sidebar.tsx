@@ -593,7 +593,7 @@ function NavButton({
         type="button"
         onClick={onClick}
         className={cn(
-          'group flex w-full select-none items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm outline-hidden transition',
+          'group flex h-9 w-full select-none items-center gap-2 rounded-[10px] px-2.5 text-left text-sm outline-hidden transition',
           'focus-visible:ring-1 focus-visible:ring-sidebar-ring/30',
           active
             ? 'bg-sidebar-selection text-sidebar-selection-foreground'
@@ -852,16 +852,28 @@ export const LoroSidebar = memo(function LoroSidebar({
         : null;
   const workspaceIdentity = (
     <>
-      <WorkspaceAvatar
-        workspace={{
-          name: workspaceName,
-          logo: workspaces.find((ws) => ws.id === currentWorkspaceId)?.logo,
-        }}
-        className="h-5 w-5 text-[10px]"
-        fallbackClassName="bg-sidebar-hover/60 text-sidebar-foreground"
-      />
+      {workspaceSwitcherEnabled ? (
+        <WorkspaceAvatar
+          workspace={{
+            name: workspaceName,
+            logo: workspaces.find((ws) => ws.id === currentWorkspaceId)?.logo,
+          }}
+          className="h-5 w-5 text-[10px]"
+          fallbackClassName="bg-sidebar-hover/60 text-sidebar-foreground"
+        />
+      ) : null}
       <span className="min-w-0 flex flex-1 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-medium">{workspaceName}</span>
+        {workspaceSwitcherEnabled ? (
+          <span className="min-w-0 flex-1 truncate font-medium">{workspaceName}</span>
+        ) : (
+          /* 单工作区（self-hosted）：顶部只放字标，不放工作区头像和名字。 */
+          <span
+            className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.01em] text-sidebar-foreground"
+            title={workspaceName}
+          >
+            Lody
+          </span>
+        )}
         {workspaceIdentityStatus ? (
           <ConnectionPill state={workspaceIdentityStatus} labels={mergedLabels} />
         ) : null}
@@ -869,7 +881,8 @@ export const LoroSidebar = memo(function LoroSidebar({
     </>
   );
   const workspaceIdentityClassName = cn(
-    'grid w-full min-w-0 select-none grid-cols-[20px_1fr_16px] items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm',
+    'grid w-full min-w-0 select-none items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-sm',
+    workspaceSwitcherEnabled ? 'grid-cols-[20px_1fr_16px]' : 'grid-cols-[1fr]',
     isMobile ? 'h-9' : 'h-8',
     'text-sidebar-foreground dark:text-sidebar-foreground/75',
     workspaceSwitcherEnabled &&
@@ -882,8 +895,8 @@ export const LoroSidebar = memo(function LoroSidebar({
       // so its hit area straddles the edge; the inner content div clips instead.
       className={cn(
         'relative h-full select-none rounded-2xl border-x',
-        // Linear-like: soft cool wash + hairline edge, not a heavy gray slab.
-        'border-sidebar-border/70 bg-sidebar text-sidebar-foreground shadow-[0_1px_2px_hsl(0_0%_0%/0.03)]',
+        // ChatGPT-like: a flat light-gray rail with no visible edge or shadow.
+        'border-transparent bg-sidebar text-sidebar-foreground',
         className
       )}
       style={

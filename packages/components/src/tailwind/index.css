@@ -502,7 +502,8 @@ pre,
      one. */
   @supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
     .mobile-home-glass {
-      background: hsl(var(--background) / 0.72);
+      /* ChatGPT 风：顶栏接近实色，只留一点通透感。 */
+      background: hsl(var(--background) / 0.9);
       -webkit-backdrop-filter: saturate(180%) blur(20px);
       backdrop-filter: saturate(180%) blur(20px);
     }
@@ -665,11 +666,10 @@ pre,
      blur over white canvas). Crisp rim + soft outer lift only. */
   .mobile-tabbar-glass {
     background: hsl(var(--card)) !important;
-    border: 1px solid hsl(var(--foreground) / 0.1);
+    border: 1px solid hsl(var(--foreground) / 0.06);
     box-shadow:
       0 0 0 0.5px hsl(var(--foreground) / 0.04),
-      0 6px 20px -6px rgba(0, 0, 0, 0.14),
-      0 18px 40px -16px rgba(0, 0, 0, 0.16) !important;
+      0 4px 16px rgba(0, 0, 0, 0.06) !important;
   }
 
   .dark .mobile-tabbar-glass,
@@ -690,11 +690,10 @@ pre,
   .mobile-home-tabbar
     :where(.k-toolbar-pane, [class*='bg-ios-light-glass'], [class*='bg-ios-dark-glass']) {
     background: hsl(var(--card)) !important;
-    border: 1px solid hsl(var(--foreground) / 0.1) !important;
+    border: 1px solid hsl(var(--foreground) / 0.06) !important;
     box-shadow:
       0 0 0 0.5px hsl(var(--foreground) / 0.04),
-      0 6px 20px -6px rgba(0, 0, 0, 0.14),
-      0 18px 40px -16px rgba(0, 0, 0, 0.16) !important;
+      0 4px 16px rgba(0, 0, 0, 0.06) !important;
   }
 
   .dark

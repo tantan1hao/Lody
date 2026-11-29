@@ -28,4 +28,4 @@ export const CONVERSATION_GUTTER_X_CLASS = 'px-3 sm:px-4';
 
 // 46rem (736px): the common chat-column measure — max-w-3xl (48rem) minus 1rem
 // side padding. Wide enough for code blocks, narrow enough to stay readable.
-export const CONVERSATION_CONTENT_WIDTH_CLASS = `mx-auto w-full max-w-[46rem] ${CONVERSATION_GUTTER_X_CLASS}`;
+export const CONVERSATION_CONTENT_WIDTH_CLASS = `mx-auto w-full max-w-[48rem] ${CONVERSATION_GUTTER_X_CLASS}`;

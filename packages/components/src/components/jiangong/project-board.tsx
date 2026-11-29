@@ -39,7 +39,7 @@ import {
  * - 纵向（上→下）= 并行泳道（多条并行任务、分叉子卡、卡内并行分块）
  * - SVG 贝塞尔连线 + 关系标签，清晰呈现 1→N 分叉与 N→1 汇合
  * - 每个节点直接露出具体会话入口，点击直达会话；点节点主体在右侧固定栏看数据/成本/验收表
- * - 克制用色，仅关键阻断/未过结论使用暗红色（#991B1B / dark:#F87171）
+ * - 克制用色，仅关键阻断/未过结论使用暗红色（--status-fail）
  */
 
 const PM_BOTS: Record<string, string> = {
@@ -55,8 +55,8 @@ const DEFAULT_PROJECTS: Array<{ project: string; owner: string }> = [
   { project: 'PDRS', owner: 'PDRS项目经理' },
 ];
 
-const RED_TEXT = 'text-[#991B1B] dark:text-[#F87171]';
-const RED_STROKE = 'stroke-[#991B1B] dark:stroke-[#F87171]';
+const RED_TEXT = 'text-status-fail';
+const RED_STROKE = 'stroke-status-fail';
 
 type Action = 'stop' | 'resume' | 'redirect' | 'pm';
 
@@ -415,8 +415,8 @@ function BreathingDot({ size = 'md', className }: { size?: 'sm' | 'md'; classNam
   const cls = size === 'sm' ? 'h-2 w-2' : 'h-2.5 w-2.5';
   return (
     <span className={cn('relative inline-flex shrink-0 items-center justify-center', cls, className)}>
-      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-85" />
-      <span className={cn('relative inline-flex rounded-full bg-sky-500 shadow-[0_0_8px_rgba(14,165,233,0.95)]', cls)} />
+      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-85" />
+      <span className={cn('relative inline-flex rounded-full bg-status-running shadow-[0_0_8px_hsl(var(--status-running)/0.95)]', cls)} />
     </span>
   );
 }
@@ -1164,7 +1164,7 @@ function NodeInspector({
             <span>·</span>
             <span>{stageName(w)}</span>
             <span>·</span>
-            <span className={cn('font-semibold', badge.isRed ? RED_TEXT : badge.isRun ? 'text-sky-700 dark:text-sky-400' : 'text-foreground')}>
+            <span className={cn('font-semibold', badge.isRed ? RED_TEXT : badge.isRun ? 'text-status-running ' : 'text-foreground')}>
               {badge.label}
             </span>
           </div>
@@ -1183,7 +1183,7 @@ function NodeInspector({
       {/* 主体滚动区 */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3 text-[12px]">
         {/* 暗红核心结论 */}
-        {red ? <div className={cn('rounded-md border border-[#991B1B]/25 bg-[#991B1B]/[0.04] px-2.5 py-2 text-[12.5px] font-semibold leading-snug', RED_TEXT)}>{red}</div> : null}
+        {red ? <div className={cn('rounded-md border border-status-fail/25 bg-status-fail/[0.04] px-2.5 py-2 text-[12.5px] font-semibold leading-snug', RED_TEXT)}>{red}</div> : null}
 
         {/* 一键控制 */}
         {!w.stub ? (
@@ -1338,7 +1338,7 @@ function NodeInspector({
                           <span
                             className={cn(
                               'font-semibold',
-                              rb.isRed ? RED_TEXT : rb.isRun ? 'text-sky-700 dark:text-sky-400' : rb.isOk ? 'text-emerald-800 dark:text-emerald-400' : 'text-foreground'
+                              rb.isRed ? RED_TEXT : rb.isRun ? 'text-status-running ' : rb.isOk ? 'text-status-pass ' : 'text-foreground'
                             )}
                           >
                             {rb.label}
@@ -1408,7 +1408,7 @@ function NodeInspector({
               {scenarios.map((it, i) => {
                 const bad = it.result === '没过' || it.result === 'fail';
                 return (
-                  <div key={i} className={cn('px-2.5 py-1.5 text-[11.5px]', bad && 'bg-[#991B1B]/[0.04]')}>
+                  <div key={i} className={cn('px-2.5 py-1.5 text-[11.5px]', bad && 'bg-status-fail/[0.04]')}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-foreground">{it.name}</span>
                       <span className={cn('shrink-0 font-semibold', bad ? RED_TEXT : 'text-muted-foreground')}>{it.result}</span>
@@ -1772,7 +1772,7 @@ export function JiangongView() {
                 <span>{g.project}</span>
                 {held ? <span className="text-[10px] opacity-65">停</span> : null}
                 {st && st.look > 0 ? (
-                  <span className={cn('text-[11px] font-semibold tabular-nums', active ? 'text-red-200 dark:text-red-800' : RED_TEXT)}>
+                  <span className={cn('text-[11px] font-semibold tabular-nums', active ? 'text-status-fail ' : RED_TEXT)}>
                     {st.look}
                   </span>
                 ) : st && st.run > 0 ? (
@@ -1924,9 +1924,9 @@ export function JiangongView() {
                     className={cn(
                       'pointer-events-none absolute rounded-xl border bg-muted/[0.14] transition-all',
                       tb.hasRunning
-                        ? 'border-sky-500/70 bg-sky-500/[0.035] ring-2 ring-sky-500/20 shadow-[0_0_24px_-4px_rgba(14,165,233,0.3)]'
+                        ? 'border-status-running/70 bg-status-running/[0.035] ring-2 ring-status-running/20 shadow-[0_0_24px_-4px_hsl(var(--status-running)/0.3)]'
                         : tb.hasRed
-                          ? 'border-[#991B1B]/35 dark:border-[#F87171]/35'
+                          ? 'border-status-fail/35'
                           : 'border-border/70'
                     )}
                   >
@@ -1935,7 +1935,7 @@ export function JiangongView() {
                       className={cn(
                         'flex items-center gap-2 rounded-t-xl border-b px-3.5',
                         tb.hasRunning
-                          ? 'border-sky-500/40 bg-sky-500/[0.12]'
+                          ? 'border-status-running/40 bg-status-running/[0.12]'
                           : 'border-border/60 bg-muted/35'
                       )}
                     >
@@ -1944,7 +1944,7 @@ export function JiangongView() {
                         className={cn(
                           'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-bold',
                           tb.hasRunning
-                            ? 'bg-sky-600 text-white shadow-xs dark:bg-sky-500'
+                            ? 'bg-status-running text-background shadow-xs '
                             : 'bg-foreground/10 text-foreground/80'
                         )}
                       >
@@ -1954,7 +1954,7 @@ export function JiangongView() {
                         {tb.title}
                       </span>
                       {tb.hasRunning ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-running/40 bg-status-running/15 px-2 py-0.5 text-[10px] font-bold text-status-running ">
                           正在干
                         </span>
                       ) : null}
@@ -1976,7 +1976,7 @@ export function JiangongView() {
                     }}
                     className={cn(
                       'pointer-events-none absolute rounded-lg border border-transparent',
-                      band.hasRunning ? 'border-sky-500/35 bg-sky-500/[0.06]' : 'border-t-border/35'
+                      band.hasRunning ? 'border-status-running/35 bg-status-running/[0.06]' : 'border-t-border/35'
                     )}
                   >
                     <div
@@ -1988,7 +1988,7 @@ export function JiangongView() {
                         <span
                           className={cn(
                             'text-[11px] font-bold',
-                            band.hasRunning ? 'text-sky-700 dark:text-sky-400' : 'text-foreground/75'
+                            band.hasRunning ? 'text-status-running ' : 'text-foreground/75'
                           )}
                         >
                           第 {band.stepNum} 步
@@ -2018,7 +2018,7 @@ export function JiangongView() {
                       <path d="M0,1 L7,4 L0,7 z" className="fill-muted-foreground/60" />
                     </marker>
                     <marker id="wf-arrow-red" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
-                      <path d="M0,1 L7,4 L0,7 z" className="fill-[#991B1B] dark:fill-[#F87171]" />
+                      <path d="M0,1 L7,4 L0,7 z" className="fill-status-fail" />
                     </marker>
                   </defs>
 
@@ -2092,7 +2092,7 @@ export function JiangongView() {
                       title={`点击聚焦「${pm.project}」并直接给${pm.owner}发话`}
                       className={cn(
                         'absolute flex cursor-pointer items-center gap-3 rounded-xl border border-foreground/20 bg-card px-3.5 shadow-xs transition-all hover:border-foreground/55',
-                        held && 'border-[#991B1B]/60 dark:border-[#F87171]/60'
+                        held && 'border-status-fail/60'
                       )}
                     >
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-foreground text-background">
@@ -2105,7 +2105,7 @@ export function JiangongView() {
                       <div className="ml-auto flex items-center gap-2.5 text-[11px] tabular-nums text-muted-foreground">
                         <span>{pm.totalCount} 条大任务线</span>
                         {pm.runCount > 0 ? (
-                          <span className="font-semibold text-sky-700 dark:text-sky-400">{pm.runCount} 在跑</span>
+                          <span className="font-semibold text-status-running ">{pm.runCount} 在跑</span>
                         ) : null}
                         {pm.lookCount > 0 ? (
                           <span className={cn('font-semibold', RED_TEXT)}>{pm.lookCount} 需看</span>
@@ -2174,13 +2174,13 @@ export function JiangongView() {
                             : 'overflow-hidden shadow-xs',
                           isNodeRunning &&
                             !isHovered &&
-                            'border-sky-500 bg-sky-500/[0.04] ring-2 ring-sky-500/30 shadow-[0_0_20px_-2px_rgba(14,165,233,0.42)]',
+                            'border-status-running bg-status-running/[0.04] ring-2 ring-status-running/30 shadow-[0_0_20px_-2px_hsl(var(--status-running)/0.42)]',
                           w.stub && !selected && !isHovered && 'border-dashed bg-muted/40 opacity-75',
                           mutedHist && !w.stub && 'bg-card/85 opacity-80',
                           selected && !isHovered
                             ? 'border-foreground ring-2 ring-foreground/25 shadow-md'
                             : !isHovered && !isNodeRunning && 'border-border/80',
-                          red && !w.stub && !mutedHist && 'border-l-[3px] border-l-[#991B1B] dark:border-l-[#F87171]',
+                          red && !w.stub && !mutedHist && 'border-l-[3px] border-l-status-fail',
                           dimmed && 'opacity-20'
                         )}
                       >
@@ -2194,12 +2194,12 @@ export function JiangongView() {
                               'mt-[4px] h-2 w-2 shrink-0 rounded-full',
                               mutedHist
                                 ? badge.isOk
-                                  ? 'bg-emerald-700/60 dark:bg-emerald-400/60'
+                                  ? 'bg-status-pass/60 '
                                   : 'bg-muted-foreground/45'
                                 : badge.isRed
-                                  ? 'bg-[#991B1B] dark:bg-[#F87171]'
+                                  ? 'bg-status-fail'
                                   : badge.isOk
-                                    ? 'bg-emerald-700 dark:bg-emerald-400'
+                                    ? 'bg-status-pass '
                                     : 'bg-muted-foreground/40'
                             )}
                           />
@@ -2210,7 +2210,7 @@ export function JiangongView() {
                               'break-words text-[12px] font-semibold leading-[1.3]',
                               isHovered ? 'whitespace-normal' : showFull ? 'line-clamp-4' : 'line-clamp-2',
                               isNodeRunning
-                                ? 'text-sky-950 dark:text-sky-100'
+                                ? 'text-status-running '
                                 : mutedHist
                                   ? 'text-foreground/70'
                                   : !showFull
@@ -2219,7 +2219,7 @@ export function JiangongView() {
                             )}
                           >
                             {sameAsParent ? (
-                              <span className={cn('mr-1 inline-block rounded px-1 py-px text-[9.5px] font-medium align-middle', !mutedHist && badge.isRed ? 'bg-red-500/10 text-[#991B1B] dark:text-[#F87171]' : 'bg-muted text-muted-foreground')}>
+                              <span className={cn('mr-1 inline-block rounded px-1 py-px text-[9.5px] font-medium align-middle', !mutedHist && badge.isRed ? 'bg-status-fail/10 text-status-fail' : 'bg-muted text-muted-foreground')}>
                                 {c.rel ? `${c.rel}·` : ''}{badge.label}
                               </span>
                             ) : null}
@@ -2229,14 +2229,14 @@ export function JiangongView() {
                         <div className="ml-1 flex shrink-0 flex-col items-end gap-0.5 pt-[1px]">
                           <div className="flex items-center gap-1">
                             {c.running ? (
-                              <span className="rounded-full bg-sky-500 px-1.5 py-px text-[9.5px] font-bold leading-tight text-white shadow-xs">
+                              <span className="rounded-full bg-status-running px-1.5 py-px text-[9.5px] font-bold leading-tight text-background shadow-xs">
                                 正在干
                               </span>
                             ) : null}
                             <span
                               className={cn(
                                 'text-[10px] tabular-nums',
-                                isNodeRunning ? 'font-semibold text-sky-700 dark:text-sky-300' : 'text-muted-foreground'
+                                isNodeRunning ? 'font-semibold text-status-running ' : 'text-muted-foreground'
                               )}
                             >
                               {dur || hm(c.updatedAt, now)}
@@ -2258,14 +2258,14 @@ export function JiangongView() {
                                   'rounded px-1 py-px text-[9.5px] font-semibold leading-tight',
                                   mutedHist
                                     ? rPill.isOk
-                                      ? 'bg-emerald-500/10 text-emerald-800/75 dark:text-emerald-400/75'
+                                      ? 'bg-status-pass/10 text-status-pass/75 '
                                       : 'bg-muted text-muted-foreground'
                                     : rPill.isRun
-                                      ? 'bg-sky-500 text-white shadow-xs'
+                                      ? 'bg-status-running text-background shadow-xs'
                                       : rPill.isOk
-                                        ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-400'
+                                        ? 'bg-status-pass/10 text-status-pass '
                                         : rPill.isRed
-                                          ? 'bg-red-500/10 text-[#991B1B] dark:text-[#F87171]'
+                                          ? 'bg-status-fail/10 text-status-fail'
                                           : 'bg-muted text-muted-foreground'
                                 )}
                               >
@@ -2308,7 +2308,7 @@ export function JiangongView() {
                                       className={cn(
                                         'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-foreground hover:text-background',
                                         sessActive
-                                          ? 'border border-sky-500/35 bg-sky-500/10 font-medium text-foreground'
+                                          ? 'border border-status-running/35 bg-status-running/10 font-medium text-foreground'
                                           : 'bg-muted/45 text-foreground/90'
                                       )}
                                     >
@@ -2319,9 +2319,9 @@ export function JiangongView() {
                                           className={cn(
                                             'mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full',
                                             badge.isRed
-                                              ? 'bg-[#991B1B] dark:bg-[#F87171]'
+                                              ? 'bg-status-fail'
                                               : badge.isOk
-                                                ? 'bg-emerald-700 dark:bg-emerald-400'
+                                                ? 'bg-status-pass '
                                                 : 'bg-muted-foreground/50'
                                           )}
                                         />
@@ -2371,7 +2371,7 @@ export function JiangongView() {
                                     className={cn(
                                       'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-foreground hover:text-background',
                                       rb.isRun
-                                        ? 'border border-sky-500/35 bg-sky-500/10 font-medium text-foreground'
+                                        ? 'border border-status-running/35 bg-status-running/10 font-medium text-foreground'
                                         : 'bg-muted/35 text-foreground/90'
                                     )}
                                   >
@@ -2382,9 +2382,9 @@ export function JiangongView() {
                                         className={cn(
                                           'mt-[4px] h-1.5 w-1.5 shrink-0 rounded-full',
                                           rb.isRed
-                                            ? 'bg-[#991B1B] dark:bg-[#F87171]'
+                                            ? 'bg-status-fail'
                                             : rb.isOk
-                                              ? 'bg-emerald-700 dark:bg-emerald-400'
+                                              ? 'bg-status-pass '
                                               : 'bg-muted-foreground/50'
                                         )}
                                       />

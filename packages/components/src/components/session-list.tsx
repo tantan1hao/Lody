@@ -981,18 +981,19 @@ const SessionGroupSection = memo(function SessionGroupSection({
                         })
                 }
                 className={cn(
-                  'group relative w-full rounded-md text-left',
+                  'group relative w-full rounded-[10px] text-left',
                   // Both chat and repo rows are a single line now; the repo row's
                   // low-signal metadata (time / repo / branch / PR) moves to the
                   // desktop hover info card so both organize modes read equally compact.
-                  'px-2 py-1',
+                  // 36px rows (20px line + 7px padding + 1px border on each side).
+                  'px-2.5 py-[7px]',
                   'border border-transparent bg-transparent',
                   !showSelectedState &&
                     isSelectable &&
                     !isMobile &&
                     'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
                   showSelectedState &&
-                    'border-sidebar-foreground/10 bg-sidebar-foreground/10 text-sidebar-foreground hover:bg-sidebar-foreground/10',
+                    'bg-sidebar-selection text-sidebar-selection-foreground hover:bg-sidebar-selection',
                   // Keyboard-only focus ring. Plain :focus-within also matches
                   // after a mouse click (the overlay <a> keeps focus), which
                   // left a permanent inset ring on the selected row that read
