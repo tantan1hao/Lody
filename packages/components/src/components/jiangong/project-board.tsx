@@ -344,7 +344,7 @@ function pickTrackTitle(iterations: CardItem[]): string {
 /** 确定性节点高度（严格预留完整高度，杜绝上下步骤遮挡重叠） */
 function estimateNodeHeight(
   c: CardItem,
-  iterations: CardItem[],
+  _iterations: CardItem[],
   reviews: CardItem[],
   nowSec: number,
   compact: boolean,

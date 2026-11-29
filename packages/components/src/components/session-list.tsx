@@ -162,6 +162,8 @@ export type SessionListRow = {
   isWaitingPermission: boolean;
   isPinned?: boolean;
   isWorktree?: boolean;
+  isRoom?: boolean;
+  roomSubtitle?: string;
   externalHistoryProvider?: LocalProjectHistoryProvider | null;
   owner?: SessionListRowOwner | null;
   sharing?: SessionSharingState;
