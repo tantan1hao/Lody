@@ -103,12 +103,12 @@ describe('VSCode diff theme registration', () => {
 
       for (let attempts = 0; attempts < 10; attempts += 1) {
         await waitForMacrotask();
-        if (probe?.dataset.diffThemeName === 'lody-vscode-vesper') {
+        if (probe?.dataset.diffThemeName === 'lody-vscode-lody-dark') {
           break;
         }
       }
 
-      expect(probe?.dataset.diffThemeName).toBe('lody-vscode-vesper');
+      expect(probe?.dataset.diffThemeName).toBe('lody-vscode-lody-dark');
     } finally {
       flushSync(() => {
         root?.unmount();

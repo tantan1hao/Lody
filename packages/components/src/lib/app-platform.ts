@@ -1,5 +1,6 @@
 import { resolvePlatformKind, type PlatformCapability, type PlatformKind } from '@lody/platform';
-import { usePlatform } from '@lody/platform/react';
+import { useContext } from 'react';
+import { PlatformContext, usePlatform } from '@lody/platform/react';
 
 /**
  * The single build-time platform probe for GUI apps
@@ -43,4 +44,14 @@ export function useAppCapabilityCheck(): (capability: PlatformCapability) => boo
 
 export function useAppCapability(capability: PlatformCapability): boolean {
   return useAppCapabilityCheck()(capability);
+}
+
+/**
+ * Like `useAppCapability`, but for leaf surfaces that are also rendered without
+ * a PlatformProvider (isolated tests, stories). With no provider the entry is
+ * shown, which is the pre-capability behaviour; a real provider decides normally.
+ */
+export function useOptionalAppCapability(capability: PlatformCapability): boolean {
+  const platform = useContext(PlatformContext);
+  return platform ? platform.capabilities.has(capability) : true;
 }

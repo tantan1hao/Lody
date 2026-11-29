@@ -12,7 +12,7 @@ import { useElectronUpdaterState } from '@/hooks/use-electron-updater-state';
 import { OpenSourceAttributionsDialog } from './open-source-attributions-dialog';
 import { JoinCommunityButton } from './join-community-dialog';
 import { openExternalUrl } from '@/lib/native-browser';
-import { useAppCapability } from '@/lib/app-platform';
+import { useOptionalAppCapability } from '@/lib/app-platform';
 import { getIpcServices } from '@/lib/electron-ipc-client';
 import { getDownloadPageUrl, getWebsiteUrl } from '@/lib/lody-urls';
 import { developerModeEnabledAtom } from '@/atoms/settings';
@@ -100,7 +100,7 @@ export function AboutSettingsComponent() {
   const [developerModeEnabled, setDeveloperModeEnabled] = useAtom(developerModeEnabledAtom);
   const [developerModeRevealed, setDeveloperModeRevealed] = useState(false);
   const isMobile = useIsMobile();
-  const helpLinksAvailable = useAppCapability('helpLinks');
+  const helpLinksAvailable = useOptionalAppCapability('helpLinks');
 
   const handleOpenDownloadPage = useCallback(() => {
     const url = getDownloadPageUrl(i18n.resolvedLanguage);

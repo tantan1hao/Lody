@@ -16,7 +16,7 @@ import { JoinCommunityButton } from '@/components/settings/join-community-dialog
 import { openExternalUrl } from '@/lib/native-browser';
 import { getIpcServices } from '@/lib/electron-ipc-client';
 import { getDownloadPageUrl, getWebsiteUrl } from '@/lib/lody-urls';
-import { useAppCapability } from '@/lib/app-platform';
+import { useOptionalAppCapability } from '@/lib/app-platform';
 import { LODY_APP_INFO_UPDATED_EVENT, readNativeAppInfo } from '@/lib/native-app-info';
 import {
   MobileSettingsRow,
@@ -123,7 +123,7 @@ export function MobileAboutSettings() {
   const [inboxBetaEnabled, setInboxBetaEnabled] = useAtom(inboxBetaEnabledAtom);
   const [revealTaps, setRevealTaps] = useState(0);
   const updaterState = useElectronUpdaterState();
-  const helpLinksAvailable = useAppCapability('helpLinks');
+  const helpLinksAvailable = useOptionalAppCapability('helpLinks');
   const [isInstalling, setIsInstalling] = useState(false);
   const [nativeAppVersion, setNativeAppVersion] = useState<string | null>(() =>
     readNativeAppVersion()
