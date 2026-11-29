@@ -957,7 +957,8 @@ function StoryShell({
                       // the `--conversation-top-inset` var set on the frame below.
                       <BaseHeader
                         hideMenuButton
-                        className="absolute inset-x-0 top-0 z-30 border-b-0 bg-background/55 backdrop-blur-xl"
+                        centerTitle
+                        className="absolute inset-x-0 top-0 z-30 border-b-0 bg-background/90 backdrop-blur-xl"
                         style={{
                           height: 'calc(3rem + var(--safe-area-top, 0px))',
                           paddingTop: 'var(--safe-area-top, 0px)',

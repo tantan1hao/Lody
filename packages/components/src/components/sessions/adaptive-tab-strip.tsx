@@ -111,6 +111,7 @@ export function allocateAdaptiveTabStripLayout({
 type AdaptiveTabStripContextValue = {
   itemLayoutById: ReadonlyMap<string, AdaptiveTabStripItemLayout> | null;
   fallbackMarginById: ReadonlyMap<string, number>;
+  maxItemWidth: number | undefined;
 };
 
 const AdaptiveTabStripContext = createContext<AdaptiveTabStripContextValue | null>(null);
@@ -124,6 +125,8 @@ export type AdaptiveTabStripProps = Omit<ComponentPropsWithoutRef<'div'>, 'child
   paddingLeft?: number;
   paddingRight?: number;
   activeMinWidth?: number;
+  /** Visual cap per tab (px). Allocation is unchanged; wide tabs just stop growing. */
+  maxItemWidth?: number;
 };
 
 export function AdaptiveTabStrip({
@@ -135,6 +138,7 @@ export function AdaptiveTabStrip({
   paddingLeft = 8,
   paddingRight = 8,
   activeMinWidth = ACTIVE_TAB_MIN_WIDTH,
+  maxItemWidth,
   className,
   style,
   ...props
@@ -179,8 +183,9 @@ export function AdaptiveTabStrip({
     return {
       itemLayoutById: layout === null ? null : new Map(layout.items.map((item) => [item.id, item])),
       fallbackMarginById,
+      maxItemWidth,
     };
-  }, [gap, itemIds, layout]);
+  }, [gap, itemIds, layout, maxItemWidth]);
 
   // The viewport is the flex remainder after the surrounding fixed controls.
   // Integer widths and margins replace Radix's max-content table wrapper, which
@@ -240,7 +245,7 @@ export const AdaptiveTabStripItem = forwardRef<HTMLDivElement, AdaptiveTabStripI
         {...props}
         ref={ref}
         className={cn('min-w-0 overflow-hidden', className)}
-        style={{ ...style, ...layoutStyle }}
+        style={{ ...style, ...layoutStyle, maxWidth: context.maxItemWidth }}
         data-adaptive-tab-strip-item={itemId}
       />
     );

@@ -14,7 +14,8 @@ module.exports = {
         composer: 'var(--radius-composer)',
       },
       fontSize: {
-        'ui-2xs': ['var(--text-2xs)', { lineHeight: '1rem' }],
+        // 11px 小字：不带行高，替换写死的 text-[11px] 时版式不变。
+        'ui-2xs': 'var(--text-2xs)',
         'ui-xs': ['var(--text-xs)', { lineHeight: '1.125rem' }],
         'ui-sm': ['var(--text-sm)', { lineHeight: '1.375rem' }],
         'ui-base': ['var(--text-base)', { lineHeight: '1.625rem' }],

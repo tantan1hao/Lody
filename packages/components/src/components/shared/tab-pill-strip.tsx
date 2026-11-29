@@ -6,10 +6,10 @@ import { cn } from '@/lib/utils';
  * `session-tab-bar.tsx` (canvas → inactive → active) before touching these;
  * re-derive and measure against the actual theme tokens, don't guess.
  */
-export const TAB_PILL_ACTIVE_CLASS =
-  'border-sidebar-border/80 bg-sidebar text-tab-active-foreground shadow-[0_1px_4px_-1px_rgba(0,0,0,0.18)] dark:border-muted-foreground/[0.24] dark:bg-muted-foreground/[0.18]';
+// ChatGPT 风：标签是纯文字，只有选中的那个垫一块浅灰小胶囊，没有边框和阴影。
+export const TAB_PILL_ACTIVE_CLASS = 'bg-selection text-tab-active-foreground';
 export const TAB_PILL_INACTIVE_CLASS =
-  'bg-muted-foreground/[0.07] text-tab-inactive-foreground hover:bg-muted-foreground/[0.12] hover:text-tab-hover-foreground';
+  'bg-transparent text-tab-inactive-foreground hover:bg-hover hover:text-tab-hover-foreground';
 
 export interface TabPillItem<Key extends string = string> {
   key: Key;

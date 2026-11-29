@@ -213,7 +213,8 @@ export function getChatComposerTextareaClassName({
       : cn(
           'border-transparent bg-transparent px-1 py-0',
           // Mobile session composer floors at a single line; desktop keeps two.
-          isMobile ? 'min-h-[24px]' : 'min-h-[48px]'
+          // 空的时候就是一行，接近 ChatGPT 的胶囊；有内容再往上长。
+          isMobile ? 'min-h-[24px]' : 'min-h-[28px]'
         ),
     'focus-visible:outline-hidden focus-visible:ring-0 focus-visible:ring-offset-0',
     'text-input-foreground placeholder:text-input-placeholder'
@@ -879,15 +880,6 @@ export function ChatComposer({
                 </div>
               ) : null}
 
-              {onSessionSkill ? (
-                <ComposerSessionSkills
-                  availableSkills={availableSessionSkills}
-                  activeSkill={activeSessionSkill}
-                  disabled={promptDisabled}
-                  onSelect={onSessionSkill}
-                />
-              ) : null}
-
               <CombinedMentionTextarea
                 id={promptId}
                 ref={promptRef}
@@ -956,6 +948,16 @@ export function ChatComposer({
                   attachmentDisabled={attachmentAddDisabled}
                   mcp={mcp}
                 />
+
+                {/* 模式（Plan / Debug / Multitask / Ask）收成「＋」旁边的一个灰色下拉。 */}
+                {onSessionSkill ? (
+                  <ComposerSessionSkills
+                    availableSkills={availableSessionSkills}
+                    activeSkill={activeSessionSkill}
+                    disabled={promptDisabled}
+                    onSelect={onSessionSkill}
+                  />
+                ) : null}
 
                 {/* Single row only: long model names must shrink/truncate inside
                     the run-config face rather than wrapping config chips onto a

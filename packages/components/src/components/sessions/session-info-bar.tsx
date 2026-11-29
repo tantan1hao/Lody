@@ -278,7 +278,8 @@ export function SessionInfoBar({
     // opacity so it reads as the secondary tier of the same control stack.
     <div
       className={cn(
-        'w-full shrink-0 bg-background pb-1.5',
+        // 一行浅灰小字，没有边框和底色，贴着输入框上沿。
+        'w-full shrink-0 bg-background pb-0.5',
         /* Gutter is on ConversationColumn (same as stream + composer).
            The native session drawer's transparent edge-back strip is z-30 and
            spans the body's left 48px. Elevating this band keeps the leading
@@ -289,7 +290,7 @@ export function SessionInfoBar({
       {/* Same centered width as the composer content, so the bar and the
           input box share edges. */}
       <ConversationColumn>
-        <div className="@container flex h-8 w-full min-w-0 select-none items-center gap-1.5 rounded-md border border-foreground/[0.10] bg-background px-2.5 text-xs shadow-[0_1px_2px_hsl(0_0%_0%/0.03)] dark:border-input-border/45 dark:bg-input/70 dark:shadow-none">
+        <div className="@container flex h-7 w-full min-w-0 select-none items-center gap-1.5 px-3 text-xs text-muted-foreground">
           {privateAccessStatus ? (
             <button
               type="button"

@@ -592,7 +592,7 @@ const MobileProjectInfo = memo(function MobileProjectInfo({
         {isSyncing && <SessionSyncingIndicator />}
       </span>
       {showSubtitle && (
-        <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1 text-xs font-normal text-muted-foreground/80">
           <span className="inline-flex shrink-0 items-center">
             {isGitHub ? <Github className="h-3 w-3" /> : <Folder className="h-3 w-3" />}
           </span>
@@ -4934,7 +4934,8 @@ const SessionDetail = ({
         <BaseHeader
           truncateTitle={false}
           hideMenuButton
-          className="absolute inset-x-0 top-0 z-30 border-b-0 bg-background/55 backdrop-blur-xl"
+          centerTitle
+          className="absolute inset-x-0 top-0 z-30 border-b-0 bg-background/90 backdrop-blur-xl"
           style={{ height: mobileHeaderInset, paddingTop: 'var(--safe-area-top, 0px)' }}
           leading={<MobileSessionHeaderBackButton onBack={handleMobileSessionBack} />}
           title={

@@ -178,9 +178,9 @@ function getSessionShareActionLabel(
 
 /** Shared chrome for status pills in the session conversation header (Private, Archived). */
 const SESSION_HEADER_STATUS_PILL_CLASS =
-  'inline-flex h-7 shrink-0 select-none items-center gap-1.5 rounded-md border border-border/70 bg-transparent px-2 ' +
+  'inline-flex h-7 shrink-0 select-none items-center gap-1.5 rounded-full border border-transparent bg-transparent px-2 ' +
   'text-[0.7rem] font-medium leading-none text-muted-foreground transition-colors ' +
-  'hover:border-border hover:text-foreground ' +
+  'hover:bg-hover hover:text-foreground ' +
   'outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50 ' +
   'text-foreground/80';
 
@@ -245,7 +245,7 @@ export function SessionAccessControl({
         <button
           type="button"
           aria-label={`${title}: ${description}`}
-          className={cn(SESSION_HEADER_STATUS_PILL_CLASS, 'data-[state=open]:border-border data-[state=open]:text-foreground', className)}
+          className={cn(SESSION_HEADER_STATUS_PILL_CLASS, 'data-[state=open]:bg-hover data-[state=open]:text-foreground', className)}
         >
           <LockKeyhole className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{triggerLabel}</span>

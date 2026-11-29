@@ -117,7 +117,7 @@ interface SessionTabBarProps {
    `border-transparent` on the base keeps every state on the same box model, so
    switching tabs never shifts a label by a pixel. */
 const TAB_ITEM_CLASS =
-  'group relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-transparent px-3 text-[13px] transition-colors cursor-pointer';
+  'group relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-full border border-transparent px-3 text-[13px] transition-colors cursor-pointer';
 // Colors are shared with TabPillStrip / TaskTabBar — same measured surface-
 // ladder values, not independently eyeballed copies.
 const TAB_ITEM_ACTIVE_CLASS = TAB_PILL_ACTIVE_CLASS;
@@ -765,6 +765,7 @@ export const SessionTabBar = memo(function SessionTabBar({
         role="tablist"
         aria-label={t('sessions.tabs.label', 'Session tabs')}
         className="h-11"
+        maxItemWidth={240}
         paddingLeft={variant === 'session' ? 4 : 8}
         paddingRight={8}
       >

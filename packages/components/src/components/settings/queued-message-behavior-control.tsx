@@ -41,7 +41,8 @@ export function QueuedMessageBehaviorControl({
         'Queued message behavior'
       )}
       className={cn(
-        'inline-grid grid-cols-2 rounded-full border border-border/70 bg-muted/60 p-0.5',
+        // 浅灰分段：容器浅灰、选中段再深一档，不用白底和描边。
+        'inline-grid grid-cols-2 rounded-full bg-muted p-0.5',
         compact ? 'h-7' : 'h-8',
         className
       )}
@@ -74,7 +75,7 @@ export function QueuedMessageBehaviorControl({
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60',
               disabled && 'cursor-not-allowed opacity-50',
               selected
-                ? 'bg-background text-foreground shadow-sm'
+                ? 'bg-foreground/[0.09] text-foreground'
                 : 'text-muted-foreground hover:text-foreground'
             )}
           >

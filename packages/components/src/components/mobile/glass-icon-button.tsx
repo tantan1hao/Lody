@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useRef, type ReactNode } from 'react';
+import { createContext, forwardRef, useContext, useEffect, useRef, type ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
 
@@ -170,6 +170,12 @@ function drawGlassDisc(canvas: HTMLCanvasElement, discSize: number, mode: GlassM
   }
 }
 
+/**
+ * ChatGPT 式顶栏：按钮只留图标，不画圆形玻璃底。由 `BaseHeader centerTitle`
+ * 提供，里面的 GlassIconButton 自动变成纯图标（按下时的灰底保留，给触摸反馈）。
+ */
+export const GlassIconButtonPlainContext = createContext(false);
+
 export const GlassIconButton = forwardRef<
   HTMLButtonElement,
   {
@@ -183,6 +189,7 @@ export const GlassIconButton = forwardRef<
 >(function GlassIconButton({ label, onClick, children, className, discSize = 36 }, ref) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const plain = useContext(GlassIconButtonPlainContext);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -234,7 +241,8 @@ export const GlassIconButton = forwardRef<
         aria-hidden="true"
         className={cn(
           'pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full',
-          'transition-opacity duration-200 group-active:opacity-0'
+          'transition-opacity duration-200 group-active:opacity-0',
+          plain && 'hidden'
         )}
         style={{
           width: discSize,

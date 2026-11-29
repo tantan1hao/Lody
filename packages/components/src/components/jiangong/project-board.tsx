@@ -415,8 +415,8 @@ function BreathingDot({ size = 'md', className }: { size?: 'sm' | 'md'; classNam
   const cls = size === 'sm' ? 'h-2 w-2' : 'h-2.5 w-2.5';
   return (
     <span className={cn('relative inline-flex shrink-0 items-center justify-center', cls, className)}>
-      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-85" />
-      <span className={cn('relative inline-flex rounded-full bg-status-running shadow-[0_0_8px_hsl(var(--status-running)/0.95)]', cls)} />
+      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-40" />
+      <span className={cn('relative inline-flex rounded-full bg-status-running', cls)} />
     </span>
   );
 }
@@ -1749,8 +1749,8 @@ export function JiangongView() {
             type="button"
             onClick={() => setSelectedProject('__all__')}
             className={cn(
-              'shrink-0 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors',
-              selectedProject === '__all__' ? 'bg-foreground text-background' : 'hover:bg-muted hover:text-foreground'
+              'shrink-0 rounded-full px-3 py-1 text-[13px] transition-colors',
+              selectedProject === '__all__' ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover hover:text-foreground'
             )}
           >
             全部
@@ -1765,14 +1765,14 @@ export function JiangongView() {
                 type="button"
                 onClick={() => setSelectedProject(g.project)}
                 className={cn(
-                  'flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors',
-                  active ? 'bg-foreground text-background' : 'hover:bg-muted hover:text-foreground'
+                  'flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[13px] transition-colors',
+                  active ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover hover:text-foreground'
                 )}
               >
                 <span>{g.project}</span>
                 {held ? <span className="text-[10px] opacity-65">停</span> : null}
                 {st && st.look > 0 ? (
-                  <span className={cn('text-[11px] font-semibold tabular-nums', active ? 'text-status-fail ' : RED_TEXT)}>
+                  <span className={cn('text-[11px] tabular-nums', RED_TEXT)}>
                     {st.look}
                   </span>
                 ) : st && st.run > 0 ? (
@@ -1785,11 +1785,11 @@ export function JiangongView() {
 
         <div className="ml-auto flex shrink-0 items-center gap-2.5">
           <span className="hidden tabular-nums sm:inline">
-            <b className="font-semibold text-foreground">{tabStats.totalRun}</b> 并行在跑
+            {tabStats.totalRun} 在跑
             {tabStats.totalLook > 0 ? (
               <>
                 {' · '}
-                <b className={cn('font-semibold', RED_TEXT)}>{tabStats.totalLook} 需看</b>
+                <span className={RED_TEXT}>{tabStats.totalLook} 要你看</span>
               </>
             ) : null}
           </span>
@@ -1798,8 +1798,8 @@ export function JiangongView() {
             type="button"
             onClick={() => setCompactDone((v) => !v)}
             className={cn(
-              'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors',
-              compactDone ? 'border-foreground/50 bg-muted text-foreground' : 'border-border hover:text-foreground'
+              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
+              compactDone ? 'text-foreground' : 'text-muted-foreground'
             )}
             title="紧凑全览：已完成节点收成紧凑条，在跑/异常节点完整展开"
           >
@@ -1811,8 +1811,8 @@ export function JiangongView() {
               type="button"
               onClick={() => setShowDone((v) => !v)}
               className={cn(
-                'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors',
-                showDone ? 'border-foreground/50 bg-muted text-foreground' : 'border-border hover:text-foreground'
+                'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
+                showDone ? 'text-foreground' : 'text-muted-foreground'
               )}
             >
               {showDone ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
@@ -1820,7 +1820,7 @@ export function JiangongView() {
             </button>
           ) : null}
 
-          <span className="inline-flex items-center rounded-md border border-border bg-background text-[11px]">
+          <span className="inline-flex items-center text-[12px] text-muted-foreground">
             <button
               type="button"
               onClick={() => stepZoom(-0.1)}
@@ -1850,7 +1850,7 @@ export function JiangongView() {
             <button
               type="button"
               onClick={fitToView}
-              className="flex h-6 items-center gap-1 border-l border-border px-1.5 text-[10.5px] hover:text-foreground"
+              className="flex h-6 items-center gap-1 px-1.5 text-[10.5px] hover:text-foreground"
               aria-label="适配全图"
               title="一键缩放适配全图"
             >
@@ -1879,7 +1879,7 @@ export function JiangongView() {
               panning ? 'cursor-grabbing select-none' : 'cursor-grab'
             )}
             style={{
-              backgroundImage: 'radial-gradient(hsl(var(--border)) 1px, transparent 1px)',
+              backgroundImage: 'radial-gradient(hsl(var(--border) / 0.45) 1px, transparent 1px)',
               backgroundSize: `${Math.max(10, Math.round(18 * zoom))}px ${Math.max(10, Math.round(18 * zoom))}px`,
             }}
             onClick={() => {
@@ -1922,40 +1922,30 @@ export function JiangongView() {
                       height: tb.h,
                     }}
                     className={cn(
-                      'pointer-events-none absolute rounded-xl border bg-muted/[0.14] transition-all',
-                      tb.hasRunning
-                        ? 'border-status-running/70 bg-status-running/[0.035] ring-2 ring-status-running/20 shadow-[0_0_24px_-4px_hsl(var(--status-running)/0.3)]'
-                        : tb.hasRed
-                          ? 'border-status-fail/35'
-                          : 'border-border/70'
+                      'pointer-events-none absolute overflow-hidden rounded-card border border-border bg-card transition-colors',
+                      tb.hasRunning && 'border-l-2 border-l-status-running'
                     )}
                   >
                     <div
                       style={{ height: TASK_HEADER_H }}
                       className={cn(
-                        'flex items-center gap-2 rounded-t-xl border-b px-3.5',
-                        tb.hasRunning
-                          ? 'border-status-running/40 bg-status-running/[0.12]'
-                          : 'border-border/60 bg-muted/35'
+                        'flex items-center gap-2 border-b border-border/60 px-3.5'
                       )}
                     >
                       {tb.hasRunning ? <BreathingDot size="md" /> : null}
                       <span
                         className={cn(
-                          'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-bold',
-                          tb.hasRunning
-                            ? 'bg-status-running text-background shadow-xs '
-                            : 'bg-foreground/10 text-foreground/80'
+                          'shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground'
                         )}
                       >
                         任务 {tb.taskNum}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[12.5px] font-bold text-foreground" title={tb.title}>
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={tb.title}>
                         {tb.title}
                       </span>
                       {tb.hasRunning ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-running/40 bg-status-running/15 px-2 py-0.5 text-[10px] font-bold text-status-running ">
-                          正在干
+                        <span className="shrink-0 text-[11px] text-status-running">
+                          在跑
                         </span>
                       ) : null}
                       <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
@@ -1976,7 +1966,7 @@ export function JiangongView() {
                     }}
                     className={cn(
                       'pointer-events-none absolute rounded-lg border border-transparent',
-                      band.hasRunning ? 'border-status-running/35 bg-status-running/[0.06]' : 'border-t-border/35'
+                      'border-t-border/35'
                     )}
                   >
                     <div
@@ -1987,8 +1977,7 @@ export function JiangongView() {
                         {band.hasRunning ? <BreathingDot size="sm" /> : null}
                         <span
                           className={cn(
-                            'text-[11px] font-bold',
-                            band.hasRunning ? 'text-status-running ' : 'text-foreground/75'
+                            'rounded-full bg-muted px-1.5 py-px text-[10.5px] font-medium text-muted-foreground'
                           )}
                         >
                           第 {band.stepNum} 步
@@ -2091,26 +2080,21 @@ export function JiangongView() {
                       }}
                       title={`点击聚焦「${pm.project}」并直接给${pm.owner}发话`}
                       className={cn(
-                        'absolute flex cursor-pointer items-center gap-3 rounded-xl border border-foreground/20 bg-card px-3.5 shadow-xs transition-all hover:border-foreground/55',
-                        held && 'border-status-fail/60'
+                        'absolute flex cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
                       )}
                     >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-foreground text-background">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-button text-muted-foreground">
                         <User className="h-3.5 w-3.5" />
                       </span>
-                      <span className="text-[13px] font-bold text-foreground">{pm.owner}</span>
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{pm.owner}</span>
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                         {pm.project}
                       </span>
-                      <div className="ml-auto flex items-center gap-2.5 text-[11px] tabular-nums text-muted-foreground">
-                        <span>{pm.totalCount} 条大任务线</span>
-                        {pm.runCount > 0 ? (
-                          <span className="font-semibold text-status-running ">{pm.runCount} 在跑</span>
-                        ) : null}
-                        {pm.lookCount > 0 ? (
-                          <span className={cn('font-semibold', RED_TEXT)}>{pm.lookCount} 需看</span>
-                        ) : null}
-                        {held ? <span className={cn('font-semibold', RED_TEXT)}>已暂停</span> : null}
+                      <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/80">
+                        <span>{pm.totalCount} 条任务线</span>
+                        {pm.runCount > 0 ? <span className="text-status-running">{pm.runCount} 在跑</span> : null}
+                        {pm.lookCount > 0 ? <span className={RED_TEXT}>{pm.lookCount} 要你看</span> : null}
+                        {held ? <span className={RED_TEXT}>已暂停</span> : null}
                       </div>
                     </div>
                   );
@@ -2166,21 +2150,19 @@ export function JiangongView() {
                           minHeight: node.h,
                         }}
                         className={cn(
-                          'flex cursor-pointer flex-col rounded-lg border bg-card transition-shadow',
+                          'flex cursor-pointer flex-col rounded-[10px] border bg-card transition-shadow',
                           isHovered && node.compact ? 'pointer-events-none' : '',
                           showFull ? 'px-2.5 py-2' : 'justify-center px-2 py-1',
                           isHovered
-                            ? 'overflow-visible border-foreground/75 shadow-xl ring-1 ring-foreground/20'
-                            : 'overflow-hidden shadow-xs',
-                          isNodeRunning &&
-                            !isHovered &&
-                            'border-status-running bg-status-running/[0.04] ring-2 ring-status-running/30 shadow-[0_0_20px_-2px_hsl(var(--status-running)/0.42)]',
+                            ? 'overflow-visible border-foreground/30 shadow-card'
+                            : 'overflow-hidden',
+                          isNodeRunning && !isHovered && 'border-border border-l-2 border-l-status-running',
                           w.stub && !selected && !isHovered && 'border-dashed bg-muted/40 opacity-75',
                           mutedHist && !w.stub && 'bg-card/85 opacity-80',
                           selected && !isHovered
-                            ? 'border-foreground ring-2 ring-foreground/25 shadow-md'
-                            : !isHovered && !isNodeRunning && 'border-border/80',
-                          red && !w.stub && !mutedHist && 'border-l-[3px] border-l-status-fail',
+                            ? 'border-foreground/45'
+                            : !isHovered && !isNodeRunning && 'border-border',
+                          red && !w.stub && !mutedHist && 'border-l-2 border-l-status-fail',
                           dimmed && 'opacity-20'
                         )}
                       >
@@ -2207,11 +2189,9 @@ export function JiangongView() {
                         <div className="min-w-0 flex-1">
                           <div
                             className={cn(
-                              'break-words text-[12px] font-semibold leading-[1.3]',
+                              'break-words text-[12px] font-medium leading-[1.3]',
                               isHovered ? 'whitespace-normal' : showFull ? 'line-clamp-4' : 'line-clamp-2',
-                              isNodeRunning
-                                ? 'text-status-running '
-                                : mutedHist
+                              mutedHist
                                   ? 'text-foreground/70'
                                   : !showFull
                                     ? 'text-foreground/85'
@@ -2229,14 +2209,12 @@ export function JiangongView() {
                         <div className="ml-1 flex shrink-0 flex-col items-end gap-0.5 pt-[1px]">
                           <div className="flex items-center gap-1">
                             {c.running ? (
-                              <span className="rounded-full bg-status-running px-1.5 py-px text-[9.5px] font-bold leading-tight text-background shadow-xs">
-                                正在干
-                              </span>
+                              <span className="text-[10px] leading-tight text-status-running">在跑</span>
                             ) : null}
                             <span
                               className={cn(
                                 'text-[10px] tabular-nums',
-                                isNodeRunning ? 'font-semibold text-status-running ' : 'text-muted-foreground'
+                                'text-muted-foreground'
                               )}
                             >
                               {dur || hm(c.updatedAt, now)}
@@ -2261,7 +2239,7 @@ export function JiangongView() {
                                       ? 'bg-status-pass/10 text-status-pass/75 '
                                       : 'bg-muted text-muted-foreground'
                                     : rPill.isRun
-                                      ? 'bg-status-running text-background shadow-xs'
+                                      ? 'bg-status-running-bg text-status-running'
                                       : rPill.isOk
                                         ? 'bg-status-pass/10 text-status-pass '
                                         : rPill.isRed
@@ -2306,10 +2284,10 @@ export function JiangongView() {
                                       onClick={() => openSession(s.session.id)}
                                       title="点击直达该会话"
                                       className={cn(
-                                        'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-foreground hover:text-background',
+                                        'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-hover',
                                         sessActive
-                                          ? 'border border-status-running/35 bg-status-running/10 font-medium text-foreground'
-                                          : 'bg-muted/45 text-foreground/90'
+                                          ? 'bg-muted font-medium text-foreground'
+                                          : 'text-foreground/90'
                                       )}
                                     >
                                       {sessActive ? (
@@ -2369,9 +2347,9 @@ export function JiangongView() {
                                     onClick={() => (rvMain ? openSession(rvMain.session.id) : setSelectedNodeId(node.id))}
                                     title={canOpen ? '点击直达该验收会话' : '点击在右侧查看验收详情'}
                                     className={cn(
-                                      'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-foreground hover:text-background',
+                                      'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-hover',
                                       rb.isRun
-                                        ? 'border border-status-running/35 bg-status-running/10 font-medium text-foreground'
+                                        ? 'bg-muted font-medium text-foreground'
                                         : 'bg-muted/35 text-foreground/90'
                                     )}
                                   >

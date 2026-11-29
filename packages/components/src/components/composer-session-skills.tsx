@@ -1,7 +1,21 @@
 import type { ReactNode } from 'react';
-import { Bug, GitFork, Layers, MessageCircleQuestion } from 'lucide-react';
+import {
+  Bug,
+  Check,
+  ChevronDown,
+  GitFork,
+  Layers,
+  MessageCircleQuestion,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/ui/dropdown-menu';
 import type { ComposerSessionSkill } from '@/lib/composer-session-skill';
 
 const SKILLS: ReadonlyArray<{
@@ -14,7 +28,7 @@ const SKILLS: ReadonlyArray<{
 }> = [
   {
     id: 'plan',
-    icon: <GitFork className="h-3.5 w-3.5 text-orange-500" />,
+    icon: <GitFork className="h-3.5 w-3.5" />,
     labelKey: 'chat.sessionSkill.plan',
     labelFallback: 'Plan',
     descriptionKey: 'chat.sessionSkill.planDescription',
@@ -22,7 +36,7 @@ const SKILLS: ReadonlyArray<{
   },
   {
     id: 'debug',
-    icon: <Bug className="h-3.5 w-3.5 text-red-500" />,
+    icon: <Bug className="h-3.5 w-3.5" />,
     labelKey: 'chat.sessionSkill.debug',
     labelFallback: 'Debug',
     descriptionKey: 'chat.sessionSkill.debugDescription',
@@ -30,7 +44,7 @@ const SKILLS: ReadonlyArray<{
   },
   {
     id: 'multitask',
-    icon: <Layers className="h-3.5 w-3.5 text-violet-500" />,
+    icon: <Layers className="h-3.5 w-3.5" />,
     labelKey: 'chat.sessionSkill.multitask',
     labelFallback: 'Multitask',
     descriptionKey: 'chat.sessionSkill.multitaskDescription',
@@ -38,7 +52,7 @@ const SKILLS: ReadonlyArray<{
   },
   {
     id: 'ask',
-    icon: <MessageCircleQuestion className="h-3.5 w-3.5 text-emerald-500" />,
+    icon: <MessageCircleQuestion className="h-3.5 w-3.5" />,
     labelKey: 'chat.sessionSkill.ask',
     labelFallback: 'Ask',
     descriptionKey: 'chat.sessionSkill.askDescription',
@@ -68,34 +82,56 @@ export function ComposerSessionSkills({
     return null;
   }
 
+  // 一个中性灰的「模式」小胶囊（原来是输入框顶上一排四个彩色按钮）。
+  // 选了某个模式就显示它的名字；菜单项功能和原来的按钮完全一样。
+  const active = skills.find((skill) => skill.id === activeSkill) ?? null;
+  const menuLabel = t('chat.sessionSkill.menu', 'Mode');
   return (
-    <div className="flex flex-wrap gap-1 pt-0.5 pb-2" data-composer-session-skills="">
-      {skills.map((skill) => {
-        const label = t(skill.labelKey, skill.labelFallback);
-        const description = t(skill.descriptionKey, skill.descriptionFallback);
-        const active = activeSkill === skill.id;
-        return (
-          <button
-            key={skill.id}
-            type="button"
-            disabled={disabled}
-            title={description}
-            aria-pressed={active}
-            aria-label={label}
-            onClick={() => onSelect(skill.id)}
-            className={cn(
-              'inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium',
-              'text-muted-foreground transition-colors',
-              'hover:bg-muted/70 hover:text-foreground',
-              'disabled:cursor-not-allowed disabled:opacity-50',
-              active && 'bg-muted text-foreground'
-            )}
-          >
-            {skill.icon}
-            <span>{label}</span>
-          </button>
-        );
-      })}
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          disabled={disabled}
+          aria-label={menuLabel}
+          data-composer-session-skills=""
+          className={cn(
+            'inline-flex h-7 shrink-0 select-none items-center gap-1 rounded-full px-2.5 text-xs font-medium',
+            'text-muted-foreground transition-colors hover:bg-gray-button hover:text-foreground',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+            'disabled:cursor-not-allowed disabled:opacity-50',
+            active ? 'bg-gray-button text-foreground' : 'bg-transparent'
+          )}
+        >
+          {active ? active.icon : <SlidersHorizontal className="h-3.5 w-3.5" />}
+          {/* 手机上底部一行很挤：没选模式时只留图标，把位置让给模型名。 */}
+          <span className={cn(!active && 'hidden sm:inline')}>
+            {active ? t(active.labelKey, active.labelFallback) : menuLabel}
+          </span>
+          <ChevronDown className={cn('h-3 w-3 opacity-60', !active && 'hidden sm:inline')} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="min-w-[220px]">
+        {skills.map((skill) => {
+          const label = t(skill.labelKey, skill.labelFallback);
+          const description = t(skill.descriptionKey, skill.descriptionFallback);
+          const selected = activeSkill === skill.id;
+          return (
+            <DropdownMenuItem
+              key={skill.id}
+              aria-label={label}
+              onSelect={() => onSelect(skill.id)}
+              className="items-start gap-2.5"
+            >
+              <span className="mt-0.5 text-muted-foreground">{skill.icon}</span>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="text-sm text-foreground">{label}</span>
+                <span className="text-xs text-muted-foreground">{description}</span>
+              </span>
+              {selected ? <Check className="mt-0.5 h-3.5 w-3.5 text-foreground" /> : null}
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

@@ -478,6 +478,7 @@
   "chat.sessionSkill.debugDescription": "先定位问题根因",
   "chat.sessionSkill.debugPromptHint": "先定位根因。没有证据之前不要改环境或猜测。",
   "chat.sessionSkill.askPromptHint": "只回答问题，不要改动代码或文件。",
+  "chat.sessionSkill.menu": "模式",
   "chat.sessionSkill.multitask": "Multitask",
   "chat.sessionSkill.multitaskDescription": "拆成可并行的会话",
   "chat.sessionSkill.plan": "Plan",

@@ -6,6 +6,7 @@ import { useSetAtom } from 'jotai';
 import { toggleMobileDrawerAtom } from '../../atoms';
 import { isNativeAppShell } from '@/lib/native-platform';
 import { cn } from '@/lib/utils';
+import { GlassIconButtonPlainContext } from '@/components/mobile/glass-icon-button';
 
 interface BaseHeaderProps {
   title: ReactNode;
@@ -16,6 +17,11 @@ interface BaseHeaderProps {
   hideMenuButton?: boolean;
   leading?: ReactNode;
   truncateTitle?: boolean;
+  /**
+   * ChatGPT 式手机顶栏：标题在整条顶栏里水平居中，两侧按钮只留图标（没有圆形灰底）。
+   * 标题这时不接收点击，所以只给纯展示的标题用。
+   */
+  centerTitle?: boolean;
 }
 
 /**
@@ -30,54 +36,68 @@ export function BaseHeader({
   hideMenuButton = false,
   leading,
   truncateTitle = true,
+  centerTitle = false,
 }: BaseHeaderProps) {
   const isMobile = useIsMobile();
   const isNativeApp = isNativeAppShell();
   const toggleDrawer = useSetAtom(toggleMobileDrawerAtom);
 
   return (
-    <div
-      className={cn(
-        'flex items-center border-b border-border bg-background',
-        isNativeApp
-          ? 'h-[calc(3.5rem+var(--safe-area-top))] pt-[var(--safe-area-top)] pl-[calc(0.75rem+var(--safe-area-left))] pr-[calc(0.75rem+var(--safe-area-right))] sm:pl-[calc(1rem+var(--safe-area-left))] sm:pr-[calc(1rem+var(--safe-area-right))]'
-          : 'h-14 px-3 sm:px-4',
-        className
-      )}
-      style={style}
-    >
-      {/* Mobile: drawer toggle */}
-      {isMobile && !hideMenuButton && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="mr-2 md:hidden"
-          onClick={(e) => {
-            // Remove focus to avoid aria-hidden warnings in some browsers.
-            (e.currentTarget as HTMLElement).blur();
-            toggleDrawer();
-          }}
-        >
-          <Menu className="h-5 w-5" />
-        </Button>
-      )}
-
-      {/* Custom leading element (e.g. back button) */}
-      {leading && <div className="mr-2 shrink-0">{leading}</div>}
-
-      {/* Title */}
-      <h2
+    <GlassIconButtonPlainContext.Provider value={centerTitle}>
+      <div
         className={cn(
-          'min-w-0 flex-1 text-xl font-semibold',
-          isMobile && 'text-base',
-          truncateTitle && 'truncate'
+          'flex items-center border-b border-border bg-background',
+          centerTitle && 'relative',
+          isNativeApp
+            ? 'h-[calc(3.5rem+var(--safe-area-top))] pt-[var(--safe-area-top)] pl-[calc(0.75rem+var(--safe-area-left))] pr-[calc(0.75rem+var(--safe-area-right))] sm:pl-[calc(1rem+var(--safe-area-left))] sm:pr-[calc(1rem+var(--safe-area-right))]'
+            : 'h-14 px-3 sm:px-4',
+          className
         )}
+        style={style}
       >
-        {title}
-      </h2>
+        {/* Mobile: drawer toggle */}
+        {isMobile && !hideMenuButton && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="mr-2 md:hidden"
+            onClick={(e) => {
+              // Remove focus to avoid aria-hidden warnings in some browsers.
+              (e.currentTarget as HTMLElement).blur();
+              toggleDrawer();
+            }}
+          >
+            <Menu className="h-5 w-5" />
+          </Button>
+        )}
 
-      {/* Actions */}
-      {actions && <div className="ml-2 flex shrink-0 items-center gap-1 sm:gap-2">{actions}</div>}
-    </div>
+        {/* Custom leading element (e.g. back button) */}
+        {leading && <div className="mr-2 shrink-0">{leading}</div>}
+
+        {/* Title */}
+        {centerTitle ? (
+          <>
+            {/* 占位，让右侧按钮仍然靠右；真正的标题绝对定位在顶栏正中。 */}
+            <div className="min-w-0 flex-1" aria-hidden="true" />
+            <h2 className="pointer-events-none absolute inset-x-28 bottom-0 top-[var(--safe-area-top,0px)] flex min-w-0 items-center justify-center text-center text-base font-semibold [&>*]:min-w-0 [&>*]:max-w-full [&>*]:items-center [&>*>*]:max-w-full">
+              {title}
+            </h2>
+          </>
+        ) : (
+          <h2
+            className={cn(
+              'min-w-0 flex-1 text-xl font-semibold',
+              isMobile && 'text-base',
+              truncateTitle && 'truncate'
+            )}
+          >
+            {title}
+          </h2>
+        )}
+
+        {/* Actions */}
+        {actions && <div className="ml-2 flex shrink-0 items-center gap-1 sm:gap-2">{actions}</div>}
+      </div>
+    </GlassIconButtonPlainContext.Provider>
   );
 }

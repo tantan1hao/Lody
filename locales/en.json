@@ -478,6 +478,7 @@
   "chat.sessionSkill.debugDescription": "Pinpoint the root cause of an issue",
   "chat.sessionSkill.debugPromptHint": "Find the root cause first. Do not change the environment or guess before you have evidence.",
   "chat.sessionSkill.askPromptHint": "Answer the question without making edits.",
+  "chat.sessionSkill.menu": "Mode",
   "chat.sessionSkill.multitask": "Multitask",
   "chat.sessionSkill.multitaskDescription": "Split work across parallel sessions",
   "chat.sessionSkill.plan": "Plan",
