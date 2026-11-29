@@ -781,81 +781,83 @@ pre,
 }
 
 @layer base {
-  /* Cool-white Linear-like fallbacks (overridden by Lody Light VS Code theme).
-     Hierarchy: pure white page → barely-gray sidebar → soft selection pill. */
+  /* ChatGPT-style neutral fallbacks (11-28 改版；运行时由 Lody Light / Lody Dark
+     两个内置主题覆盖，数值与 lib/vscode-theme/bundled/themes/lody/*.json 保持一致)。
+     Hierarchy: pure white page → #f9f9f9 sidebar → #ececec selection pill;
+     primary is near-black (light) / white (dark), status colors carry meaning. */
   :root {
     --background: 0 0% 100%;
-    --foreground: 225 7% 11%;
+    --foreground: 0 0% 5.1%;
     --card: 0 0% 100%;
-    --card-foreground: 225 7% 11%;
+    --card-foreground: 0 0% 5.1%;
     --popover: 0 0% 100%;
-    --popover-foreground: 225 7% 11%;
-    --primary: 220 82% 65%;
+    --popover-foreground: 0 0% 5.1%;
+    --primary: 0 0% 5.1%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 16% 97%;
-    --secondary-foreground: 225 7% 11%;
-    --muted: 220 16% 96%;
-    --muted-foreground: 220 6% 42%;
-    --highlight: var(--primary);
-    --highlight-foreground: var(--primary-foreground);
-    --hover: 220 14% 95%;
-    --hover-foreground: var(--foreground);
-    --selection: 220 12% 92%;
-    --selection-foreground: var(--foreground);
-    --selection-inactive: var(--selection);
-    --selection-inactive-foreground: var(--selection-foreground);
-    --destructive: 0 72% 51%;
+    --secondary: 0 0% 94.1%;
+    --secondary-foreground: 0 0% 5.1%;
+    --muted: 0 0% 95.7%;
+    --muted-foreground: 0 0% 36.5%;
+    --highlight: 216.1 63.1% 50%;
+    --highlight-foreground: 0 0% 100%;
+    --hover: 0 0% 93.7%;
+    --hover-foreground: 0 0% 5.1%;
+    --selection: 0 0% 92.5%;
+    --selection-foreground: 0 0% 5.1%;
+    --selection-inactive: 0 0% 94.1%;
+    --selection-inactive-foreground: 0 0% 5.1%;
+    --destructive: 355.8 71.8% 47.3%;
     --destructive-foreground: 0 0% 100%;
-    --border: 220 14% 91%;
-    --input: 220 12% 92%;
-    --input-foreground: var(--foreground);
-    --input-placeholder: var(--muted-foreground);
-    --input-border: 220 12% 86%;
+    --border: 0 0% 91%;
+    --input: 0 0% 92.5%;
+    --input-foreground: 0 0% 5.1%;
+    --input-placeholder: 0 0% 56.1%;
+    --input-border: 0 0% 86.3%;
     /* Fill of an editable control. `--input` stays the recessed slab used by
        the composer and by muted chips; a form field on a light canvas must not
        be darker than the page or it reads as disabled, so it sits on white and
        is delimited by `--input-border`. Themed builds compute the same rule in
        `vscode-theme-css.ts`. */
     --input-field: 0 0% 100%;
-    --switch-track: 220 9% 64%;
-    --ring: 220 82% 65%;
-    --chart-1: 220 82% 65%;
+    --switch-track: 0 0% 86.3%;
+    --ring: 0 0% 56%;
+    --chart-1: 0 0% 5%;
     --chart-2: 210 70% 45%;
     --chart-3: 262 60% 55%;
     --chart-4: 24 90% 50%;
     --chart-5: 151 55% 40%;
-    --sidebar-background: 220 20% 98%;
-    --sidebar-foreground: 220 8% 28%;
-    --sidebar-foreground-muted: 220 6% 46%;
-    --sidebar-primary: 220 82% 65%;
+    --sidebar-background: 0 0% 97.6%;
+    --sidebar-foreground: 0 0% 5.1%;
+    --sidebar-foreground-muted: 0 0% 56.1%;
+    --sidebar-primary: 0 0% 5.1%;
     --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-highlight: var(--sidebar-primary);
-    --sidebar-highlight-foreground: var(--sidebar-primary-foreground);
-    --sidebar-hover: 220 14% 95%;
-    --sidebar-hover-foreground: var(--sidebar-foreground);
-    --sidebar-selection: 220 12% 92%;
-    --sidebar-selection-foreground: var(--sidebar-foreground);
-    --sidebar-border: 220 12% 88%;
-    --sidebar-ring: 220 82% 65%;
-    --button-hover: 219 65% 57%;
-    --button-secondary: var(--secondary);
-    --button-secondary-foreground: var(--secondary-foreground);
-    --button-secondary-hover: var(--hover);
+    --sidebar-highlight: 216.1 63.1% 50%;
+    --sidebar-highlight-foreground: 0 0% 100%;
+    --sidebar-hover: 0 0% 93.7%;
+    --sidebar-hover-foreground: 0 0% 5.1%;
+    --sidebar-selection: 0 0% 92.5%;
+    --sidebar-selection-foreground: 0 0% 5.1%;
+    --sidebar-border: 0 0% 87.1%;
+    --sidebar-ring: 0 0% 56%;
+    --button-hover: 0 0% 18.4%;
+    --button-secondary: 0 0% 92.5%;
+    --button-secondary-foreground: 0 0% 5.1%;
+    --button-secondary-hover: 0 0% 93.7%;
     --bottom-bar: 0 0% 100%;
-    --bottom-bar-foreground: 225 7% 11%;
-    --tab-bar: 220 14% 97%;
-    --tab-active: var(--background);
-    --tab-active-foreground: var(--foreground);
-    --tab-inactive: var(--tab-bar);
-    --tab-inactive-foreground: var(--muted-foreground);
-    --tab-hover: var(--hover);
-    --tab-hover-foreground: var(--foreground);
-    --tab-border: var(--border);
-    --tab-active-accent: var(--primary);
-    --status-info: 210 70% 45%;
-    --status-success: 151 55% 36%;
-    --status-warning: 32 90% 48%;
-    --status-danger: var(--destructive);
+    --bottom-bar-foreground: 0 0% 36.5%;
+    --tab-bar: 0 0% 100%;
+    --tab-active: 0 0% 100%;
+    --tab-active-foreground: 0 0% 5.1%;
+    --tab-inactive: 0 0% 97.6%;
+    --tab-inactive-foreground: 0 0% 36.5%;
+    --tab-hover: 0 0% 94.9%;
+    --tab-hover-foreground: 0 0% 5.1%;
+    --tab-border: 0 0% 91%;
+    --tab-active-accent: 0 0% 5.1%;
+    --status-info: 216.1 63.1% 50%;
+    --status-success: 137.2 66% 30%;
+    --status-warning: 40.1 100% 30.2%;
+    --status-danger: 355.8 71.8% 47.3%;
     --status-merged: 262 60% 55%;
     /* GitHub semantic colors are intentionally fixed, not VS Code theme-driven. */
     --github-open: 137 66% 30%;
@@ -864,16 +866,16 @@ pre,
     --github-draft: 213 8% 47%;
     --github-addition: var(--github-open);
     --github-deletion: var(--github-closed);
-    --primary-content: 225 7% 11%;
-    --scrollbar-thumb: var(--muted-foreground);
-    --scrollbar-thumb-hover: var(--muted-foreground);
-    --scrollbar-thumb-active: var(--muted-foreground);
-    --code-background: 220 14% 96%;
-    --code-foreground: 225 7% 11%;
-    --code-border: 220 13% 90%;
-    --code-added: var(--github-addition);
-    --code-removed: var(--github-deletion);
-    --modified-file: 40 90% 45%;
+    --primary-content: 0 0% 5%;
+    --scrollbar-thumb: 0 0% 90.6%;
+    --scrollbar-thumb-hover: 0 0% 83.5%;
+    --scrollbar-thumb-active: 0 0% 74.9%;
+    --code-background: 0 0% 97.6%;
+    --code-foreground: 0 0% 5.1%;
+    --code-border: 0 0% 86.3%;
+    --code-added: 137.2 66% 30%;
+    --code-removed: 355.8 71.8% 47.3%;
+    --modified-file: 40.1 100% 30.2%;
     --syntax-keyword: 262 60% 48%;
     --syntax-string: 153 55% 30%;
     --syntax-number: 24 85% 42%;
@@ -913,9 +915,9 @@ pre,
     --terminal-ansi-bright-cyan: var(--vscode-terminal-ansiBrightCyan, #0598bc);
     --terminal-ansi-bright-white: var(--vscode-terminal-ansiBrightWhite, #a5a5a5);
     --font-sans-default:
-      'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue',
-      Arial, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Apple Color Emoji',
-      'Segoe UI Emoji', sans-serif;
+      ui-sans-serif, -apple-system, system-ui, 'PingFang SC', 'Segoe UI', 'Inter', 'Helvetica Neue',
+      Helvetica, Arial, 'Noto Sans SC', 'Microsoft YaHei', 'Apple Color Emoji', 'Segoe UI Emoji',
+      sans-serif;
     --font-sans: var(--lody-interface-font-family, var(--font-sans-default));
     --font-serif: serif;
     --font-mono:
@@ -924,10 +926,36 @@ pre,
     --font-terminal:
       'SF Mono', 'JetBrains Mono', 'Fira Code', 'Inconsolata', 'Source Code Pro', ui-monospace,
       'SFMono-Regular', 'Monaco', 'Menlo', 'Consolas', 'Liberation Mono', 'Courier New', monospace;
-    --radius: 0.25rem;
-    --radius-sm: 0.25rem;
-    --radius-md: 0.375rem;
-    --radius-lg: 0.5rem;
+    --radius: 0.5rem;
+    --radius-sm: 0.375rem;
+    --radius-md: 0.5rem;
+    --radius-lg: 0.625rem;
+    /* ChatGPT-style shape scale: result cards 14px, chat bubbles 18px,
+       composer 28px, pills fully round. */
+    --radius-card: 14px;
+    --radius-bubble: 18px;
+    --radius-composer: 28px;
+    --radius-pill: 999px;
+
+    /* Type scale (px → rem at 16px root). Mapped in tailwind-preset.cjs as
+       text-ui-2xs / text-ui-xs / text-ui-sm / text-ui-base / text-ui-lg. */
+    --text-2xs: 0.6875rem;
+    --text-xs: 0.75rem;
+    --text-sm: 0.875rem;
+    --text-base: 1rem;
+    --text-lg: 1.0625rem;
+    --leading-chat: 1.7;
+
+    /* Status ink for 监工/验收 cards (text on the card surface) + tinted fills. */
+    --status-pass: 137 66% 30%;
+    --status-fail: 356 71% 47%;
+    --status-running: 40 100% 30%;
+    --status-pass-bg: 135 47% 93%;
+    --status-fail-bg: 5 100% 96%;
+    --status-running-bg: 45 100% 93%;
+    /* User chat bubble + neutral gray button fill. */
+    --bubble: 0 0% 95.7%;
+    --gray-button: 0 0% 94.1%;
 
     /* Pro control sizing (VS Code/Linear style) */
     --control-h: 36px;
@@ -948,8 +976,10 @@ pre,
     --shadow-xl: 0px 2px 4px 0px hsl(0 0% 0% / 0.1), 0px 8px 10px -1px hsl(0 0% 0% / 0.1);
     --shadow-2xl: 0px 2px 4px 0px hsl(0 0% 0% / 0.25);
     /* Pro floating panel shadows (macOS "air" feel) */
-    --shadow-panel: 0 1px 2px hsl(0 0% 0% / 0.08), 0 10px 30px hsl(0 0% 0% / 0.1);
-    --shadow-popover: 0 2px 6px hsl(0 0% 0% / 0.1), 0 18px 50px hsl(0 0% 0% / 0.14);
+    --shadow-panel: 0 0 0 1px hsl(0 0% 0% / 0.06), 0 8px 28px hsl(0 0% 0% / 0.08);
+    --shadow-popover: 0 0 0 1px hsl(0 0% 0% / 0.06), 0 12px 40px hsl(0 0% 0% / 0.12);
+    /* The one raised-surface shadow of the ChatGPT look: hairline + soft bloom. */
+    --shadow-card: 0 0 0 1px rgb(0 0 0 / 0.06), 0 4px 16px rgb(0 0 0 / 0.04);
     --tracking-normal: 0rem;
     /*
      * Tailwind v4 spacing utilities resolve through this variable. Keep the
@@ -964,92 +994,92 @@ pre,
     --native-keyboard-height: 0px;
   }
   .dark {
-    --background: 222 55% 9.6%;
-    --foreground: 210 40% 96%;
-    --card: 220 54% 11.5%;
-    --card-foreground: 210 40% 96%;
-    --popover: 220 54% 11.5%;
-    --popover-foreground: 210 40% 96%;
-    --primary: 210 90% 62%;
-    --primary-foreground: 220 50% 12%;
-    --secondary: 222 40% 16%;
-    --secondary-foreground: 210 40% 96%;
-    --muted: 220 38% 14%;
-    --muted-foreground: 216 18% 70%;
-    --highlight: var(--primary);
-    --highlight-foreground: var(--primary-foreground);
-    --hover: 219 42% 18%;
-    --hover-foreground: var(--foreground);
-    --selection: 219 42% 22%;
-    --selection-foreground: var(--foreground);
-    --selection-inactive: var(--selection);
-    --selection-inactive-foreground: var(--selection-foreground);
-    --destructive: 0 72% 52%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 220 32% 18%;
-    --input: 220 32% 18%;
-    --input-foreground: var(--foreground);
-    --input-placeholder: var(--muted-foreground);
-    --input-border: var(--border);
+    --background: 0 0% 12.9%;
+    --foreground: 0 0% 92.5%;
+    --card: 0 0% 14.9%;
+    --card-foreground: 0 0% 92.5%;
+    --popover: 0 0% 14.9%;
+    --popover-foreground: 0 0% 92.5%;
+    --primary: 0 0% 100%;
+    --primary-foreground: 0 0% 5.1%;
+    --secondary: 0 0% 17.3%;
+    --secondary-foreground: 0 0% 92.5%;
+    --muted: 0 0% 17.3%;
+    --muted-foreground: 0 0% 70.6%;
+    --highlight: 212.5 100% 73.9%;
+    --highlight-foreground: 0 0% 5.1%;
+    --hover: 0 0% 16.5%;
+    --hover-foreground: 0 0% 92.5%;
+    --selection: 0 0% 18.8%;
+    --selection-foreground: 0 0% 92.5%;
+    --selection-inactive: 0 0% 17.3%;
+    --selection-inactive-foreground: 0 0% 92.5%;
+    --destructive: 3.8 100% 72.4%;
+    --destructive-foreground: 0 0% 5.1%;
+    --border: 0 0% 22%;
+    --input: 0 0% 18.8%;
+    --input-foreground: 0 0% 92.5%;
+    --input-placeholder: 0 0% 54.1%;
+    --input-border: 0 0% 25.9%;
     /* Dark canvases already raise the field above the page, so it keeps the
        theme fill. */
-    --input-field: var(--input);
-    --switch-track: 220 13% 40%;
-    --ring: 210 90% 62%;
-    --chart-1: 210 90% 62%;
+    --input-field: 0 0% 18.8%;
+    --switch-track: 0 0% 29%;
+    --ring: 0 0% 54%;
+    --chart-1: 0 0% 93%;
     --chart-2: 197 85% 58%;
     --chart-3: 261 84% 70%;
     --chart-4: 28 88% 62%;
     --chart-5: 154 68% 52%;
-    --sidebar-background: 222 55% 9.6%;
-    --sidebar-foreground: 210 40% 96%;
-    --sidebar-foreground-muted: 216 18% 70%;
-    --sidebar-primary: 210 90% 62%;
-    --sidebar-primary-foreground: 220 50% 12%;
-    --sidebar-highlight: var(--sidebar-primary);
-    --sidebar-highlight-foreground: var(--sidebar-primary-foreground);
-    --sidebar-hover: 220 44% 14%;
-    --sidebar-hover-foreground: var(--sidebar-foreground);
-    --sidebar-selection: 220 44% 20%;
-    --sidebar-selection-foreground: var(--sidebar-foreground);
-    --sidebar-border: 220 32% 18%;
-    --sidebar-ring: 210 90% 62%;
-    --button-hover: 220 44% 18%;
-    --button-secondary: var(--secondary);
-    --button-secondary-foreground: var(--secondary-foreground);
-    --button-secondary-hover: var(--hover);
-    --bottom-bar: 222 40% 12%;
-    --bottom-bar-foreground: 210 40% 96%;
-    --tab-bar: var(--muted);
-    --tab-active: var(--background);
-    --tab-active-foreground: var(--foreground);
-    --tab-inactive: var(--muted);
-    --tab-inactive-foreground: var(--muted-foreground);
-    --tab-hover: var(--hover);
-    --tab-hover-foreground: var(--foreground);
-    --tab-border: var(--border);
-    --tab-active-accent: var(--primary);
-    --status-info: var(--primary);
-    --status-success: 151 60% 52%;
-    --status-warning: 43 96% 56%;
-    --status-danger: var(--destructive);
-    --status-merged: 262 90% 74%;
+    --sidebar-background: 0 0% 9.4%;
+    --sidebar-foreground: 0 0% 92.5%;
+    --sidebar-foreground-muted: 0 0% 54.1%;
+    --sidebar-primary: 0 0% 100%;
+    --sidebar-primary-foreground: 0 0% 5.1%;
+    --sidebar-highlight: 212.5 100% 73.9%;
+    --sidebar-highlight-foreground: 0 0% 5.1%;
+    --sidebar-hover: 0 0% 16.5%;
+    --sidebar-hover-foreground: 0 0% 92.5%;
+    --sidebar-selection: 0 0% 18.8%;
+    --sidebar-selection-foreground: 0 0% 92.5%;
+    --sidebar-border: 0 0% 18.8%;
+    --sidebar-ring: 0 0% 54%;
+    --button-hover: 0 0% 85.1%;
+    --button-secondary: 0 0% 18.8%;
+    --button-secondary-foreground: 0 0% 92.5%;
+    --button-secondary-hover: 0 0% 16.5%;
+    --bottom-bar: 0 0% 12.9%;
+    --bottom-bar-foreground: 0 0% 70.6%;
+    --tab-bar: 0 0% 12.9%;
+    --tab-active: 0 0% 12.9%;
+    --tab-active-foreground: 0 0% 92.5%;
+    --tab-inactive: 0 0% 11%;
+    --tab-inactive-foreground: 0 0% 70.6%;
+    --tab-hover: 0 0% 16.5%;
+    --tab-hover-foreground: 0 0% 92.5%;
+    --tab-border: 0 0% 22%;
+    --tab-active-accent: 0 0% 92.5%;
+    --status-info: 212.5 100% 73.9%;
+    --status-success: 126.7 58.7% 58.2%;
+    --status-warning: 42.2 74.3% 57.3%;
+    --status-danger: 3.8 100% 72.4%;
+    --status-merged: 269 100% 82.9%;
     --github-open: 128 49% 49%;
     --github-merged: 262 89% 71%;
     --github-closed: 3 93% 63%;
     --github-draft: 212 8% 58%;
     --github-addition: var(--github-open);
     --github-deletion: var(--github-closed);
-    --primary-content: 210 40% 96%;
-    --scrollbar-thumb: var(--muted-foreground);
-    --scrollbar-thumb-hover: var(--muted-foreground);
-    --scrollbar-thumb-active: var(--muted-foreground);
-    --code-background: 220 48% 12%;
-    --code-foreground: 210 40% 96%;
-    --code-border: 220 32% 20%;
-    --code-added: var(--github-addition);
-    --code-removed: var(--github-deletion);
-    --modified-file: 43 96% 56%;
+    --primary-content: 0 0% 93%;
+    --scrollbar-thumb: 0 0% 19.6%;
+    --scrollbar-thumb-hover: 0 0% 28.6%;
+    --scrollbar-thumb-active: 0 0% 40%;
+    --code-background: 0 0% 11%;
+    --code-foreground: 0 0% 92.5%;
+    --code-border: 0 0% 25.9%;
+    --code-added: 126.7 58.7% 58.2%;
+    --code-removed: 3.8 100% 72.4%;
+    --modified-file: 42.2 74.3% 57.3%;
     --syntax-keyword: 262 90% 74%;
     --syntax-string: 154 68% 55%;
     --syntax-number: 28 88% 62%;
@@ -1079,8 +1109,17 @@ pre,
     --terminal-ansi-bright-cyan: var(--vscode-terminal-ansiBrightCyan, #67e8f9);
     --terminal-ansi-bright-white: var(--vscode-terminal-ansiBrightWhite, #f4f6fb);
     /* Dark mode pro shadows (deeper, more dramatic) */
-    --shadow-panel: 0 1px 1px hsl(0 0% 0% / 0.35), 0 14px 44px hsl(0 0% 0% / 0.55);
-    --shadow-popover: 0 2px 6px hsl(0 0% 0% / 0.45), 0 22px 70px hsl(0 0% 0% / 0.65);
+    --shadow-panel: 0 0 0 1px hsl(0 0% 100% / 0.06), 0 10px 32px hsl(0 0% 0% / 0.4);
+    --shadow-popover: 0 0 0 1px hsl(0 0% 100% / 0.08), 0 16px 48px hsl(0 0% 0% / 0.5);
+    --shadow-card: 0 0 0 1px rgb(255 255 255 / 0.06), 0 4px 16px rgb(0 0 0 / 0.3);
+    --status-pass: 127 58% 58%;
+    --status-fail: 4 100% 72%;
+    --status-running: 42 74% 57%;
+    --status-pass-bg: 128 16% 18.2%;
+    --status-fail-bg: 4 16.5% 20.2%;
+    --status-running-bg: 44 20% 18.2%;
+    --bubble: 0 0% 18.8%;
+    --gray-button: 0 0% 22.7%;
   }
 }
 

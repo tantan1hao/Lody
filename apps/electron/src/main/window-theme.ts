@@ -9,7 +9,7 @@ export function getInitialMainWindowThemeSource(
 
 const WINDOW_BACKGROUND_COLORS: Record<ResolvedWindowTheme, string> = {
   light: '#FFFFFF',
-  dark: '#101010'
+  dark: '#212121'
 }
 
 // Windows caption-button strip (titleBarOverlay) height in CSS px. The
@@ -19,14 +19,14 @@ const WINDOW_BACKGROUND_COLORS: Record<ResolvedWindowTheme, string> = {
 export const MAIN_WINDOW_TITLE_BAR_OVERLAY_HEIGHT = 36
 
 // Matches the bundled VS Code themes' `titleBar.*` colors
-// (`lody-light.json` / `Vesper-dark-color-theme.json`) so the OS-drawn
+// (`lody-light.json` / `lody-dark.json`) so the OS-drawn
 // caption buttons sit on the same canvas as the rest of the window.
 const TITLE_BAR_OVERLAY_COLORS: Record<
   ResolvedWindowTheme,
   { color: string; symbolColor: string }
 > = {
   light: { color: '#FFFFFF', symbolColor: '#3C4048' },
-  dark: { color: '#101010', symbolColor: '#7E7E7E' }
+  dark: { color: '#212121', symbolColor: '#B4B4B4' }
 }
 
 export function getMainWindowBackgroundColor(theme: ResolvedWindowTheme): string {

@@ -77,7 +77,14 @@ const LODY_ALIAS_RULES: LodyAliasRule[] = [
   { cssVariable: '--foreground', colorIds: ['foreground', 'editor.foreground'] },
   {
     cssVariable: '--card',
-    colorIds: ['sideBar.background', 'panel.background', 'editor.background'],
+    // Cards sit on the page as raised white/near-page surfaces (ChatGPT-style),
+    // so the widget surface wins over the recessed sidebar tint.
+    colorIds: [
+      'editorWidget.background',
+      'sideBar.background',
+      'panel.background',
+      'editor.background',
+    ],
     compositeOverColorIds: SIDEBAR_ALIAS_BASE_COLOR_IDS,
   },
   {

@@ -9,7 +9,7 @@ export type VSCodeThemeSelection = {
 
 export const DEFAULT_VSCODE_THEME_SELECTION: VSCodeThemeSelection = {
   lightThemeId: 'lody-light',
-  darkThemeId: 'vesper',
+  darkThemeId: 'lody-dark',
 };
 
 export const parseThemeSelectionStorage = (

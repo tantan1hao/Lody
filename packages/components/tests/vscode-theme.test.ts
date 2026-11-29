@@ -467,7 +467,7 @@ describe('VSCode theme adapter', () => {
 
     expect(
       themes.filter((theme) => isSelectableBundledVSCodeThemeId(theme.id)).map((theme) => theme.id)
-    ).toEqual(['lody-light', 'vesper']);
+    ).toEqual(['lody-light', 'lody-dark']);
   });
 
   it('gives Lody Light legible muted text and recessed panels', async () => {
@@ -544,11 +544,9 @@ describe('VSCode theme adapter', () => {
       expect(variables['--sidebar-border'], theme.id).toBe(
         hexColorToHslChannel(sidebarBorderColor)
       );
-      if (theme.type === 'light' || theme.type === 'hcLight') {
-        expect(sidebarBrightness, theme.id).toBeLessThan(editorBrightness);
-      } else {
-        expect(sidebarBrightness, theme.id).toBeGreaterThan(editorBrightness);
-      }
+      // Both product themes recess the sidebar below the page (ChatGPT-style:
+      // #f9f9f9 on #fff, #181818 on #212121).
+      expect(sidebarBrightness, theme.id).toBeLessThan(editorBrightness);
     }
   });
 

@@ -24,6 +24,7 @@ import vitesseDarkJson from './themes/vitesse/vitesse-dark.json?raw';
 import vitesseDarkSoftJson from './themes/vitesse/vitesse-dark-soft.json?raw';
 import vitesseLightJson from './themes/vitesse/vitesse-light.json?raw';
 import vitesseLightSoftJson from './themes/vitesse/vitesse-light-soft.json?raw';
+import lodyDarkJson from './themes/lody/lody-dark.json?raw';
 import lodyLightJson from './themes/lody/lody-light.json?raw';
 import {
   getVSCodeThemeContributions,
@@ -34,9 +35,10 @@ import {
 import type { LodyResolvedVSCodeTheme } from '../vscode-theme-schemas';
 
 // The app ships exactly two themes: Lody Light (our fork of Vitesse Light Soft,
-// tuned for legible app chrome) and Vesper (dark). Only these are ever applied;
-// the rest of the bundled JSONs stay for reference but are not user-selectable.
-const SELECTABLE_BUNDLED_VSCODE_THEME_IDS = new Set(['lody-light', 'vesper']);
+// neutral ChatGPT-style chrome) and Lody Dark (ChatGPT-style neutral chrome on
+// Vesper's syntax palette). Only these are ever applied; the rest of the
+// bundled JSONs stay for reference but are not user-selectable.
+const SELECTABLE_BUNDLED_VSCODE_THEME_IDS = new Set(['lody-light', 'lody-dark']);
 
 export const isSelectableBundledVSCodeThemeId = (themeId: string): boolean =>
   SELECTABLE_BUNDLED_VSCODE_THEME_IDS.has(themeId);
@@ -87,14 +89,21 @@ const BUNDLED_THEME_EXTENSIONS: BundledVSCodeThemeExtension[] = [
             uiTheme: 'vs',
             path: './themes/lody-light.json',
           },
+          {
+            label: 'Lody Dark',
+            uiTheme: 'vs-dark',
+            path: './themes/lody-dark.json',
+          },
         ],
       },
     },
     files: {
       'themes/lody-light.json': lodyLightJson,
+      'themes/lody-dark.json': lodyDarkJson,
     },
     themeIdsByLabel: {
       'Lody Light': 'lody-light',
+      'Lody Dark': 'lody-dark',
     },
   },
   {

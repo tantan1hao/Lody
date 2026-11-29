@@ -19,7 +19,7 @@ import {
 
 // The app now ships exactly two themes, pinned by the provider.
 const FIXED_LIGHT_THEME_ID = 'lody-light';
-const FIXED_DARK_THEME_ID = 'vesper';
+const FIXED_DARK_THEME_ID = 'lody-dark';
 
 function ThemeProbe() {
   const { theme, previewTheme, setTheme } = useTheme();
@@ -174,16 +174,16 @@ describe('ThemeProvider', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.dataset.lodyVscodeTheme).toBe(FIXED_DARK_THEME_ID);
     expect(document.documentElement.style.getPropertyValue('--vscode-editor-background')).toBe(
-      '#101010'
+      '#212121'
     );
     expect(document.documentElement.style.getPropertyValue('--vscode-button-background')).toBe(
-      '#FFC799'
+      '#FFFFFF'
     );
   });
 
   it('replaces previously applied theme variables even if the old application is not explicitly disposed', () => {
     const documentRoot = document.documentElement;
-    const darkTheme = getBundledVSCodeThemeByIdSync('vesper');
+    const darkTheme = getBundledVSCodeThemeByIdSync('lody-dark');
     const lightTheme = getBundledVSCodeThemeByIdSync('vscode-light-2026');
 
     if (!darkTheme || !lightTheme) {
@@ -191,7 +191,7 @@ describe('ThemeProvider', () => {
     }
 
     const firstApplication = applyVSCodeThemeCssVariables(documentRoot, darkTheme);
-    expect(documentRoot.style.getPropertyValue('--vscode-button-background')).toBe('#FFC799');
+    expect(documentRoot.style.getPropertyValue('--vscode-button-background')).toBe('#FFFFFF');
 
     const secondApplication = applyVSCodeThemeCssVariables(documentRoot, lightTheme);
     const lightButtonBackground = createThemeCssVariables(lightTheme)['--vscode-button-background'];
