@@ -1,0 +1,352 @@
+import { SubagentTaskPayloadSchema, type SubagentTaskPayload } from '@lody/shared';
+
+/**
+ * Derive the "后台任务 / Background tasks" side panel rows purely from the session history
+ * that is already synced to this client. Nothing is persisted.
+ *
+ * Sources, in priority order:
+ *  1. `subagent_task` items — the provider-neutral lifecycle record (Claude Task/background
+ *     Bash via `_meta.lody.task`, Codex collab agents, Kimi). Merged by `taskId` across
+ *     entries; their status is authoritative.
+ *  2. `tool_call` items that start background work but have no lifecycle record (older
+ *     history, agents that don't publish one):
+ *       - shell calls with `rawInput.run_in_background === true`
+ *       - subagent dispatch calls (`Task` / `Agent`, or `subagent_type` + `prompt` input)
+ *     Their status is best-effort: a failed tool call is failed, a finished subagent call is
+ *     completed, and anything else is "running" while the owning turn is live and "unknown"
+ *     after it ended (we cannot see whether the background process exited).
+ */
+
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'unknown';
+export type BackgroundTaskKind = 'shell' | 'subagent' | 'scheduled';
+
+export type BackgroundTask = {
+  /** `taskId` for lifecycle tasks, `toolCallId` otherwise. */
+  id: string;
+  kind: BackgroundTaskKind;
+  status: BackgroundTaskStatus;
+  /** Provider status before normalization (e.g. `killed`). */
+  rawStatus?: string;
+  name: string;
+  command?: string;
+  prompt?: string;
+  description?: string;
+  actor?: string;
+  summary?: string;
+  error?: string;
+  modelId?: string;
+  startedAtMs?: number;
+  endedAtMs?: number;
+  usage?: SubagentTaskPayload['usage'];
+  lastToolName?: string;
+  /** History entry that spawned the task — the "jump back" target. */
+  historyId: string;
+  toolCallId?: string;
+  source: 'lifecycle' | 'tool_call';
+};
+
+/** Structural history entry: the web's mirror type differs from the hand-written union. */
+export interface BackgroundTaskHistoryEntry {
+  id: string;
+  role?: string;
+  timestamp?: string;
+  startedAt?: number;
+  endedAt?: number;
+  finished?: boolean;
+  items?: readonly unknown[];
+}
+
+const SUBAGENT_TOOL_NAMES = new Set(['task', 'agent', 'spawn_agent', 'subagent']);
+const NAME_MAX = 80;
+
+type ToolCallRef = {
+  toolCallId: string;
+  status?: string;
+  title?: string;
+  toolName?: string;
+  rawInput: Record<string, unknown>;
+  entry: BackgroundTaskHistoryEntry;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+}
+
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function entryStartMs(entry: BackgroundTaskHistoryEntry): number | undefined {
+  const started = finite(entry.startedAt);
+  if (started !== undefined) return started;
+  if (entry.timestamp) {
+    const parsed = Date.parse(entry.timestamp);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function isTurnLive(entry: BackgroundTaskHistoryEntry): boolean {
+  return entry.finished !== true && finite(entry.endedAt) === undefined;
+}
+
+function firstLine(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const line = value.trim().split('\n')[0]?.trim();
+  if (!line) return undefined;
+  return line.length > NAME_MAX ? `${line.slice(0, NAME_MAX - 1)}…` : line;
+}
+
+function toolNameOf(ref: Pick<ToolCallRef, 'toolName' | 'title'>): string | undefined {
+  return (ref.toolName ?? ref.title)?.trim().toLowerCase();
+}
+
+export function isBackgroundShellToolCall(rawInput: Record<string, unknown>): boolean {
+  const flag = rawInput.run_in_background ?? rawInput.runInBackground;
+  return (flag === true || flag === 'true') && asString(rawInput.command) !== undefined;
+}
+
+export function isSubagentDispatchToolCall(
+  ref: Pick<ToolCallRef, 'toolName' | 'title' | 'rawInput'>
+): boolean {
+  const name = toolNameOf(ref);
+  if (name && SUBAGENT_TOOL_NAMES.has(name)) return true;
+  return (
+    asString(ref.rawInput.subagent_type) !== undefined &&
+    asString(ref.rawInput.prompt) !== undefined
+  );
+}
+
+export function normalizeLifecycleStatus(
+  status: SubagentTaskPayload['status']
+): BackgroundTaskStatus {
+  switch (status) {
+    case 'pending':
+    case 'in_progress':
+      return 'running';
+    case 'completed':
+      return 'completed';
+    case 'failed':
+      return 'failed';
+  }
+  return 'unknown';
+}
+
+/** Status for a background-starting tool call that has no lifecycle record. */
+export function deriveToolCallStatus(
+  kind: Exclude<BackgroundTaskKind, 'scheduled'>,
+  toolStatus: string | undefined,
+  turnLive: boolean
+): BackgroundTaskStatus {
+  if (toolStatus === 'failed') return 'failed';
+  // A subagent dispatch call stays in progress until the subagent returns.
+  if (kind === 'subagent' && toolStatus === 'completed') return 'completed';
+  return turnLive ? 'running' : 'unknown';
+}
+
+function parseLifecycleItem(item: Record<string, unknown>): SubagentTaskPayload | null {
+  const { type: _type, ...rest } = item;
+  const parsed = SubagentTaskPayloadSchema.safeParse(rest);
+  return parsed.success ? (parsed.data as SubagentTaskPayload) : null;
+}
+
+export function collectBackgroundTasks(
+  history: readonly BackgroundTaskHistoryEntry[]
+): BackgroundTask[] {
+  const toolCalls = new Map<string, ToolCallRef>();
+  const lifecycle = new Map<
+    string,
+    { task: SubagentTaskPayload; entry: BackgroundTaskHistoryEntry }
+  >();
+
+  for (const entry of history) {
+    if (!entry || !Array.isArray(entry.items)) continue;
+    for (const raw of entry.items) {
+      const item = asRecord(raw);
+      if (!item) continue;
+      if (item.type === 'tool_call') {
+        const toolCallId = asString(item.toolCallId);
+        if (!toolCallId) continue;
+        toolCalls.set(toolCallId, {
+          toolCallId,
+          status: asString(item.status),
+          title: asString(item.title),
+          toolName: asString(item.toolName),
+          rawInput: asRecord(item.rawInput) ?? {},
+          entry,
+        });
+      } else if (item.type === 'subagent_task') {
+        const task = parseLifecycleItem(item);
+        if (!task) continue;
+        const prev = lifecycle.get(task.taskId);
+        lifecycle.set(task.taskId, {
+          task: prev ? { ...prev.task, ...task } : task,
+          entry: prev?.entry ?? entry,
+        });
+      }
+    }
+  }
+
+  const tasks: BackgroundTask[] = [];
+  const linkedToolCallIds = new Set<string>();
+
+  for (const { task, entry } of lifecycle.values()) {
+    if (task.toolUseId) linkedToolCallIds.add(task.toolUseId);
+    if (task.skipTranscript) continue;
+    const tool = task.toolUseId ? toolCalls.get(task.toolUseId) : undefined;
+    const command = tool ? asString(tool.rawInput.command) : undefined;
+    const prompt = tool ? asString(tool.rawInput.prompt) : undefined;
+    const kind: BackgroundTaskKind =
+      task.taskKind === 'scheduled'
+        ? 'scheduled'
+        : task.taskType === 'local_bash' || command !== undefined
+          ? 'shell'
+          : 'subagent';
+    const status = normalizeLifecycleStatus(task.status);
+    const anchor = tool?.entry ?? entry;
+    const startedAtMs =
+      task.startedAtEpochSeconds !== undefined
+        ? task.startedAtEpochSeconds * 1000
+        : entryStartMs(anchor);
+    let endedAtMs =
+      task.endedAtEpochSeconds !== undefined ? task.endedAtEpochSeconds * 1000 : undefined;
+    if (
+      endedAtMs === undefined &&
+      status !== 'running' &&
+      startedAtMs !== undefined &&
+      task.usage?.durationMs !== undefined
+    ) {
+      endedAtMs = startedAtMs + task.usage.durationMs;
+    }
+    const actor = task.actor ?? task.subagentType ?? task.workflowName;
+    tasks.push({
+      id: task.taskId,
+      kind,
+      status,
+      ...(task.rawStatus !== undefined ? { rawStatus: task.rawStatus } : {}),
+      name:
+        firstLine(task.description) ??
+        firstLine(command) ??
+        firstLine(prompt) ??
+        actor ??
+        task.taskId,
+      ...(command !== undefined ? { command } : {}),
+      ...(prompt !== undefined
+        ? { prompt }
+        : kind === 'subagent' && task.description
+          ? { prompt: task.description }
+          : {}),
+      ...(task.description !== undefined ? { description: task.description } : {}),
+      ...(actor !== undefined ? { actor } : {}),
+      ...(task.summary !== undefined ? { summary: task.summary } : {}),
+      ...(task.error !== undefined ? { error: task.error } : {}),
+      ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
+      ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+      ...(endedAtMs !== undefined ? { endedAtMs } : {}),
+      ...(task.usage !== undefined ? { usage: task.usage } : {}),
+      ...(task.lastToolName !== undefined ? { lastToolName: task.lastToolName } : {}),
+      historyId: anchor.id,
+      ...(task.toolUseId !== undefined ? { toolCallId: task.toolUseId } : {}),
+      source: 'lifecycle',
+    });
+  }
+
+  for (const tool of toolCalls.values()) {
+    if (linkedToolCallIds.has(tool.toolCallId)) continue;
+    const kind = isBackgroundShellToolCall(tool.rawInput)
+      ? 'shell'
+      : isSubagentDispatchToolCall(tool)
+        ? 'subagent'
+        : null;
+    if (!kind) continue;
+    const command = asString(tool.rawInput.command);
+    const prompt = asString(tool.rawInput.prompt);
+    const description = asString(tool.rawInput.description);
+    const actor = asString(tool.rawInput.subagent_type);
+    const status = deriveToolCallStatus(kind, tool.status, isTurnLive(tool.entry));
+    const startedAtMs = entryStartMs(tool.entry);
+    const endedAtMs =
+      kind === 'subagent' && status === 'completed' ? finite(tool.entry.endedAt) : undefined;
+    tasks.push({
+      id: tool.toolCallId,
+      kind,
+      status,
+      ...(tool.status !== undefined ? { rawStatus: tool.status } : {}),
+      name:
+        firstLine(description) ??
+        firstLine(command) ??
+        firstLine(prompt) ??
+        actor ??
+        tool.toolCallId,
+      ...(command !== undefined ? { command } : {}),
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(actor !== undefined ? { actor } : {}),
+      ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+      ...(endedAtMs !== undefined ? { endedAtMs } : {}),
+      historyId: tool.entry.id,
+      toolCallId: tool.toolCallId,
+      source: 'tool_call',
+    });
+  }
+
+  return sortBackgroundTasks(tasks);
+}
+
+/** Running first; inside each group the most recent activity first. */
+export function sortBackgroundTasks(tasks: readonly BackgroundTask[]): BackgroundTask[] {
+  const rank = (task: BackgroundTask) => (task.status === 'running' ? 0 : 1);
+  const recency = (task: BackgroundTask) => task.endedAtMs ?? task.startedAtMs ?? 0;
+  return tasks
+    .map((task, index) => ({ task, index }))
+    .sort(
+      (a, b) =>
+        rank(a.task) - rank(b.task) ||
+        (rank(a.task) === 0
+          ? (b.task.startedAtMs ?? 0) - (a.task.startedAtMs ?? 0)
+          : recency(b.task) - recency(a.task)) ||
+        a.index - b.index
+    )
+    .map(({ task }) => task);
+}
+
+/** Elapsed time; a running task keeps counting against `nowMs`. */
+export function backgroundTaskDurationMs(
+  task: Pick<BackgroundTask, 'status' | 'startedAtMs' | 'endedAtMs' | 'usage'>,
+  nowMs: number
+): number | undefined {
+  if (task.startedAtMs !== undefined && task.endedAtMs !== undefined) {
+    return Math.max(0, task.endedAtMs - task.startedAtMs);
+  }
+  if (task.usage?.durationMs !== undefined) return task.usage.durationMs;
+  if (task.status === 'running' && task.startedAtMs !== undefined) {
+    return Math.max(0, nowMs - task.startedAtMs);
+  }
+  return undefined;
+}
+
+export function formatBackgroundTaskDuration(ms: number | undefined): string {
+  if (ms === undefined) return '—';
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return `${minutes}m ${seconds}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+/** Window event the side panel fires to scroll the conversation to a history entry. */
+export const SCROLL_TO_HISTORY_EVENT = 'lody:session-scroll-to-history';
+export type ScrollToHistoryDetail = { sessionId: string; historyId: string };
+
+export function requestScrollToHistory(detail: ScrollToHistoryDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<ScrollToHistoryDetail>(SCROLL_TO_HISTORY_EVENT, { detail }));
+}

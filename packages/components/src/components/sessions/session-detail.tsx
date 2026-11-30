@@ -1,4 +1,5 @@
 import { JiangongSidebarPanel as JiangongPanel } from '@/components/jiangong/project-board';
+import { BackgroundTasksPanel } from '@/components/sessions/background-tasks-panel';
 import {
   Archive,
   ArchiveRestore,
@@ -438,6 +439,7 @@ const EMPTY_LOCAL_PROJECTS: Record<LocalProjectId, LocalProjectMeta> = {};
 const MOBILE_PR_VIEWER_ID = 'mobile-viewer:pr';
 const MOBILE_BROWSER_VIEWER_ID = 'mobile-viewer:browser';
 const MOBILE_FILES_VIEWER_ID = 'mobile-viewer:files';
+const MOBILE_BACKGROUND_TASKS_VIEWER_ID = 'mobile-viewer:background-tasks';
 
 /* Minimum width the desktop right sidebar gets when the PR tab opens into a
    collapsed or empty panel — PR content (title + branch row + merge action +
@@ -760,6 +762,7 @@ const SessionDetail = ({
     useState(false);
   const [mobileDiffState, setMobileDiffState] = useState<MobileDiffState>(null);
   const [mobileFilesBrowserOpen, setMobileFilesBrowserOpen] = useState(false);
+  const [mobileBackgroundTasksOpen, setMobileBackgroundTasksOpen] = useState(false);
   const [mobileFileViewerTabId, setMobileFileViewerTabId] = useState<string | null>(null);
   const [mobileFileViewerOpen, setMobileFileViewerOpen] = useState(false);
   const mobileFilesBrowserRef = useRef<MobileProjectFileBrowserHandle>(null);
@@ -974,6 +977,7 @@ const SessionDetail = ({
     setViewerTabSaveStates({});
     setMobileDiffState(null);
     setMobileFilesBrowserOpen(false);
+    setMobileBackgroundTasksOpen(false);
     setFileProviderRequestedByInteraction(false);
     setActiveTabSessionId(nextInitialTabState.activeTabSessionId);
     setSmywLeftPath(null);
@@ -3557,6 +3561,11 @@ const SessionDetail = ({
         kind: 'jiangong',
       },
       {
+        id: 'background-tasks',
+        label: t('sessions.detailTabs.backgroundTasks', 'Background Tasks'),
+        kind: 'background-tasks',
+      },
+      {
         id: 'files',
         label: t('sessions.detailTabs.files', 'Files'),
         kind: 'files',
@@ -4385,6 +4394,12 @@ const SessionDetail = ({
       kind: 'files',
       active: false,
     });
+    list.push({
+      id: MOBILE_BACKGROUND_TASKS_VIEWER_ID,
+      label: t('sessions.detailTabs.backgroundTasks', 'Background Tasks'),
+      kind: 'background-tasks',
+      active: mobileBackgroundTasksOpen,
+    });
     if (activeBrowserSession) {
       list.push({
         id: MOBILE_BROWSER_VIEWER_ID,
@@ -4423,6 +4438,7 @@ const SessionDetail = ({
     effectiveActiveViewerTabId,
     mobileFileViewerOpen,
     mobileFileViewerTabId,
+    mobileBackgroundTasksOpen,
     t,
   ]);
 
@@ -4476,6 +4492,10 @@ const SessionDetail = ({
       }
       if (id === MOBILE_FILES_VIEWER_ID) {
         setMobileFilesBrowserOpen(true);
+        return;
+      }
+      if (id === MOBILE_BACKGROUND_TASKS_VIEWER_ID) {
+        setMobileBackgroundTasksOpen(true);
         return;
       }
       const viewerTab = viewerTabs.find((tab) => tab.id === id);
@@ -5423,6 +5443,49 @@ const SessionDetail = ({
             </VaulDrawerBody>
           </DrawerContent>
         </Drawer>
+        {/* Mobile counterpart of the desktop 后台任务 side panel. */}
+        <Drawer
+          direction="right"
+          repositionInputs={isNativeAppShell()}
+          open={mobileBackgroundTasksOpen}
+          onOpenChange={setMobileBackgroundTasksOpen}
+        >
+          <DrawerContent
+            className="w-full! max-w-none! inset-0 border-0 border-l-0! rounded-none"
+            data-sidebar-swipe-open-disabled
+          >
+            <DrawerTitle className="sr-only">
+              {t('sessions.detailTabs.backgroundTasks', 'Background Tasks')}
+            </DrawerTitle>
+            <VaulDrawerBody topInset={MOBILE_DRAWER_HEADER_INSET}>
+              <div className="flex h-full flex-col">
+                <header className="flex h-[calc(3.5rem+var(--safe-area-top))] shrink-0 items-center gap-2 border-b border-border px-3 pt-[var(--safe-area-top)]">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className={getSessionDetailTouchIconButtonClassName('-ml-1')}
+                    onClick={() => setMobileBackgroundTasksOpen(false)}
+                    aria-label={t('common.back', 'Back')}
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </Button>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                    {t('sessions.detailTabs.backgroundTasks', 'Background Tasks')}
+                  </span>
+                </header>
+                <div className="relative min-h-0 flex-1">
+                  {mobileBackgroundTasksOpen ? (
+                    <BackgroundTasksPanel
+                      sessionId={activeSession.id}
+                      onJumpToHistory={() => setMobileBackgroundTasksOpen(false)}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            </VaulDrawerBody>
+          </DrawerContent>
+        </Drawer>
         {/* Mobile PR full-screen drawer. Edge-only interactive back: Vaul drives
            the drag but only from the left-edge zone (the body is wrapped in
            `data-vaul-no-drag`), so PR diffs scroll horizontally without dragging
@@ -5576,6 +5639,8 @@ const SessionDetail = ({
   const nonBrowserSidebarContent =
     activeSidebarTab === 'jiangong' ? (
       <JiangongPanel currentSessionId={activeSession.id} />
+    ) : activeSidebarTab === 'background-tasks' ? (
+      <BackgroundTasksPanel sessionId={activeSession.id} />
     ) : activeSidebarTab === 'files' ? (
       <FileTreeView
         session={activeSession}

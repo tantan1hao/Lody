@@ -201,6 +201,7 @@ import { Input } from '@/ui/input';
 import { Separator } from '@/ui/separator';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ui/tooltip';
 import { useSessionDoc } from '@/hooks/use-session-doc';
+import { SCROLL_TO_HISTORY_EVENT, type ScrollToHistoryDetail } from '@/lib/background-tasks';
 import { useSessionActions } from '@/hooks/use-session-actions';
 import { useWorkspaceMembers, type WorkspaceMember } from '@/hooks/use-workspace-members';
 import { UserAvatar } from '@/components/user-avatar';
@@ -4486,6 +4487,17 @@ export const SessionChatInterface = memo(
       },
       [sessionDoc?.history]
     );
+
+    // The 后台任务 side panel asks the conversation to scroll to a task's message.
+    useEffect(() => {
+      const onScrollRequest = (event: Event) => {
+        const detail = (event as CustomEvent<ScrollToHistoryDetail>).detail;
+        if (!detail || detail.sessionId !== session.id) return;
+        handleScrollToMessage(detail.historyId);
+      };
+      window.addEventListener(SCROLL_TO_HISTORY_EVENT, onScrollRequest);
+      return () => window.removeEventListener(SCROLL_TO_HISTORY_EVENT, onScrollRequest);
+    }, [handleScrollToMessage, session.id]);
 
     const createPrPrompt = t('sessions.prompts.createPr', CREATE_PR_PROMPT);
     const createDraftPrPrompt = t('sessions.prompts.createDraftPr', CREATE_DRAFT_PR_PROMPT);

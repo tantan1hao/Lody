@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, type ReactNode } from 'react';
 import {
+  Activity,
   FileDiff,
   Files,
   GitPullRequest,
@@ -23,7 +24,16 @@ import { cn } from '@/lib/utils';
 export type SessionSidePanelTabItem = {
   id: string;
   label: string;
-  kind: 'files' | 'changes' | 'pr' | 'browser' | 'session' | 'file' | 'diff' | 'jiangong';
+  kind:
+    | 'files'
+    | 'changes'
+    | 'pr'
+    | 'browser'
+    | 'session'
+    | 'file'
+    | 'diff'
+    | 'jiangong'
+    | 'background-tasks';
   filePath?: string;
   closeable?: boolean;
   dirty?: boolean;
@@ -34,8 +44,8 @@ export type SessionSidePanelTabItem = {
 };
 
 export type SessionSidePanelOption = Omit<SessionSidePanelTabItem, 'id' | 'kind'> & {
-  id: 'files' | 'changes' | 'pr' | 'browser' | 'side-session' | 'jiangong';
-  kind: 'files' | 'changes' | 'pr' | 'browser' | 'session' | 'jiangong';
+  id: 'files' | 'changes' | 'pr' | 'browser' | 'side-session' | 'jiangong' | 'background-tasks';
+  kind: 'files' | 'changes' | 'pr' | 'browser' | 'session' | 'jiangong' | 'background-tasks';
 };
 
 const SIDE_SESSION_PANEL_PREFIX = 'side-session:';
@@ -156,6 +166,8 @@ function SidePanelTabIcon({ tab }: { tab: SessionSidePanelTabItem }) {
       return <MessageSquare className="h-3.5 w-3.5 opacity-70" />;
     case 'jiangong':
       return <Radar className="h-3.5 w-3.5 opacity-70" />;
+    case 'background-tasks':
+      return <Activity className="h-3.5 w-3.5 opacity-70" />;
     case 'file':
       return tab.filePath ? (
         <FileIcon filePath={tab.filePath} className="h-3.5 w-3.5" />
