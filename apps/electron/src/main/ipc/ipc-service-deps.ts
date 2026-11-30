@@ -21,6 +21,8 @@ export type IpcServiceDeps = {
   globalShortcutsService: GlobalShortcutsService
   getMainWindow: () => BrowserWindow | null
   completeOnboarding: (window: BrowserWindow) => void
+  openAuxWindow: (input: { initialPath: string; title?: string; windowKey?: string }) => BrowserWindow
+  focusMainWindow: () => boolean
 }
 
 let deps: IpcServiceDeps | null = null

@@ -297,6 +297,7 @@ const SessionChatStreamImpl = forwardRef<SessionChatStreamHandle, SessionChatStr
         suppressStickyAutoScrollRef={suppressStickyAutoScrollRef}
         outlineOverlayRoot={outlineOverlayRoot}
         onRoomWidgetSelect={onRoomWidgetSelect}
+        onNavigateSession={hasNavigateSession ? stableOnNavigateSession : undefined}
       />
     );
   }

@@ -84,7 +84,7 @@ import { getActiveGroupChatService } from '@/session/group-chat/group-chat-runti
 import { makeLocalControlClientAuto } from '@lody/shared/node/local-ipc';
 import {
   type AuthContext,
-  getAuthContextOrThrow as getCliAuthContextOrThrow,
+  getCommandIdentityOrThrow as getCliAuthContextOrThrow,
   listAliveDocMetas,
   listAliveSessionMetas,
   LocalDaemonAvailabilityError,
@@ -94,6 +94,7 @@ import {
   withWorkspaceManager,
   WorkspaceSyncUnavailableError,
 } from '@/lib/command-runtime';
+import { getCliPlatformKind } from '@/lib/cli-platform';
 import { listMergedAgentConfigs } from '@/lib/agent-config-machine-flock';
 import {
   findReviewRunByReviewerSession,
@@ -1708,7 +1709,7 @@ const matchesSessionListFilters = (
 
 const buildSessionList = async (input: SessionListToolInput): Promise<unknown> => {
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
     await syncWorkspaceMetaForRead(manager, `mcp.session_list:${ctx.sessionId}`);
@@ -1793,7 +1794,7 @@ const buildSessionList = async (input: SessionListToolInput): Promise<unknown> =
 const buildSessionStatusMany = async (input: SessionStatusManyToolInput): Promise<unknown> => {
   assertBatchSize(input.sessionIds.length, MAX_MCP_STATUS_BATCH_SIZE);
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
     await syncWorkspaceMetaForRead(manager, `mcp.session_status_many:${ctx.sessionId}`);
@@ -1939,7 +1940,7 @@ const truncateUtf8HeadTail = (text: string, maxBytes: number) => {
 
 const buildSessionHistory = async (input: SessionHistoryToolInput): Promise<unknown> => {
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
   const sessionId = resolveMcpSessionId(input.sessionId, ctx) as SessionId;
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
@@ -2406,7 +2407,7 @@ const buildSessionCreateOptions = async (
   input: SessionCreateOptionsToolInput
 ): Promise<unknown> => {
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, ctx.workspaceId);
   const workspaceId = workspace.id as WorkspaceId;
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
@@ -2497,18 +2498,19 @@ const buildSessionCreateOptions = async (
       )
     );
     const repoQuery = normalizeCliValue(input.repoQuery)?.toLowerCase();
-    const repos = repoQuery
-      ? (
-          await listWorkspaceGitHubRepositoriesForCliToken({
-            token: auth.token,
-            workspaceId,
-            requesterUserId,
-            enabledOnly: true,
-          })
-        )
-          .filter((repo) => repo.fullName.toLowerCase().includes(repoQuery))
-          .slice(0, MAX_MCP_CREATE_OPTION_MATCHES)
-      : [];
+    const repos =
+      repoQuery && getCliPlatformKind() === 'cloud'
+        ? (
+            await listWorkspaceGitHubRepositoriesForCliToken({
+              token: auth.token,
+              workspaceId,
+              requesterUserId,
+              enabledOnly: true,
+            })
+          )
+            .filter((repo) => repo.fullName.toLowerCase().includes(repoQuery))
+            .slice(0, MAX_MCP_CREATE_OPTION_MATCHES)
+        : [];
     return {
       ok: true,
       current: await buildSessionCurrentInfo(manager, workspaceId, currentSession),
@@ -2537,7 +2539,7 @@ const startSessionCreateOperation = async (args: SessionCreateCommandInput): Pro
     throw new Error('operationId is required');
   }
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
     await syncWorkspaceMetaForRead(manager, `mcp.session_create:${ctx.sessionId}:operation`);
@@ -2681,7 +2683,7 @@ const startSessionChatOperation = async (args: SessionChatToolInput): Promise<un
     throw new Error('operationId is required');
   }
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
     await syncWorkspaceMetaForRead(manager, `mcp.session_chat:${ctx.sessionId}:operation`);
@@ -2865,7 +2867,7 @@ const startSessionCreateManyOperation = async (
 ): Promise<unknown> => {
   assertBatchSize(args.items.length, MAX_MCP_COMMAND_BATCH_SIZE);
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
     await syncWorkspaceMetaForRead(manager, `mcp.session_create_many:${ctx.sessionId}`);
@@ -3139,7 +3141,7 @@ const startSessionCreateManyOperation = async (
 const startSessionChatManyOperation = async (args: SessionChatManyToolInput): Promise<unknown> => {
   assertBatchSize(args.items.length, MAX_MCP_COMMAND_BATCH_SIZE);
   const ctx = getSessionContext();
-  const auth = getCliAuthContextOrThrow('mcp');
+  const auth = await getCliAuthContextOrThrow('mcp');
   const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
   return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
     await syncWorkspaceMetaForRead(manager, `mcp.session_chat_many:${ctx.sessionId}`);
@@ -3811,7 +3813,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     },
     async (args: FeedbackToolInput) => {
       try {
-        const auth = getCliAuthContextOrThrow('mcp-feedback');
+        const auth = await getCliAuthContextOrThrow('mcp-feedback');
         return jsonTextResult(
           await submitAgentFeedback({
             cliToken: auth.token,
@@ -3837,7 +3839,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: WorkspaceMcpConfigureToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           const result = await configureWorkspaceMcpServer(
@@ -3985,7 +3987,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskImageUploadToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4090,7 +4092,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
           return jsonTextResult(await startSessionCreateOperation(args));
         }
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await syncWorkspaceMetaForRead(manager, `mcp.session_create:${ctx.sessionId}:current`);
@@ -4181,7 +4183,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
           return jsonTextResult(await startSessionChatOperation(args));
         }
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         const sessionId = args.sessionId as SessionId;
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
@@ -4274,7 +4276,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: SessionCancelToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return jsonTextResult(
           await runLodyCliJson([
@@ -4362,7 +4364,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: SessionArchiveToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return jsonTextResult(
           await runLodyCliJson([
@@ -4445,7 +4447,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskListToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4475,7 +4477,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskGetToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4508,7 +4510,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskCreateToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4556,7 +4558,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskProposeToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4589,7 +4591,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskUpdateToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4630,7 +4632,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskEditBodyToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4704,7 +4706,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: TaskCommentToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           await assertInvokingTurnTaskToolsEnabled(manager, ctx.sessionId as SessionId);
@@ -4745,7 +4747,7 @@ export function buildLodyMcpServer(config: { taskToolsEnabled?: boolean } = {}):
     async (args: ReviewSubmitToolInput) => {
       try {
         const ctx = getSessionContext();
-        const auth = getCliAuthContextOrThrow('mcp');
+        const auth = await getCliAuthContextOrThrow('mcp');
         const workspace = await resolveWorkspaceOrThrow(auth, getMcpWorkspaceId(ctx));
         return await withWorkspaceManager(auth, workspace, 'mcp', async (manager) => {
           const workspaceId = workspace.id as WorkspaceId;

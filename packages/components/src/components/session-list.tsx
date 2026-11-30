@@ -965,6 +965,13 @@ const SessionGroupSection = memo(function SessionGroupSection({
             const row = (
               <div
                 key={session.sessionId}
+                ref={(el) => {
+                  if (el && showSelectedState) {
+                    requestAnimationFrame(() => {
+                      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    });
+                  }
+                }}
                 role={!useAnchor && isSelectable ? 'button' : undefined}
                 tabIndex={!useAnchor && isSelectable ? 0 : undefined}
                 aria-disabled={!isSelectable ? true : undefined}
@@ -1023,6 +1030,9 @@ const SessionGroupSection = memo(function SessionGroupSection({
                       }
                 }
               >
+                {showSelectedState ? (
+                  <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden="true" />
+                ) : null}
                 {useAnchor && sessionHref ? (
                   <a
                     href={sessionHref}
@@ -1048,7 +1058,7 @@ const SessionGroupSection = memo(function SessionGroupSection({
                     className={cn(
                       'min-w-0 flex-1 flex items-center gap-1 truncate text-sm',
                       showSelectedState
-                        ? 'text-sidebar-selection-foreground'
+                        ? 'font-bold text-amber-950 dark:text-amber-100'
                         : 'text-sidebar-foreground dark:text-sidebar-foreground/75'
                     )}
                     // Double-click to rename is scoped to the title only, so it can't

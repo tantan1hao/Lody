@@ -44,7 +44,7 @@ export function CreateGroupChatButton() {
         <Users className="h-4 w-4" />
         {t('sessions.newGroup', 'New group')}
       </Button>
-      <CreateGroupDialog open={open} onOpenChange={setOpen} />
+      {open ? <CreateGroupDialog open={open} onOpenChange={setOpen} /> : null}
     </>
   );
 }

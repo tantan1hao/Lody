@@ -8,6 +8,7 @@ import { useKeyboardNavigation } from '../hooks/use-keyboard-navigation';
 import { focusLayerAtom, sidebarCollapsedAtom, sidebarLastWidthAtom } from '../atoms';
 import { cn } from '@/lib/utils';
 import { isWindowsElectronRenderer, useElectronFullscreen } from '@/lib/electron';
+import { isStandaloneJiangongSearch } from '@/lib/jiangong-window';
 import { isSettingsRoute, NATIVE_KEYBOARD_OFFSET_CLASS } from './workspace-layout-utils';
 
 // LoroSidebar's default expanded width (see loro-sidebar.tsx `defaultWidth`);
@@ -18,12 +19,17 @@ const DEFAULT_SIDEBAR_WIDTH = 280;
 const SIDEBAR_GUTTER = 12;
 
 export function WebWorkspaceLayout({ children }: { children: ReactNode }) {
-  // Only the pathname drives this layout (settings branch + error boundary
-  // resets), so search-only navigations (dialogs, panels) don't re-render the
-  // whole workspace shell.
-  const pathname = useLocation({ select: (l) => l.pathname });
+  // Only the pathname / standalone-window flag drives this layout, so
+  // unrelated search navigations don't re-render the whole workspace shell.
+  const location = useLocation({
+    select: (l) => ({ pathname: l.pathname, href: l.href, search: l.search }),
+  });
+  const pathname = location.pathname;
+  const hideSidebarForStandalonePanorama =
+    isStandaloneJiangongSearch(location.search, location.href) && pathname.endsWith('/jiangong');
   const focusLayer = useAtomValue(focusLayerAtom);
   const sidebarCollapsed = useAtomValue(sidebarCollapsedAtom);
+  const effectiveSidebarCollapsed = sidebarCollapsed || hideSidebarForStandalonePanorama;
   const sidebarLastWidth = useAtomValue(sidebarLastWidthAtom);
   const shouldReduceMotion = useReducedMotion();
   const isElectronFullscreen = useElectronFullscreen();
@@ -74,7 +80,7 @@ export function WebWorkspaceLayout({ children }: { children: ReactNode }) {
       )}
     >
       <AnimatePresence initial={false}>
-        {!sidebarCollapsed && (
+        {!effectiveSidebarCollapsed && (
           <motion.div
             key="app-sidebar"
             className="h-full shrink-0"

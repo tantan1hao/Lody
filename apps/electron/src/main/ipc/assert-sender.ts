@@ -1,4 +1,5 @@
 import { BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { isTrustedAppWebContents } from '../window-state'
 
 export function assertMainWindowSender(
   event: IpcMainInvokeEvent,
@@ -18,10 +19,10 @@ export function assertMainWindowSender(
     hasAllowedUrl = false
   }
 
+  const isMainWindowSender =
+    Boolean(mainWindow) && !mainWindow!.isDestroyed() && event.sender === mainWindow!.webContents
   if (
-    !mainWindow ||
-    mainWindow.isDestroyed() ||
-    event.sender !== mainWindow.webContents ||
+    !(isMainWindowSender || isTrustedAppWebContents(event.sender)) ||
     event.senderFrame !== event.sender.mainFrame ||
     !hasAllowedUrl
   ) {

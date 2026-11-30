@@ -123,6 +123,7 @@ import { flushTelemetry } from '@/instrument';
 import { captureSessionCommandEvent } from './analytics-events';
 import { LODY_AUTH_SITE_URL, LODY_AUTH_URL } from '@/utils/const';
 import { createCloudBillingPort, createCloudStreamsTokenPort } from '@/lib/cloud-cli-port';
+import { createSelfHostedStreamsTokenPort, type CloudStreamsTokenPort } from '@lody/platform';
 import { getCliHttpFetch } from '@/utils/http-transport';
 
 type CommonOptions = CommonCommandOptions;
@@ -792,37 +793,60 @@ async function getAuthContextOrThrow(): Promise<AuthContext> {
   return await getCommandIdentityOrThrow('session');
 }
 
+function createSessionStreamsTokenPort(
+  auth: AuthContext,
+  logger: ReturnType<typeof getLogger>,
+  missingCloudAuthMessage: string
+): CloudStreamsTokenPort {
+  const platformKind = getCliPlatformKind();
+  if (platformKind === 'self-hosted') {
+    const controlOrigin = auth.selfHostedControlOrigin?.trim();
+    if (!controlOrigin) {
+      throw new Error('Self-hosted session commands require a configured control URL.');
+    }
+    return createSelfHostedStreamsTokenPort(controlOrigin);
+  }
+  if (!LODY_AUTH_URL) {
+    throw new Error(missingCloudAuthMessage);
+  }
+  return createCloudStreamsTokenPort({
+    token: auth.token,
+    authBaseUrl: LODY_AUTH_URL,
+    authSiteUrl: LODY_AUTH_SITE_URL,
+    logger,
+  });
+}
+
 async function withWorkspaceManager<T>(
   auth: AuthContext,
   workspace: WorkspaceSummary,
   fn: (manager: LoroDocumentManager) => Promise<T>
 ): Promise<T> {
   const logger = getLogger('session');
-  const local = getCliPlatformKind() === 'local';
+  const platformKind = getCliPlatformKind();
 
   // One-shot commands need the remote Streams transport so their writes reach
   // the cloud (and the daemon) instead of stranding in the local SQLite store.
-  // That reasoning is cloud-only: on the local platform the SQLite store IS
+  // That reasoning is cloud/self-hosted: on the local platform the SQLite store IS
   // the destination, so there is nothing to strand behind.
-  if (!local && !LODY_AUTH_URL) {
-    throw new Error('Cloud session commands require LODY_AUTH_URL');
-  }
+  const managerOptions =
+    platformKind === 'local'
+      ? { streamsTokens: null, cloudBilling: null }
+      : {
+          attachRemoteOnCreate: true,
+          streamsTokens: createSessionStreamsTokenPort(
+            auth,
+            logger,
+            'Cloud session commands require LODY_AUTH_URL'
+          ),
+          cloudBilling:
+            platformKind === 'cloud' ? createCloudBillingPort({ token: auth.token }) : null,
+        };
   const manager = await LoroDocumentManager.create(
     workspace.id as WorkspaceId,
     auth.userId,
     logger,
-    local
-      ? { streamsTokens: null, cloudBilling: null }
-      : {
-          attachRemoteOnCreate: true,
-          streamsTokens: createCloudStreamsTokenPort({
-            token: auth.token,
-            authBaseUrl: LODY_AUTH_URL!,
-            authSiteUrl: LODY_AUTH_SITE_URL,
-            logger,
-          }),
-          cloudBilling: createCloudBillingPort({ token: auth.token }),
-        }
+    managerOptions
   );
   try {
     return await fn(manager);
@@ -1788,17 +1812,16 @@ async function createMachineRpcClient(args: {
   workspaceId: WorkspaceId;
   machineId: MachineId;
 }): Promise<LoroStreamsMachineRpcClient> {
-  if (!LODY_AUTH_URL) {
-    throw new Error('Cloud machine RPC requires LODY_AUTH_URL');
+  if (getCliPlatformKind() === 'local') {
+    throw new Error('Local mode does not support remote machine RPC.');
   }
   const logger = getLogger('session');
   const cliHttpFetch = getCliHttpFetch({ logger });
-  const streamsTokenProvider = createCloudStreamsTokenPort({
-    token: args.auth.token,
-    authBaseUrl: LODY_AUTH_URL,
-    authSiteUrl: LODY_AUTH_SITE_URL,
+  const streamsTokenProvider = createSessionStreamsTokenPort(
+    args.auth,
     logger,
-  }).createTokenProvider({ workspaceId: args.workspaceId });
+    'Cloud machine RPC requires LODY_AUTH_URL'
+  ).createTokenProvider({ workspaceId: args.workspaceId });
   const baseUrl = await prepareCliStreamsGatewayBaseUrl(streamsTokenProvider);
   const streamClient = createLoroStreamsJsonStreamClient({
     bucketId: LORO_STREAMS_BUCKET_ID,
@@ -1888,6 +1911,9 @@ export async function readSessionMachineAccess(args: {
   requesterUserId?: string;
   localProjectId?: string;
 }): Promise<MachineAccessCheckResult> {
+  if (getCliPlatformKind() !== 'cloud') {
+    return { allowed: true };
+  }
   const requesterUserId = resolveSessionCommandRequesterUserId(args.auth, args.requesterUserId);
   try {
     return await canRequestMachineForCliToken({
@@ -2251,6 +2277,9 @@ async function assertGitHubRepoAccess(args: {
   repoFullName: string;
   requesterUserId?: string;
 }): Promise<void> {
+  if (getCliPlatformKind() !== 'cloud') {
+    throw new Error('GitHub repositories are only available in cloud workspaces.');
+  }
   const repos = await listWorkspaceGitHubRepositoriesForCliToken({
     token: args.auth.token,
     workspaceId: args.workspaceId,

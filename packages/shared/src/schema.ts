@@ -853,6 +853,8 @@ export type WfCardMeta = {
   branch?: string;
   base?: string;
   head?: string;
+  /** smyw 交互原型 preview.html 绝对路径（由 wf-lody 同步程序写入） */
+  previewHtml?: string;
   /** 耗时与活跃指标（秒 / 分钟） */
   durationSec?: number;
   expectMin?: number;

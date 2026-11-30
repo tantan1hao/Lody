@@ -7,7 +7,13 @@ import icon from '../../resources/icon.png?asset'
 import { acquireSingleInstanceLock, registerOpenUrlHandler } from './deep-link'
 import { registerLodyProtocolClient } from './protocol-client'
 import { registerIpcServices } from './ipc/register-services'
-import { openMainWindow, openOrFocusMainWindow, setMainWindowProductReloadTarget } from './window'
+import {
+  focusMainWindow,
+  openAuxWindow,
+  openMainWindow,
+  openOrFocusMainWindow,
+  setMainWindowProductReloadTarget
+} from './window'
 import { getMainWindow, setAppQuitting, setWindowsTrayAvailable } from './window-state'
 import { CliService } from './services/cli-service'
 import { TerminalRelay } from './services/terminal-relay'
@@ -249,7 +255,16 @@ if (hasSingleInstanceLock) {
       windowBadgeService,
       globalShortcutsService,
       getMainWindow,
-      completeOnboarding
+      completeOnboarding,
+      openAuxWindow: (input) => openAuxWindow({ icon, ...input }),
+      focusMainWindow: () => {
+        const mainWin = getMainWindow()
+        if (mainWin && !mainWin.isDestroyed()) {
+          focusMainWindow(mainWin)
+          return true
+        }
+        return false
+      }
     })
 
     setupApplicationMenu({

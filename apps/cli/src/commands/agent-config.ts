@@ -65,6 +65,7 @@ type AgentConfigUpdateOptions = AgentConfigCommandOptions & {
   promptFile?: string;
   titleConfigOption?: string[];
   clearTitleGeneration?: boolean;
+  claudeCodeExecutable?: string;
 };
 
 type AgentConfigRefreshOptions = CommonCommandOptions & {
@@ -584,6 +585,8 @@ const agentConfigRefreshCapabilitiesCommand = new Command('refresh-capabilities'
             configId: config.id,
             cliType: config.cliType,
             agentType: config.agentType,
+            ...(config.customAcp ? { customAcp: config.customAcp } : {}),
+            ...(config.runtimeOverrides ? { runtimeOverrides: config.runtimeOverrides } : {}),
             env: config.env,
           })
         );
@@ -748,6 +751,10 @@ const agentConfigUpdateCommand = new Command('update')
     []
   )
   .option('--clear-title-generation', 'Remove title generation settings')
+  .option(
+    '--claude-code-executable <path>',
+    'Override the Claude Code executable for builtin Claude configs; pass empty to clear'
+  )
   .option('--json', 'Print JSON output')
   .option('--debug', 'Enable debug output')
   .argument('[idOrName]', 'Agent config id or name; falls back to LODY_AGENT_CONFIG_ID')
@@ -764,13 +771,15 @@ const agentConfigUpdateCommand = new Command('update')
       const requestedDescriptionUpdate = options.description !== undefined;
       const requestedTitleUpdate =
         (options.titleConfigOption?.length ?? 0) > 0 || !!options.clearTitleGeneration;
+      const requestedClaudeExecutableUpdate = options.claudeCodeExecutable !== undefined;
 
       if (
         !requestedEnvUpdate &&
         !requestedPromptUpdate &&
         !requestedNameUpdate &&
         !requestedDescriptionUpdate &&
-        !requestedTitleUpdate
+        !requestedTitleUpdate &&
+        !requestedClaudeExecutableUpdate
       ) {
         throw new Error('No updates specified.');
       }
@@ -820,6 +829,23 @@ const agentConfigUpdateCommand = new Command('update')
           prompt: requestedPromptUpdate ? prompt : current.prompt,
           titleGeneration: requestedTitleUpdate ? titleGeneration : current.titleGeneration,
         };
+
+        if (requestedClaudeExecutableUpdate) {
+          if (current.cliType !== 'builtin' || current.agentType !== 'claude') {
+            throw new Error('--claude-code-executable only applies to builtin Claude configs.');
+          }
+          const executable = normalizeCliValue(options.claudeCodeExecutable);
+          const { claudeCodeExecutable: _previous, ...restOverrides } =
+            current.runtimeOverrides ?? {};
+          const nextOverrides = executable
+            ? { ...restOverrides, claudeCodeExecutable: executable }
+            : restOverrides;
+          if (Object.keys(nextOverrides).length > 0) {
+            nextConfig.runtimeOverrides = nextOverrides;
+          } else {
+            delete nextConfig.runtimeOverrides;
+          }
+        }
 
         await upsertMachineAgentConfig(manager.repo, workspace.id as WorkspaceId, nextConfig);
         await ensureWorkspaceMetaSynced(manager, `agent-config.update:${current.id}`);

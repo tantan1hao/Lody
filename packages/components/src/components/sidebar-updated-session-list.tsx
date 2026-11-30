@@ -946,7 +946,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
         'min-w-0 flex-1 truncate',
         titleFontClassName,
         showSelectedState
-          ? 'text-sidebar-selection-foreground'
+          ? 'font-bold text-amber-950 dark:text-amber-100'
           : 'text-sidebar-foreground dark:text-sidebar-foreground/75 group-hover/row:text-sidebar-hover-foreground'
       )}
     >
@@ -956,6 +956,13 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
 
   const row = (
     <div
+      ref={(el) => {
+        if (el && showSelectedState) {
+          requestAnimationFrame(() => {
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          });
+        }
+      }}
       role={!useAnchor && onSelect ? 'button' : undefined}
       tabIndex={!useAnchor && onSelect ? 0 : undefined}
       data-sidebar-updated-id={item.id}
@@ -971,14 +978,14 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
         // only. The bucket wrapper above also uses an (unnamed) `group` for its
         // header chevron — without naming, hovering any row would match the bucket's
         // group-hover and reveal every row's archive button at once.
-        'group/row relative flex w-full items-center rounded-md px-2 py-1 text-left',
+        'group/row relative flex w-full items-center rounded-lg px-2.5 py-1.5 text-left transition-[background-color,box-shadow,border-color]',
         'border border-transparent bg-transparent',
         !showSelectedState &&
           onSelect &&
           !isMobile &&
           'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
         showSelectedState &&
-          'border-sidebar-foreground/10 bg-sidebar-foreground/10 text-sidebar-foreground hover:bg-sidebar-foreground/10',
+          'border-border/55 bg-background/95 font-medium text-foreground shadow-[0_1px_2px_rgba(28,24,18,0.05),0_2px_6px_-2px_rgba(28,24,18,0.05)] hover:bg-background dark:border-foreground/[0.08] dark:bg-sidebar-selection dark:text-foreground dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)]',
         // Keyboard-only focus ring — see SessionList: plain :focus-within also
         // matches after mouse clicks via the overlay <a> and left a permanent
         // inset ring on the selected row.
@@ -1005,6 +1012,9 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
             }
       }
     >
+      {showSelectedState ? (
+        <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden="true" />
+      ) : null}
       {useAnchor && href ? (
         <a
           href={href}

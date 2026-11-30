@@ -38,6 +38,13 @@ import { useWorkspaceBadge } from '@/hooks/use-workspace-badge';
 import { type LodyLiveActivityBridge, useLodyLiveActivity } from '@/hooks/use-lody-live-activity';
 import { isNativeIOSAppShell } from '@/lib/native-platform';
 import { isAccountlessAppPlatform } from '@/lib/app-platform';
+import { useMainBrainSession } from '@/hooks/use-main-brain-session';
+import {
+  isStandaloneJiangongSearch,
+  MAIN_BRAIN_CROSS_WINDOW_CARD_KEY,
+  parseCrossWindowMainBrainCard,
+} from '@/lib/jiangong-window';
+import { pendingMainBrainCardDropAtom } from '@/lib/wf-card-drag';
 import { useResolvedWorkspaceScope } from '../../hooks/use-resolved-workspace-scope';
 
 const AUTH_ROUTE_ONESIGNAL_LOGIN_IDLE_TIMEOUT_MS = 10_000;
@@ -85,6 +92,7 @@ function LocalPlatformLayoutContent({ workspaceName }: { workspaceName: string }
     <RouteSuspense>
       <LazyMainLayout>
         <AuthedWorkspaceRouteTracker />
+        <CrossWindowMainBrainCardReceiver />
         <Outlet />
         <ElectronSessionCompletionNotifier />
         <ElectronMenuHandler />
@@ -384,6 +392,7 @@ function AuthedLayoutContent({
       <RouteSuspense>
         <LazyMainLayout>
           <AuthedWorkspaceRouteTracker />
+          <CrossWindowMainBrainCardReceiver />
           <Outlet />
           <ElectronSessionCompletionNotifier />
           <ElectronMenuHandler />
@@ -450,6 +459,7 @@ function AuthedLayoutContent({
     <RouteSuspense>
       <LazyMainLayout>
         <AuthedWorkspaceRouteTracker />
+        <CrossWindowMainBrainCardReceiver />
         <Outlet />
         <ElectronSessionCompletionNotifier />
         <ElectronMenuHandler />
@@ -465,12 +475,17 @@ function AuthedLayoutContent({
 function AuthedWorkspaceRouteTracker() {
   const location = useLocation();
   const routeHref = location.href;
+  const isStandalonePanorama = isStandaloneJiangongSearch(location.search, routeHref);
   const routeHrefRef = useRef(routeHref);
   routeHrefRef.current = routeHref;
+  const isStandaloneRef = useRef(isStandalonePanorama);
+  isStandaloneRef.current = isStandalonePanorama;
 
   useEffect(() => {
-    writeLastAppRoutePath(routeHref);
-  }, [routeHref]);
+    if (!isStandalonePanorama) {
+      writeLastAppRoutePath(routeHref);
+    }
+  }, [isStandalonePanorama, routeHref]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -478,7 +493,9 @@ function AuthedWorkspaceRouteTracker() {
     }
 
     const persistCurrentRoute = () => {
-      writeLastAppRoutePath(routeHrefRef.current);
+      if (!isStandaloneRef.current) {
+        writeLastAppRoutePath(routeHrefRef.current);
+      }
     };
     const persistWhenHidden = () => {
       if (document.visibilityState === 'hidden') {
@@ -494,6 +511,30 @@ function AuthedWorkspaceRouteTracker() {
       document.removeEventListener('visibilitychange', persistWhenHidden);
     };
   }, []);
+
+  return null;
+}
+
+function CrossWindowMainBrainCardReceiver() {
+  const location = useLocation({ select: (l) => ({ href: l.href, search: l.search }) });
+  const isStandalone = isStandaloneJiangongSearch(location.search, location.href);
+  const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
+  const { openMainBrain } = useMainBrainSession();
+
+  useEffect(() => {
+    if (isStandalone || typeof window === 'undefined') {
+      return undefined;
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== MAIN_BRAIN_CROSS_WINDOW_CARD_KEY) return;
+      const payload = parseCrossWindowMainBrainCard(event.newValue);
+      if (!payload) return;
+      setPendingMainBrainCardDrop(payload);
+      void openMainBrain();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [isStandalone, openMainBrain, setPendingMainBrainCardDrop]);
 
   return null;
 }

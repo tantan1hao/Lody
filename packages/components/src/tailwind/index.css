@@ -171,11 +171,12 @@ pre,
     /* Streamdown ships `bg-sidebar border-border rounded-xl p-2` utilities on
        this element. Tailwind's utilities layer beats our components layer, so
        these must be `!important` to pin the block to our --code-* tokens. */
-    border: 1px solid var(--markdown-code-block-border) !important;
-    border-radius: 0.5rem !important;
+    border: 1px solid hsl(var(--code-border) / 0.82) !important;
+    border-radius: 0.75rem !important;
     background: var(--markdown-code-block-bg) !important;
     padding: 0 !important;
     color: var(--markdown-code-block-foreground);
+    box-shadow: 0 1px 2px hsl(34 18% 12% / 0.03);
   }
 
   .markdown-renderer [data-streamdown='code-block-header'] {

@@ -111,16 +111,20 @@ export function MachineQuotaCompact({ raceLimits, filterCliType }: MachineQuotaC
             )}
           >
             {windows.map((window, index) => {
-              const shortLabel = formatRateLimitWindowShortLabel(window.windowDurationSeconds);
-              const fullLabel =
+              const shortLabel = formatRateLimitWindowShortLabel(
+                window.windowDurationSeconds,
+                window.label
+              );
+              const baseFullLabel =
                 window.windowDurationSeconds === FIVE_HOUR_WINDOW_SECONDS
                   ? t('machines.rateLimits.fiveHour')
                   : window.windowDurationSeconds === SEVEN_DAY_WINDOW_SECONDS
                     ? t('machines.rateLimits.sevenDay')
-                    : shortLabel;
+                    : formatRateLimitWindowShortLabel(window.windowDurationSeconds);
+              const fullLabel = window.label ? `${baseFullLabel} · ${window.label}` : baseFullLabel;
               return (
                 <UsageQuotaWindow
-                  key={`${window.windowDurationSeconds ?? 'unknown'}-${index}`}
+                  key={`${window.label ?? 'shared'}-${window.windowDurationSeconds ?? 'unknown'}-${index}`}
                   shortLabel={shortLabel}
                   fullLabel={fullLabel}
                   percent={window.usedPercent}

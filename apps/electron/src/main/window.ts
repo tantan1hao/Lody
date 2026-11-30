@@ -7,7 +7,9 @@ import {
   getMainWindow,
   isAppQuitting,
   isWindowsTrayAvailable,
-  setMainWindow
+  registerSecondaryWindow,
+  setMainWindow,
+  unregisterSecondaryWindow
 } from './window-state'
 import {
   getMainWindowConstructorOptions,
@@ -127,7 +129,7 @@ function formatLoadFailure(details: LoadFailureDetails): string {
   ].join('\n')
 }
 
-function resolveMainRendererTarget(initialPath: '/' | '/onboarding' = '/'): ReloadTarget {
+function resolveMainRendererTarget(initialPath: string = '/'): ReloadTarget {
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     return {
       type: 'url',
@@ -517,4 +519,139 @@ export function openOrFocusMainWindow(options: OpenMainWindowOptions): BrowserWi
   }
 
   return openMainWindow(options)
+}
+
+const AUX_WINDOW_PATH_MAX_LENGTH = 512
+const auxWindowsByKey = new Map<string, BrowserWindow>()
+
+export function normalizeAuxWindowPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim()
+  if (
+    !trimmed ||
+    trimmed.length > AUX_WINDOW_PATH_MAX_LENGTH ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('..') ||
+    /[\r\n\0]/.test(trimmed)
+  ) {
+    return null
+  }
+  return trimmed
+}
+
+export type OpenAuxWindowOptions = {
+  icon: string
+  initialPath: string
+  title?: string
+  windowKey?: string
+  width?: number
+  height?: number
+}
+
+export function openAuxWindow(options: OpenAuxWindowOptions): BrowserWindow {
+  const safePath = normalizeAuxWindowPath(options.initialPath)
+  if (!safePath) {
+    throw new Error(`Invalid auxiliary window path: ${options.initialPath}`)
+  }
+
+  const windowKey = options.windowKey?.trim() || undefined
+  if (windowKey) {
+    const existing = auxWindowsByKey.get(windowKey)
+    if (existing && !existing.isDestroyed()) {
+      focusMainWindow(existing)
+      return existing
+    }
+  }
+
+  nativeTheme.themeSource = getInitialMainWindowThemeSource('/')
+  const resolvedTheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  const win = new BrowserWindow({
+    width: options.width ?? 1440,
+    height: options.height ?? 920,
+    minWidth: 960,
+    minHeight: 620,
+    show: false,
+    title: options.title?.trim() || 'Lody',
+    backgroundColor: getMainWindowBackgroundColor(resolvedTheme),
+    autoHideMenuBar: true,
+    ...(process.platform === 'linux' ? { icon: options.icon } : {}),
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 16 } }
+      : {}),
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: getMainWindowTitleBarOverlay(resolvedTheme)
+        }
+      : {}),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+      nodeIntegration: false,
+      contextIsolation: true
+    }
+  })
+
+  registerSecondaryWindow(win)
+  if (windowKey) {
+    auxWindowsByKey.set(windowKey, win)
+  }
+
+  const target = resolveMainRendererTarget(safePath)
+  const recoveryTarget = resolveRecoveryTarget()
+  installNavigationGuard(win, [target, recoveryTarget])
+  setReloadTarget(win, target)
+  attachMainWindowDiagnostics(win, recoveryTarget)
+
+  win.on('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.show()
+    }
+  })
+
+  win.webContents.setWindowOpenHandler((details) => {
+    const externalUrl = normalizeExternalHttpUrl(details.url)
+    if (externalUrl) {
+      void shell.openExternal(externalUrl)
+    }
+    return { action: 'deny' }
+  })
+
+  const sendFullscreenState = () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('app.fullscreen', win.isFullScreen())
+    }
+  }
+  win.on('enter-full-screen', sendFullscreenState)
+  win.on('leave-full-screen', sendFullscreenState)
+
+  win.webContents.on('did-finish-load', () => {
+    if (isInRecovery(win)) return
+    startMountWatchdog(win, {
+      timeoutMs: MOUNT_WATCHDOG_TIMEOUT_MS,
+      onTimeout: () => {
+        console.error(
+          '[Electron] Auxiliary window renderer did not report mounted within',
+          MOUNT_WATCHDOG_TIMEOUT_MS,
+          'ms'
+        )
+      }
+    })
+  })
+
+  win.on('closed', () => {
+    clearMountWatchdog(win)
+    clearUnresponsiveWatchdog(win)
+    disposeWatchdogState(win)
+    unregisterSecondaryWindow(win)
+    if (windowKey && auxWindowsByKey.get(windowKey) === win) {
+      auxWindowsByKey.delete(windowKey)
+    }
+  })
+
+  void loadRendererTarget(win, target).catch((error: unknown) => {
+    console.error('[Electron] Failed to load auxiliary window', formatUnknownError(error))
+  })
+
+  return win
 }

@@ -328,3 +328,39 @@ export type ArchiveScopeValue = 'my' | 'team';
  * 'team' = Show all team archived sessions
  */
 export const archiveScopeAtom = atomWithStorage<ArchiveScopeValue>('lody-archive-scope', 'my');
+
+// ============================================================================
+// Main Brain Session (Per-Workspace Pinned Chief-of-Staff Conversation)
+// ============================================================================
+
+const mainBrainSessionIdByWorkspaceAtom = atomWithStorage<Record<string, string>>(
+  'lody-main-brain-session-by-workspace',
+  {}
+);
+
+/**
+ * Active "主脑" session ID scoped to the current workspace. Reading outside a
+ * workspace returns null; writing `null` clears the mapping for the workspace.
+ */
+export const mainBrainSessionIdAtom = atom<string | null, [string | null], void>(
+  (get) => {
+    const workspaceId = get(currentWorkspaceIdAtom);
+    if (!workspaceId) return null;
+    const map = get(mainBrainSessionIdByWorkspaceAtom);
+    return map[workspaceId] ?? null;
+  },
+  (get, set, value) => {
+    const workspaceId = get(currentWorkspaceIdAtom);
+    if (!workspaceId) return;
+    const map = get(mainBrainSessionIdByWorkspaceAtom);
+    if (!value) {
+      const { [workspaceId]: _, ...rest } = map;
+      set(mainBrainSessionIdByWorkspaceAtom, rest);
+      return;
+    }
+    set(mainBrainSessionIdByWorkspaceAtom, {
+      ...map,
+      [workspaceId]: value,
+    });
+  }
+);

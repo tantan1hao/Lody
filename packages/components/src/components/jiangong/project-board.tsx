@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useLocation } from '@tanstack/react-router';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   Archive,
+  Brain,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   Maximize2,
   MessageSquare,
   Minus,
@@ -17,14 +20,27 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getMachineRoomId, type WfCardMeta, type WfHoldInfo, type WfStepItem } from '@lody/shared';
+import { currentWorkspaceSlugAtom } from '@/atoms';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { sidebarCollapsedAtom } from '@/atoms/sidebar-state';
+import { useMainBrainSession } from '@/hooks/use-main-brain-session';
 import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
+import {
+  isStandaloneJiangongSearch,
+  openJiangongPanoramaWindow,
+  publishMainBrainCardToMainWindow,
+} from '@/lib/jiangong-window';
 import { isNativeAppShell } from '@/lib/native-platform';
 import { cn } from '@/lib/utils';
+import {
+  clearWfCardDrag,
+  pendingMainBrainCardDropAtom,
+  writeWfCardDragData,
+} from '@/lib/wf-card-drag';
 import { Button } from '@/ui/button';
 import {
+  buildWfCardDragPayload,
   flattenCards,
   hm,
   useArchiveCards,
@@ -44,18 +60,24 @@ import {
 
 const PM_BOTS: Record<string, string> = {
   心里项目经理: '497471fd-400c-4d16-b536-a07955d6f286',
+  多Agent项目经理: '07eb58fb-b246-4523-ace7-44a15db81f7e',
+  PDRS项目助手: '8b40f338-b39d-49eb-a429-355360f27e62',
   PDRS项目经理: 'dd1498c8-8b1f-4f5b-b7c4-18402d16beee',
+  agentCPM项目经理: 'dd1498c8-8b1f-4f5b-b7c4-18402d16beee',
   投顾项目助手: '73067299-37ba-451c-9901-94a511c2bb22',
 };
 
 const DEFAULT_PROJECTS: Array<{ project: string; owner: string }> = [
   { project: '心里', owner: '心里项目经理' },
-  { project: 'agentCPM', owner: 'PDRS项目经理' },
+  { project: '多Agent', owner: '多Agent项目经理' },
+  { project: 'agentCPM', owner: 'agentCPM项目经理' },
   { project: '投顾', owner: '投顾项目助手' },
-  { project: 'PDRS', owner: 'PDRS项目经理' },
+  { project: 'PDRS', owner: 'PDRS项目助手' },
 ];
 
 const RED_TEXT = 'text-status-fail';
+const RUN_TEXT = 'text-status-running';
+const OK_TEXT = 'text-status-pass';
 const RED_STROKE = 'stroke-status-fail';
 
 type Action = 'stop' | 'resume' | 'redirect' | 'pm';
@@ -154,17 +176,17 @@ type LayoutResult = {
   parallelRunningCount: number;
 };
 
-const STEP_RAIL_W = 84;
-const TASK_HEADER_H = 44;
-const TASK_PAD = 12;
-const TASK_GAP = 24;
-const PM_H = 44;
-const NODE_W = 248;
-const COL_GAP = 14;
-const STEP_GAP = 26;
-const PROJ_GAP = 36;
-const PAD_X = 16;
-const PAD_Y = 14;
+const STEP_RAIL_W = 88;
+const TASK_HEADER_H = 46;
+const TASK_PAD = 16;
+const TASK_GAP = 28;
+const PM_H = 48;
+const NODE_W = 268;
+const COL_GAP = 18;
+const STEP_GAP = 32;
+const PROJ_GAP = 40;
+const PAD_X = 24;
+const PAD_Y = 20;
 
 function wfOf(c: CardItem): WfCardMeta {
   return c.main.wf;
@@ -350,12 +372,12 @@ function estimateNodeHeight(
   compact: boolean,
   trackTitle: string
 ): number {
-  if (compact) return 50;
+  if (compact) return 54;
   const w = wfOf(c);
   const curTitle = (trackTitle || w.title || w.goal || c.card).trim();
   const displayTitle = w.goal && curTitle.endsWith('…') ? w.goal : curTitle;
   const titleLines = Math.min(4, Math.max(2, Math.ceil(displayTitle.length / 15)));
-  let h = 24 + titleLines * 17; // 顶行 + 最多 4 行标题
+  let h = 28 + titleLines * 17; // 顶行 + 最多 4 行标题
 
   const red = cardCritical(c, nowSec);
   if (red) {
@@ -392,7 +414,7 @@ function estimateNodeHeight(
     if (reviews.length > 2) h += 18;
   }
 
-  return h + 6;
+  return h + 14;
 }
 
 function dayKeyOf(sec: number): string {
@@ -410,9 +432,9 @@ function dayLabelOf(key: string, nowSec: number): { label: string; isToday: bool
   return { label: md, isToday: false };
 }
 
-/** 正在执行的呼吸雷达指示灯（双层发光 + animate-ping 呼吸波纹） */
+/** 正在执行的呼吸指示灯（克制石板蓝轻脉动） */
 function BreathingDot({ size = 'md', className }: { size?: 'sm' | 'md'; className?: string }) {
-  const cls = size === 'sm' ? 'h-2 w-2' : 'h-2.5 w-2.5';
+  const cls = size === 'sm' ? 'h-1.5 w-1.5' : 'h-2 w-2';
   return (
     <span className={cn('relative inline-flex shrink-0 items-center justify-center', cls, className)}>
       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-40" />
@@ -431,7 +453,8 @@ function layoutDAG(
   entries: Array<{ project: string; owner: string; cards: CardItem[] }>,
   nowSec: number,
   compactDone: boolean,
-  selectedNodeId: string | null
+  selectedNodeId: string | null,
+  currentSessionId?: string | null
 ): LayoutResult {
   const pmNodes: PmNode[] = [];
   const taskBoxes: TaskGroupBox[] = [];
@@ -456,15 +479,17 @@ function layoutDAG(
 
     const cardTs = (c: CardItem) => wfOf(c).startedAt || c.updatedAt;
     const recentCutoff = nowSec - 4 * 86400;
-    // 过滤超过 4 天且无近期活跃下游的陈旧孤立卡（如 11-12 的僵尸卡），避免抢占「第 1 步」
+    // 过滤超过 4 天且无近期活跃下游的陈旧孤立卡（如 11-12 的僵尸卡），但眼前正在查看的会话所在卡一律保留
     const activeSet = new Set<string>();
     for (const c of rawAll) {
-      if (c.running || c.updatedAt >= recentCutoff) activeSet.add(c.card);
+      const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
+      if (c.running || c.updatedAt >= recentCutoff || isCur) activeSet.add(c.card);
     }
-    // 只保留 4 天内的活跃卡及其直接 1 层近期父卡（不跨周拉 11-12 / 11-13 的古早卡）
+    // 只保留 4 天内的活跃卡（或当前正在查看的卡）
     const allCards = rawAll.filter((c) => {
       if (!activeSet.has(c.card)) return false;
-      if (/-(1112|1113|1114|1115|1116)-/.test(c.card) && !c.running) return false;
+      const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
+      if (/-(1112|1113|1114|1115|1116)-/.test(c.card) && !c.running && !isCur) return false;
       return true;
     });
     const allById = new Map<string, CardItem>(allCards.map((c) => [c.card, c]));
@@ -1069,7 +1094,7 @@ function SayBox({
     setText('');
   };
   return (
-    <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
       <input
         ref={ref}
         value={text}
@@ -1079,9 +1104,9 @@ function SayBox({
           if (e.key === 'Escape') onCancel?.();
         }}
         placeholder={placeholder}
-        className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-[12.5px] outline-none focus:border-foreground/50"
+        className="h-8 min-w-0 flex-1 rounded-xl border border-border/75 bg-background px-3 text-[12px] outline-none transition-colors focus:border-primary/50"
       />
-      <Button size="sm" className="h-8 gap-1 px-2.5 text-xs" disabled={!text.trim()} onClick={send}>
+      <Button size="sm" className="h-8 gap-1 rounded-xl px-3 text-xs" disabled={!text.trim()} onClick={send}>
         <Send className="h-3.5 w-3.5" />发
       </Button>
     </div>
@@ -1093,13 +1118,13 @@ const NUM = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮';
 function StepList({ steps, now }: { steps: WfStepItem[]; now: Date }) {
   if (!steps.length) return null;
   return (
-    <ol className="mt-1 space-y-0.5 pl-2.5 text-[11.5px] leading-snug text-muted-foreground">
+    <ol className="mt-1.5 space-y-1 pl-2.5 text-[11px] leading-snug text-muted-foreground">
       {steps.map((st, i) => (
         <li key={i} title={`${st.ask} → ${st.did}`}>
-          <span className="mr-1 font-mono text-[10px] text-foreground/60">
+          <span className="mr-1 font-mono text-[11px] text-foreground/60">
             {st.n > 0 ? (NUM[st.n - 1] ?? `${st.n}.`) : '·'}
           </span>
-          <span className="text-foreground/80">{st.ask}</span>
+          <span className="text-foreground/85">{st.ask}</span>
           {st.did ? (
             <>
               <span className="mx-1 opacity-50">→</span>
@@ -1123,6 +1148,7 @@ function NodeInspector({
   nowSec,
   onOpen,
   onClose,
+  onSendToMainBrain,
   send,
   archiveOne,
   fallbackMachine,
@@ -1135,6 +1161,7 @@ function NodeInspector({
   nowSec: number;
   onOpen: (sessionId: string) => void;
   onClose: () => void;
+  onSendToMainBrain?: (card: CardItem, project: string) => void;
   send: ReturnType<typeof useSendCommand>;
   archiveOne: (card: CardItem) => void;
   fallbackMachine?: string;
@@ -1155,9 +1182,9 @@ function NodeInspector({
   const label = `「${(w.title || card.card).slice(0, 14)}」`;
 
   return (
-    <aside className="flex h-full w-[350px] shrink-0 flex-col border-l border-border/80 bg-card/80">
+    <aside className="flex h-full w-[368px] shrink-0 flex-col border-l border-border/50 bg-background/95">
       {/* 头部：大白话标题 + 关闭 */}
-      <div className="flex items-start justify-between gap-2 border-b border-border/70 px-4 py-3">
+      <div className="flex items-start justify-between gap-2 border-b border-border/45 px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <span>{project}</span>
@@ -1170,14 +1197,27 @@ function NodeInspector({
           </div>
           <h3 className="mt-1 text-[14px] font-semibold leading-snug text-foreground">{w.title || w.goal || card.card}</h3>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-          aria-label="关闭详情"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {onSendToMainBrain ? (
+            <button
+              type="button"
+              onClick={() => onSendToMainBrain(card, project)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-background px-2 py-1 text-[11px] font-medium text-foreground/85 transition-colors hover:border-[#9A632C]/45 hover:bg-muted"
+              title="将这张任务卡带入主脑继续统筹"
+            >
+              <Brain className="h-3.5 w-3.5" />
+              <span>发给主脑</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            aria-label="关闭详情"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* 主体滚动区 */}
@@ -1189,7 +1229,7 @@ function NodeInspector({
         {!w.stub ? (
           <div className="flex flex-wrap items-center gap-1.5">
             {sessions[0] ? (
-              <Button size="sm" className="h-7 gap-1 px-2.5 text-xs" onClick={() => onOpen(sessions[0].session.id)}>
+              <Button size="sm" className="h-7 gap-1 rounded-lg px-2.5 text-xs" onClick={() => onOpen(sessions[0].session.id)}>
                 <MessageSquare className="h-3 w-3" />
                 打开主会话
               </Button>
@@ -1199,23 +1239,23 @@ function NodeInspector({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="h-7 gap-1 px-2 text-xs"
+                  className="h-7 gap-1 rounded-lg px-2.5 text-xs"
                   onClick={() => {
                     if (window.confirm(`停下${label}？`)) void send(mid, `停 ${label}`, { action: 'stop', card: card.card });
                   }}
                 >
                   <Square className="h-3 w-3" />停
                 </Button>
-                <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => setSaying((v) => !v)}>
+                <Button variant="outline" size="sm" className="h-7 rounded-lg px-2.5 text-xs" onClick={() => setSaying((v) => !v)}>
                   改方向
                 </Button>
               </>
             ) : (
               <>
-                <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => setSaying((v) => !v)}>
+                <Button variant="outline" size="sm" className="h-7 rounded-lg px-2.5 text-xs" onClick={() => setSaying((v) => !v)}>
                   续跑
                 </Button>
-                <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs text-muted-foreground" onClick={() => archiveOne(card)}>
+                <Button variant="ghost" size="sm" className="h-7 gap-1 rounded-lg px-2 text-xs text-muted-foreground" onClick={() => archiveOne(card)}>
                   <Archive className="h-3 w-3" />收起
                 </Button>
               </>
@@ -1240,31 +1280,31 @@ function NodeInspector({
         ) : null}
 
         {/* 紧凑数据与成本（2x2 固定格） */}
-        <div className="grid grid-cols-2 gap-2 text-[11.5px]">
-          <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
-            <div className="text-[10.5px] text-muted-foreground">耗时 / 轮次</div>
+        <div className="grid grid-cols-2 gap-2 text-[12px]">
+          <div className="rounded-xl border border-border/40 bg-muted/35 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">耗时 / 轮次</div>
             <div className="mt-0.5 font-semibold tabular-nums text-foreground">
               {dur}
               {w.rounds ? ` · R${w.rounds}` : ''}
             </div>
           </div>
-          <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
-            <div className="text-[10.5px] text-muted-foreground">模型</div>
+          <div className="rounded-xl border border-border/40 bg-muted/35 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">模型</div>
             <div className="mt-0.5 truncate font-semibold text-foreground" title={w.modelId || w.model}>
               {[w.harness, w.model].filter(Boolean).join(' ') || '—'}
             </div>
           </div>
-          <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
-            <div className="text-[10.5px] text-muted-foreground">Token 成本</div>
+          <div className="rounded-xl border border-border/40 bg-muted/35 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">Token 成本</div>
             <div className="mt-0.5 truncate font-semibold tabular-nums text-foreground">
               {w.inputTokens ? `${fmtTok(w.inputTokens)}入 / ${fmtTok(w.outputTokens)}出` : w.usage || '—'}
             </div>
-            {cacheRate !== null ? <div className="text-[10px] text-muted-foreground">缓存 {cacheRate}%</div> : null}
+            {cacheRate !== null ? <div className="text-[11px] text-muted-foreground">缓存 {cacheRate}%</div> : null}
           </div>
-          <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
-            <div className="text-[10.5px] text-muted-foreground">卡号 / 提交</div>
+          <div className="rounded-xl border border-border/40 bg-muted/35 px-3 py-2.5">
+            <div className="text-[11px] text-muted-foreground">卡号 / 提交</div>
             <div className="mt-0.5 truncate font-mono text-[11px] font-semibold text-foreground">{card.card}</div>
-            {w.head ? <div className="font-mono text-[10px] text-muted-foreground">{w.head}</div> : null}
+            {w.head ? <div className="font-mono text-[11px] text-muted-foreground">{w.head}</div> : null}
           </div>
         </div>
 
@@ -1272,14 +1312,14 @@ function NodeInspector({
         <div>
           <div className="mb-1.5 text-[11px] font-semibold text-muted-foreground">具体会话（点击直达）</div>
           {sessions.length > 0 ? (
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {sessions.map((s) => {
                 const doneWriter = Boolean(s.wf.writerDone || (isWriterRole(s.wf.role) && sessions.length > 1));
                 return (
                   <div
                     key={s.session.id}
                     className={cn(
-                      'rounded-md border border-border/70 bg-background px-2.5 py-1.5',
+                      'rounded-xl border border-border/50 bg-background/85 px-3 py-2',
                       doneWriter && 'opacity-70'
                     )}
                   >
@@ -1288,7 +1328,7 @@ function NodeInspector({
                         <div className="text-[12px] font-semibold leading-snug text-foreground">
                           {sessionDoingText(s, card)}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                           <span>{roleShort(s.wf.role)}</span>
                           {s.wf.model || s.wf.harness ? <span>· {s.wf.model || s.wf.harness}</span> : null}
                           {s.wf.sessionAt ? <span className="tabular-nums">· {hm(s.wf.sessionAt, now)}</span> : null}
@@ -1297,7 +1337,7 @@ function NodeInspector({
                       <button
                         type="button"
                         onClick={() => onOpen(s.session.id)}
-                        className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] font-medium hover:border-foreground/50"
+                        className="shrink-0 rounded-lg border border-border/60 bg-background px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-muted"
                       >
                         打开
                       </button>
@@ -1308,7 +1348,7 @@ function NodeInspector({
               })}
             </div>
           ) : w.cardSteps?.length ? (
-            <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
+            <div className="rounded-xl border border-border/50 bg-background/85 px-3 py-2">
               <div className="text-[11px] font-semibold text-foreground">{w.harness || '执行器'} 轮次记录</div>
               <StepList steps={w.cardSteps} now={now} />
             </div>
@@ -1323,7 +1363,7 @@ function NodeInspector({
             <div className="mb-1.5 text-[11px] font-semibold text-muted-foreground">
               独立验收（{reviews.length} 轮）
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {reviews.map((rv) => {
                 const rb = cardBadge(rv);
                 const rRed = cardCritical(rv, nowSec);
@@ -1331,7 +1371,7 @@ function NodeInspector({
                 const rMain = rSessions[0];
                 const rDoing = rMain ? sessionDoingText(rMain, rv) : wfOf(rv).label || rb.label;
                 return (
-                  <div key={rv.card} className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
+                  <div key={rv.card} className="rounded-xl border border-border/50 bg-background/85 px-3 py-2">
                     <div className="flex items-start gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-[11px]">
@@ -1343,10 +1383,10 @@ function NodeInspector({
                           >
                             {rb.label}
                           </span>
-                          <span className="font-mono text-[10px] text-muted-foreground">{rv.card}</span>
-                          <span className="ml-auto tabular-nums text-[10px] text-muted-foreground">{hm(rv.updatedAt, now)}</span>
+                          <span className="font-mono text-[11px] text-muted-foreground">{rv.card}</span>
+                          <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">{hm(rv.updatedAt, now)}</span>
                         </div>
-                        <div className="mt-0.5 text-[11.5px] leading-snug text-foreground/90">{rDoing}</div>
+                        <div className="mt-0.5 text-[12px] leading-snug text-foreground/90">{rDoing}</div>
                         {rRed && rRed !== rDoing ? (
                           <div className={cn('mt-0.5 text-[11px] leading-snug', RED_TEXT)}>{rRed}</div>
                         ) : null}
@@ -1355,7 +1395,7 @@ function NodeInspector({
                         <button
                           type="button"
                           onClick={() => onOpen(rMain.session.id)}
-                          className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] font-medium hover:border-foreground/50"
+                          className="shrink-0 rounded-lg border border-border/60 bg-background px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-muted"
                         >
                           打开
                         </button>
@@ -1374,18 +1414,18 @@ function NodeInspector({
             <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
               前期失败重试（已续做，{retries.length} 次）
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {retries.map((rt) => {
                 const rb = cardBadge(rt);
                 const rRed = cardCritical(rt, nowSec);
                 return (
-                  <div key={rt.card} className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[11px]">
+                  <div key={rt.card} className="rounded-xl border border-border/45 bg-muted/30 px-3 py-2 text-[11px]">
                     <div className="flex items-center gap-1.5">
                       <span className="font-medium text-muted-foreground">{rb.label}</span>
-                      <span className="font-mono text-[10px] text-muted-foreground/80">{rt.card}</span>
-                      <span className="ml-auto tabular-nums text-[10px] text-muted-foreground">{hm(rt.updatedAt, now)}</span>
+                      <span className="font-mono text-[11px] text-muted-foreground/80">{rt.card}</span>
+                      <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">{hm(rt.updatedAt, now)}</span>
                     </div>
-                    {rRed ? <div className="mt-0.5 truncate text-[10.5px] text-muted-foreground">{rRed}</div> : null}
+                    {rRed ? <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{rRed}</div> : null}
                   </div>
                 );
               })}
@@ -1404,7 +1444,7 @@ function NodeInspector({
                 </span>
               ) : null}
             </div>
-            <div className="divide-y divide-border/50 overflow-hidden rounded-md border border-border/70 bg-background">
+            <div className="divide-y divide-border/45 overflow-hidden rounded-xl border border-border/50 bg-background/85">
               {scenarios.map((it, i) => {
                 const bad = it.result === '没过' || it.result === 'fail';
                 return (
@@ -1423,19 +1463,511 @@ function NodeInspector({
 
         {/* 原始目标与详情 */}
         {w.goal ? (
-          <div className="text-[11.5px] text-muted-foreground">
+          <div className="text-[12px] text-muted-foreground">
             <span className="font-medium text-foreground/80">目标：</span>
             {w.goal}
           </div>
         ) : null}
-        {w.detail && w.detail !== red ? <div className="text-[11.5px] text-muted-foreground">{w.detail}</div> : null}
+        {w.detail && w.detail !== red ? <div className="text-[12px] text-muted-foreground">{w.detail}</div> : null}
       </div>
     </aside>
   );
 }
 
+export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: string | null }) {
+  const { projectGroups, openSession } = useJiangong();
+  const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
+  const { openMainBrain } = useMainBrainSession();
+  const handleSendToMainBrain = useCallback(
+    (card: CardItem, project?: string) => {
+      setPendingMainBrainCardDrop(buildWfCardDragPayload(card, project));
+      void openMainBrain();
+    },
+    [openMainBrain, setPendingMainBrainCardDrop]
+  );
+  const [selectedProject, setSelectedProject] = useState<string>('__all__');
+  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 30000);
+    return () => clearInterval(t);
+  }, []);
+  const nowSec = useMemo(() => Math.floor(Date.now() / 1000), [tick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const allGroups = useMemo(() => {
+    const have = new Set(projectGroups.map((g) => g.project.toLowerCase()));
+    const extra: ProjectGroup[] = DEFAULT_PROJECTS.filter((d) => !have.has(d.project.toLowerCase())).map((d) => ({
+      project: d.project,
+      owner: d.owner,
+      cards: [],
+      running: 0,
+      waiting: 0,
+      bad: 0,
+      warn: 0,
+      cbFail: 0,
+    }));
+    return [...projectGroups, ...extra];
+  }, [projectGroups]);
+
+  const entries = useMemo(() => {
+    const list = selectedProject === '__all__' ? allGroups : allGroups.filter((g) => g.project === selectedProject);
+    return list.filter((g) => g.cards.length > 0).map((g) => ({ project: g.project, owner: g.owner, cards: g.cards }));
+  }, [allGroups, selectedProject]);
+
+  const layout = useMemo(
+    () => layoutDAG(entries, nowSec, true, expandedNodeId, currentSessionId),
+    [entries, nowSec, expandedNodeId, currentSessionId]
+  );
+
+  // 切换眼前会话时：若该会话属于某个项目且当前筛选不在该项目，自动切回该项目或全部；并自动置顶 + 立刻滚到眼前无需手滑
+  useEffect(() => {
+    if (!currentSessionId) return;
+    if (selectedProject !== '__all__') {
+      const inSelected = allGroups
+        .filter((g) => g.project === selectedProject)
+        .some((g) => flattenCards(g.cards).some((c) => c.sessionIds.includes(currentSessionId)));
+      if (!inSelected) {
+        const ownerProj = allGroups.find((g) => flattenCards(g.cards).some((c) => c.sessionIds.includes(currentSessionId)));
+        if (ownerProj) setSelectedProject(ownerProj.project);
+      }
+    }
+    const timer = setTimeout(() => {
+      const container = listContainerRef.current;
+      if (container) {
+        container.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }, 40);
+    return () => clearTimeout(timer);
+  }, [currentSessionId, selectedProject, allGroups, layout.nodes.length]);
+
+  // 按项目 → 大任务 → 步骤（第 1 步 → 最新一步）分组，复刻新版画布结构
+  const grouped = useMemo(() => {
+    const byTask = new Map<string, Map<number, GraphNode[]>>();
+    for (const tb of layout.taskBoxes) {
+      byTask.set(tb.id, new Map());
+    }
+    for (const n of layout.nodes) {
+      const tb = layout.taskBoxes.find(
+        (b) => b.project === n.project && n.x >= b.x && n.x < b.x + b.w && n.y >= b.y && n.y < b.y + b.h
+      );
+      if (!tb) continue;
+      const sb = layout.stepBands.find(
+        (s) => s.key.startsWith(`${n.project}:`) && Math.abs(s.y - n.y) < 8 && n.x >= s.x && n.x < s.x + s.w
+      );
+      const stepNum = sb?.stepNum ?? 1;
+      const map = byTask.get(tb.id)!;
+      map.set(stepNum, [...(map.get(stepNum) ?? []), n]);
+    }
+    return byTask;
+  }, [layout]);
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-background text-xs">
+      {/* 顶部项目筛选条 */}
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/50 bg-background/95 px-2.5 py-2">
+        <button
+          type="button"
+          onClick={() => setSelectedProject('__all__')}
+          className={cn(
+            'shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors',
+            selectedProject === '__all__'
+              ? 'bg-foreground text-background'
+              : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground'
+          )}
+        >
+          全部
+        </button>
+        {allGroups.map((g) => {
+          const active = selectedProject === g.project;
+          return (
+            <button
+              key={g.project}
+              type="button"
+              onClick={() => setSelectedProject(g.project)}
+              className={cn(
+                'flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors',
+                active ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground'
+              )}
+            >
+              <span>{g.project}</span>
+              {g.running > 0 ? <BreathingDot size="sm" /> : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 主列表：按项目 → 任务 N → 第 1 步..第 K 步 */}
+      <div ref={listContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3">
+        {layout.pmNodes.length === 0 ? (
+          <div className="py-10 text-center text-[12px] text-muted-foreground">暂无在跑或需处理的任务</div>
+        ) : null}
+
+        {[...layout.pmNodes]
+          .sort((a, b) => {
+            if (!currentSessionId) return 0;
+            const hasCur = (proj: string) =>
+              layout.nodes.some(
+                (n) =>
+                  n.project === proj &&
+                  (n.card.sessionIds.includes(currentSessionId) ||
+                    n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
+                    n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId)))
+              );
+            return (hasCur(b.project) ? 1 : 0) - (hasCur(a.project) ? 1 : 0);
+          })
+          .map((pm) => {
+          const isNodeCur = (n: GraphNode) =>
+            Boolean(
+              currentSessionId &&
+                (n.card.sessionIds.includes(currentSessionId) ||
+                  n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
+                  n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId)))
+            );
+          const tasks = layout.taskBoxes
+            .filter((tb) => tb.project === pm.project)
+            .sort((a, b) => {
+              if (!currentSessionId) return 0;
+              const aCur = [...(grouped.get(a.id)?.values() ?? [])].some((ns) => ns.some(isNodeCur));
+              const bCur = [...(grouped.get(b.id)?.values() ?? [])].some((ns) => ns.some(isNodeCur));
+              return (bCur ? 1 : 0) - (aCur ? 1 : 0);
+            });
+          return (
+            <div key={pm.id} className="space-y-2.5">
+              {/* 项目标题横幅 */}
+              <div className="flex items-center justify-between rounded-xl border border-border/55 bg-card/70 px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[13px] font-semibold text-foreground">{pm.project}</span>
+                  <span className="text-[11px] text-muted-foreground">· {pm.owner}</span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                  {pm.runCount > 0 ? (
+                    <span className={cn('inline-flex items-center gap-1 font-semibold', RUN_TEXT)}>
+                      <BreathingDot size="sm" />
+                      {pm.runCount} 在跑
+                    </span>
+                  ) : null}
+                  {pm.lookCount > 0 ? <span className={cn('font-semibold', RED_TEXT)}>{pm.lookCount} 需看</span> : null}
+                </div>
+              </div>
+
+              {/* 该项目下的各个大任务框 */}
+              {tasks.map((tb) => {
+                const stepsMap = grouped.get(tb.id);
+                if (!stepsMap || stepsMap.size === 0) return null;
+                const stepNums = [...stepsMap.keys()].sort((a, b) => {
+                  if (currentSessionId) {
+                    const aCur = (stepsMap.get(a) ?? []).some(isNodeCur);
+                    const bCur = (stepsMap.get(b) ?? []).some(isNodeCur);
+                    if (aCur !== bCur) return aCur ? -1 : 1;
+                  }
+                  return a - b;
+                });
+                const taskHasCurrent = Boolean(
+                  currentSessionId &&
+                    [...stepsMap.values()].some((nodes) =>
+                      nodes.some(
+                        (n) =>
+                          n.card.sessionIds.includes(currentSessionId) ||
+                          n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
+                          n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId))
+                      )
+                    )
+                );
+                return (
+                  <div
+                    key={tb.id}
+                    className={cn(
+                      'overflow-hidden rounded-2xl border transition-all',
+                      taskHasCurrent
+                        ? 'border-primary/35 bg-card/90 shadow-[0_1px_3px_rgba(28,24,18,0.05)]'
+                        : tb.hasRunning
+                          ? 'border-[#2E628E]/30 bg-card/75 dark:border-[#7EB5DF]/30'
+                          : tb.hasRed
+                            ? 'border-[#9E3530]/25 bg-card/60 dark:border-[#E8847E]/25'
+                            : 'border-border/50 bg-card/60'
+                    )}
+                  >
+                    {/* 任务头：任务 N + 标题 + 步数 */}
+                    <div
+                      className={cn(
+                        'flex items-center gap-2 border-b px-3 py-2',
+                        taskHasCurrent
+                          ? 'border-primary/20 bg-primary/[0.06]'
+                          : tb.hasRunning
+                            ? 'border-[#2E628E]/20 bg-[#2E628E]/[0.05] dark:border-[#7EB5DF]/20'
+                            : 'border-border/45 bg-muted/25'
+                      )}
+                    >
+                      {tb.hasRunning ? <BreathingDot size="sm" /> : null}
+                      <span
+                        className={cn(
+                          'shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+                          taskHasCurrent
+                            ? 'bg-primary/15 text-primary'
+                            : tb.hasRunning
+                              ? 'bg-[#2E628E]/12 text-[#2E628E] dark:bg-[#7EB5DF]/15 dark:text-[#7EB5DF]'
+                              : 'bg-muted text-foreground/80'
+                        )}
+                      >
+                        任务 {tb.taskNum}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground" title={tb.title}>
+                        {tb.title}
+                      </span>
+                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{tb.stepCount} 步</span>
+                    </div>
+
+                    {/* 步骤纵向推进：第 1 步 → 第 K 步 */}
+                    <div className="divide-y divide-border/45 p-2.5">
+                      {stepNums.map((sNum) => {
+                        const sNodes = [...(stepsMap.get(sNum) ?? [])].sort((a, b) => {
+                          if (!currentSessionId) return 0;
+                          return (isNodeCur(b) ? 1 : 0) - (isNodeCur(a) ? 1 : 0);
+                        });
+                        return (
+                          <div key={sNum} className="py-2 first:pt-0 last:pb-0">
+                            <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                              <span>
+                                第 {sNum} 步{sNodes.length > 1 ? ` · ${sNodes.length} 路并行` : ''}
+                              </span>
+                            </div>
+                            <div className="space-y-2">
+                              {sNodes.map((node) => {
+                                const c = node.card;
+                                const w = wfOf(c);
+                                const badge = cardBadge(c);
+                                const rvPill = reviewSummaryPill(node.reviews);
+                                const isCurrent = Boolean(
+                                  currentSessionId &&
+                                    (c.sessionIds.includes(currentSessionId) ||
+                                      node.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
+                                      node.reviews.some((rv) => rv.sessionIds.includes(currentSessionId)))
+                                );
+                                const isExpanded =
+                                  expandedNodeId === node.id ||
+                                  c.running ||
+                                  node.reviews.some((r) => r.running) ||
+                                  isCurrent;
+                                const faceSessions = faceSessionsOf(c);
+                                const red = !node.isHistorical ? cardCritical(c, nowSec) : '';
+                                return (
+                                  <div
+                                    key={node.id}
+                                    data-current-session-node={isCurrent ? 'true' : undefined}
+                                    data-wf-card-id={c.card}
+                                    draggable
+                                    onDragStart={(e) => {
+                                      e.stopPropagation();
+                                      writeWfCardDragData(
+                                        e.dataTransfer,
+                                        buildWfCardDragPayload(c, node.project)
+                                      );
+                                    }}
+                                    onDragEnd={clearWfCardDrag}
+                                    onClick={() => setExpandedNodeId((prev) => (prev === node.id ? null : node.id))}
+                                    className={cn(
+                                      'relative cursor-pointer overflow-hidden rounded-xl border px-3 py-2 transition-colors hover:border-border',
+                                      isCurrent
+                                        ? 'border-primary/40 bg-background shadow-[0_1px_3px_rgba(28,24,18,0.05)]'
+                                        : c.running || node.reviews.some((r) => r.running)
+                                          ? 'border-[#2E628E]/35 bg-background/95 dark:border-[#7EB5DF]/35'
+                                          : red
+                                            ? 'border-[#9E3530]/30 bg-background/95 dark:border-[#E8847E]/30'
+                                            : 'border-border/50 bg-background/75'
+                                    )}
+                                  >
+                                    {isCurrent ? (
+                                      <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden />
+                                    ) : null}
+                                    {/* 第一行：状态指示 + 标题 + 迭代轮次 + 验收胶囊 */}
+                                    <div className={cn('flex items-center gap-1.5', isCurrent && 'pl-1.5')}>
+                                      {badge.isRun || rvPill?.isRun ? (
+                                        <BreathingDot size="sm" />
+                                      ) : (
+                                        <span
+                                          className={cn(
+                                            'h-2 w-2 shrink-0 rounded-full',
+                                            isCurrent
+                                              ? 'bg-primary'
+                                              : badge.isRed && !node.isHistorical
+                                                ? 'bg-[#9E3530] dark:bg-[#E8847E]'
+                                                : badge.isOk
+                                                  ? 'bg-[#2F6F55] dark:bg-[#7AC4A4]'
+                                                  : 'bg-muted-foreground/45'
+                                          )}
+                                        />
+                                      )}
+                                      <span
+                                        className={cn(
+                                          'min-w-0 flex-1 truncate text-[12px] font-semibold',
+                                          isCurrent ? 'text-foreground' : 'text-foreground/90'
+                                        )}
+                                        title={w.goal || node.trackTitle}
+                                      >
+                                        {node.trackTitle}
+                                      </span>
+                                      {node.iterations.length > 1 ? (
+                                        <span className="shrink-0 rounded-md bg-muted px-1.5 py-px text-[11px] font-medium text-muted-foreground">
+                                          {node.iterations.length}轮
+                                        </span>
+                                      ) : null}
+                                      {rvPill ? (
+                                        <span
+                                          className={cn(
+                                            'shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium',
+                                            rvPill.isRun
+                                              ? cn('bg-[#2E628E]/10 dark:bg-[#7EB5DF]/15', RUN_TEXT)
+                                              : rvPill.isRed && !node.isHistorical
+                                                ? cn('bg-[#9E3530]/10 dark:bg-[#E8847E]/15', RED_TEXT)
+                                                : rvPill.isOk
+                                                  ? cn('bg-[#2F6F55]/10 dark:bg-[#7AC4A4]/15', OK_TEXT)
+                                                  : 'bg-muted text-muted-foreground'
+                                          )}
+                                        >
+                                          {rvPill.text}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className={cn(
+                                            'shrink-0 text-[11px] font-medium',
+                                            badge.isRun
+                                              ? RUN_TEXT
+                                              : badge.isRed && !node.isHistorical
+                                                ? RED_TEXT
+                                                : badge.isOk
+                                                  ? OK_TEXT
+                                                  : 'text-muted-foreground'
+                                          )}
+                                        >
+                                          {badge.label}
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleSendToMainBrain(c, node.project);
+                                        }}
+                                        title={`发给主脑（也可直接把 ${c.card} 拖到对话区或左上角「主脑」）`}
+                                        aria-label={`发给主脑 ${c.card}`}
+                                        className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                      >
+                                        <Brain className="h-3 w-3" />
+                                      </button>
+                                    </div>
+
+                                    {/* 点击或正在跑时展开：具体会话按钮 + 内嵌独立验收 */}
+                                    {isExpanded ? (
+                                      <div className={cn('mt-2 space-y-1.5 border-t border-border/45 pt-2', isCurrent && 'pl-1.5')} onClick={(e) => e.stopPropagation()}>
+                                        {red ? (
+                                          <div className={cn('line-clamp-2 rounded-lg bg-[#9E3530]/[0.06] px-2 py-1 text-[11px] font-medium dark:bg-[#E8847E]/[0.08]', RED_TEXT)}>
+                                            {red}
+                                          </div>
+                                        ) : null}
+                                        {faceSessions.slice(0, 4).map((s) => {
+                                          const doing = sessionDoingText(s, c);
+                                          const activeSess = currentSessionId === s.session.id;
+                                          return (
+                                            <button
+                                              key={s.session.id}
+                                              type="button"
+                                              onClick={() => openSession(s.session.id)}
+                                              className={cn(
+                                                'flex w-full items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] transition-colors',
+                                                activeSess
+                                                  ? 'border border-primary/35 bg-primary/[0.09] font-medium text-foreground'
+                                                  : 'bg-muted/45 text-foreground/90 hover:bg-muted/85 hover:text-foreground'
+                                              )}
+                                            >
+                                              <MessageSquare className={cn('mt-[2px] h-3 w-3 shrink-0', activeSess ? 'text-primary' : 'opacity-60')} />
+                                              <span className="min-w-0 flex-1 line-clamp-2 break-words leading-snug">{doing}</span>
+                                              {activeSess ? (
+                                                <span className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+                                                  当前
+                                                </span>
+                                              ) : null}
+                                            </button>
+                                          );
+                                        })}
+                                        {node.reviews.slice(0, 3).map((rv) => {
+                                          const rb = cardBadge(rv);
+                                          const rvMain = faceSessionsOf(rv)[0];
+                                          const rvText = rvMain ? sessionDoingText(rvMain, rv) : wfOf(rv).label || rb.label;
+                                          const activeRv = Boolean(currentSessionId && rv.sessionIds.includes(currentSessionId));
+                                          return (
+                                            <button
+                                              key={rv.card}
+                                              type="button"
+                                              draggable
+                                              data-wf-card-id={rv.card}
+                                              onDragStart={(e) => {
+                                                e.stopPropagation();
+                                                writeWfCardDragData(
+                                                  e.dataTransfer,
+                                                  buildWfCardDragPayload(rv, node.project)
+                                                );
+                                              }}
+                                              onDragEnd={clearWfCardDrag}
+                                              onClick={() => rvMain && openSession(rvMain.session.id)}
+                                              className={cn(
+                                                'flex w-full items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] transition-colors',
+                                                activeRv
+                                                  ? 'border border-primary/35 bg-primary/[0.09] font-medium text-foreground'
+                                                  : 'border border-dashed border-border/55 bg-muted/25 text-muted-foreground hover:bg-muted/75 hover:text-foreground'
+                                              )}
+                                            >
+                                              <span className="shrink-0 font-semibold">[验]</span>
+                                              <span className="min-w-0 flex-1 line-clamp-2 break-words leading-snug">{rvText}</span>
+                                              {activeRv ? (
+                                                <span className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+                                                  当前
+                                                </span>
+                                              ) : null}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function JiangongView() {
   const { projectGroups, holds, openSession } = useJiangong();
+  const location = useLocation({ select: (l) => ({ search: l.search, href: l.href }) });
+  const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
+  const isStandaloneWindow = isStandaloneJiangongSearch(location.search, location.href);
+  const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
+  const { openMainBrain } = useMainBrainSession();
+  const handleSendToMainBrain = useCallback(
+    (card: CardItem, project?: string) => {
+      const payload = buildWfCardDragPayload(card, project);
+      if (isStandaloneWindow) {
+        publishMainBrainCardToMainWindow(payload);
+        toast.success(`已将任务卡 ${card.card} 发送到主窗口「主脑」`);
+        return;
+      }
+      setPendingMainBrainCardDrop(payload);
+      void openMainBrain();
+    },
+    [isStandaloneWindow, openMainBrain, setPendingMainBrainCardDrop]
+  );
   const [isLeftSidebarCollapsed, setLeftSidebarCollapsed] = useAtom(sidebarCollapsedAtom);
   const isElectronFullscreen = useElectronFullscreen();
   const hasMacOSTitlebarInset = !isNativeAppShell() && isMacOSElectronRenderer() && !isElectronFullscreen;
@@ -1723,18 +2255,18 @@ export function JiangongView() {
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">
-      {/* 顶栏：项目 Tab + 并行数 + 缩放 + 含已完成开关 */}
+      {/* 顶栏：项目 Tab + 并行数 + 含已完成开关 */}
       <div
         className={cn(
-          'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/80 px-4 text-xs text-muted-foreground',
-          hasMacOSTitlebarInset && isLeftSidebarCollapsed && 'pl-20'
+          'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/90 px-4 text-xs text-muted-foreground backdrop-blur-sm',
+          hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
         )}
       >
-        {isLeftSidebarCollapsed ? (
+        {!isStandaloneWindow && isLeftSidebarCollapsed ? (
           <Button
             variant="ghost"
             size="icon"
-            className="h-7 w-7 shrink-0"
+            className="h-7 w-7 shrink-0 rounded-lg"
             onClick={() => setLeftSidebarCollapsed(false)}
             aria-label="打开侧栏"
           >
@@ -1742,7 +2274,12 @@ export function JiangongView() {
           </Button>
         ) : null}
 
-        <span className="shrink-0 text-sm font-semibold text-foreground">监工</span>
+        <span className="shrink-0 text-[14px] font-semibold text-foreground">监工</span>
+        {isStandaloneWindow ? (
+          <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+            全景窗口
+          </span>
+        ) : null}
 
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
           <button
@@ -1770,7 +2307,7 @@ export function JiangongView() {
                 )}
               >
                 <span>{g.project}</span>
-                {held ? <span className="text-[10px] opacity-65">停</span> : null}
+                {held ? <span className="text-[11px] opacity-65">停</span> : null}
                 {st && st.look > 0 ? (
                   <span className={cn('text-[11px] tabular-nums', RED_TEXT)}>
                     {st.look}
@@ -1823,12 +2360,12 @@ export function JiangongView() {
           <span className="inline-flex items-center text-[12px] text-muted-foreground">
             <button
               type="button"
-              onClick={() => stepZoom(-0.1)}
-              className="flex h-6 w-6 items-center justify-center hover:text-foreground"
-              aria-label="缩小"
-              title="缩小（⌘-）"
+              onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? "")}
+              className="inline-flex items-center gap-1 rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted/60 hover:text-foreground"
+              title="在独立窗口打开监工全景图（不占主窗口侧栏，可与主脑并排对照）"
             >
-              <Minus className="h-3 w-3" />
+              <ExternalLink className="h-3 w-3" />
+              <span>新窗口</span>
             </button>
             <button
               type="button"
@@ -1862,7 +2399,7 @@ export function JiangongView() {
 
       {/* 项目冻结提示条（仅冻结时出现一行） */}
       {activeHold ? (
-        <div className={cn('flex shrink-0 items-center gap-1.5 border-b border-border/70 bg-muted/30 px-4 py-1.5 text-[12px] font-medium', RED_TEXT)}>
+        <div className={cn('flex shrink-0 items-center gap-1.5 border-b border-border/45 bg-muted/30 px-4 py-1.5 text-[12px] font-medium', RED_TEXT)}>
           <PauseCircle className="h-3.5 w-3.5" />
           {activeHold.project} 已暂停（{activeHold.why || '停项目'}）
         </div>
@@ -1891,7 +2428,7 @@ export function JiangongView() {
             }}
           >
             {layout.nodes.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+              <div className="flex h-full items-center justify-center text-[13px] text-muted-foreground">
                 暂无在跑或需处理的任务
               </div>
             ) : (
@@ -1983,10 +2520,10 @@ export function JiangongView() {
                           第 {band.stepNum} 步
                         </span>
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9.5px] text-muted-foreground">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
                         <span>{band.dateLabel}</span>
                         {band.parallelCount > 1 ? (
-                          <span className="rounded bg-muted px-1 py-px text-[9px] font-medium text-foreground/75">
+                          <span className="rounded bg-muted px-1 py-px text-[11px] font-medium text-foreground/75">
                             {band.parallelCount} 并行
                           </span>
                         ) : null}
@@ -2004,7 +2541,7 @@ export function JiangongView() {
                 >
                   <defs>
                     <marker id="wf-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
-                      <path d="M0,1 L7,4 L0,7 z" className="fill-muted-foreground/60" />
+                      <path d="M0,1 L7,4 L0,7 z" className="fill-muted-foreground/50" />
                     </marker>
                     <marker id="wf-arrow-red" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
                       <path d="M0,1 L7,4 L0,7 z" className="fill-status-fail" />
@@ -2024,32 +2561,33 @@ export function JiangongView() {
                     const midX = (x1 + x2) / 2;
                     const midY = (y1 + y2) / 2;
                     const lit = !highlightedIds || (highlightedIds.has(e.fromId) && highlightedIds.has(e.toId));
+                    const lw = Math.max(36, e.label.length * 11 + 14);
 
                     return (
                       <g key={e.id} className={cn('transition-opacity', !lit && 'opacity-10')}>
                         <path
                           d={d}
                           fill="none"
-                          strokeWidth={e.critical ? 2 : 1.4}
+                          strokeWidth={e.critical ? 1.8 : 1.3}
                           strokeDasharray={e.dashed ? '4 3' : undefined}
                           markerEnd={e.critical ? 'url(#wf-arrow-red)' : 'url(#wf-arrow)'}
-                          className={e.critical ? RED_STROKE : 'stroke-muted-foreground/40'}
+                          className={e.critical ? RED_STROKE : 'stroke-muted-foreground/30'}
                         />
                         {e.label && e.label !== '续做' ? (
                           <g transform={`translate(${midX}, ${midY})`}>
                             <rect
-                              x={-16}
-                              y={-8}
-                              width={32}
-                              height={16}
-                              rx={4}
-                              className="fill-background stroke-border/70"
+                              x={-lw / 2}
+                              y={-9}
+                              width={lw}
+                              height={18}
+                              rx={6}
+                              className="fill-background stroke-border/65"
                               strokeWidth={0.8}
                             />
                             <text
                               textAnchor="middle"
                               dominantBaseline="central"
-                              className="fill-muted-foreground text-[9.5px] font-medium"
+                              className="fill-muted-foreground text-[11px] font-medium"
                             >
                               {e.label}
                             </text>
@@ -2128,6 +2666,17 @@ export function JiangongView() {
                     <div
                       key={node.id}
                       data-dag-node="true"
+                      data-wf-card-id={c.card}
+                      draggable
+                      onDragStart={(e) => {
+                        e.stopPropagation();
+                        setHoveredId(null);
+                        writeWfCardDragData(
+                          e.dataTransfer,
+                          buildWfCardDragPayload(c, node.project)
+                        );
+                      }}
+                      onDragEnd={clearWfCardDrag}
                       onMouseEnter={() => setHoveredId(node.id)}
                       onMouseLeave={() => setHoveredId((cur) => (cur === node.id ? null : cur))}
                       onClick={(e) => {
@@ -2145,20 +2694,20 @@ export function JiangongView() {
                       {/* 悬停触发面积严格等于真实面积（node.w × node.h）；展开浮层挂 pointer-events-none，鼠标一离开真实面积立刻收起，绝不扩大命中区挡住下方第 2 步 */}
                       <div
                         style={{
-                          width: isHovered ? Math.max(node.w, 320) : node.w,
+                          width: isHovered ? Math.max(node.w, 336) : node.w,
                           height: isHovered ? 'auto' : node.h,
                           minHeight: node.h,
                         }}
                         className={cn(
                           'flex cursor-pointer flex-col rounded-[10px] border bg-card transition-shadow',
                           isHovered && node.compact ? 'pointer-events-none' : '',
-                          showFull ? 'px-2.5 py-2' : 'justify-center px-2 py-1',
+                          showFull ? 'px-3 py-2.5' : 'justify-center px-3 py-1.5',
                           isHovered
                             ? 'overflow-visible border-foreground/30 shadow-card'
                             : 'overflow-hidden',
                           isNodeRunning && !isHovered && 'border-border border-l-2 border-l-status-running',
                           w.stub && !selected && !isHovered && 'border-dashed bg-muted/40 opacity-75',
-                          mutedHist && !w.stub && 'bg-card/85 opacity-80',
+                          mutedHist && !w.stub && 'bg-background/80 opacity-80',
                           selected && !isHovered
                             ? 'border-foreground/45'
                             : !isHovered && !isNodeRunning && 'border-border',
@@ -2167,13 +2716,13 @@ export function JiangongView() {
                         )}
                       >
                       {/* 顶行：状态点/呼吸灯 + 任务标题 + 耗时 */}
-                      <div className="flex items-start gap-1.5">
+                      <div className="flex items-start gap-2">
                         {isNodeRunning ? (
-                          <BreathingDot size="md" className="mt-[3px]" />
+                          <BreathingDot size="md" className="mt-[4px]" />
                         ) : (
                           <span
                             className={cn(
-                              'mt-[4px] h-2 w-2 shrink-0 rounded-full',
+                              'mt-[5px] h-2 w-2 shrink-0 rounded-full',
                               mutedHist
                                 ? badge.isOk
                                   ? 'bg-status-pass/60 '
@@ -2219,21 +2768,35 @@ export function JiangongView() {
                             >
                               {dur || hm(c.updatedAt, now)}
                             </span>
+                            {!node.compact ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSendToMainBrain(c, node.project);
+                                }}
+                                title={`发给主脑（也可直接把 ${c.card} 拖到对话区或左上角「主脑」）`}
+                                aria-label={`发给主脑 ${c.card}`}
+                                className="rounded p-0.5 text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground"
+                              >
+                                <Brain className="h-3 w-3" />
+                              </button>
+                            ) : null}
                           </div>
                           <div className="flex items-center gap-1">
                             {node.iterations.length > 1 ? (
-                              <span className="rounded bg-muted px-1 py-px text-[9.5px] font-medium leading-tight text-muted-foreground">
+                              <span className="rounded-md bg-muted px-1.5 py-px text-[11px] font-medium leading-tight text-muted-foreground">
                                 迭代×{node.iterations.length}
                               </span>
                             ) : node.retries.length > 0 ? (
-                              <span className="rounded bg-muted px-1 py-px text-[9.5px] font-medium leading-tight text-muted-foreground">
+                              <span className="rounded-md bg-muted px-1.5 py-px text-[11px] font-medium leading-tight text-muted-foreground">
                                 重试×{node.retries.length}
                               </span>
                             ) : null}
                             {rPill ? (
                               <span
                                 className={cn(
-                                  'rounded px-1 py-px text-[9.5px] font-semibold leading-tight',
+                                  'rounded-md px-1.5 py-px text-[11px] font-medium leading-tight',
                                   mutedHist
                                     ? rPill.isOk
                                       ? 'bg-status-pass/10 text-status-pass/75 '
@@ -2256,11 +2819,11 @@ export function JiangongView() {
 
                       {showFull ? (
                         <>
-                          {/* 暗红关键卡点 */}
+                          {/* 陶土红关键卡点 */}
                           {red ? (
                             <div
                               className={cn(
-                                'mt-1 break-words text-[11px] font-semibold leading-[1.35]',
+                                'mt-1.5 break-words text-[11px] font-medium leading-[1.35]',
                                 isHovered ? 'whitespace-normal' : 'line-clamp-3',
                                 RED_TEXT
                               )}
@@ -2270,7 +2833,7 @@ export function JiangongView() {
                           ) : null}
 
                           {/* 会话「它在干嘛」直达列表 */}
-                          <div className="mt-2 flex flex-col gap-1 border-t border-border/50 pt-1.5" onClick={(e) => e.stopPropagation()}>
+                          <div className="mt-2 flex flex-col gap-1.5 border-t border-border/45 pt-2" onClick={(e) => e.stopPropagation()}>
                             {shownSessions.length > 0 ? (
                               <>
                                 {shownSessions.map((s) => {
@@ -2313,7 +2876,7 @@ export function JiangongView() {
                                   <button
                                     type="button"
                                     onClick={() => setSelectedNodeId(node.id)}
-                                    className="px-1 text-left text-[10px] text-muted-foreground hover:text-foreground"
+                                    className="px-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
                                   >
                                     还有 {hiddenCount} 个会话，点此在右侧查看
                                   </button>
@@ -2328,8 +2891,8 @@ export function JiangongView() {
 
                           {/* 内嵌独立验收区：不再在画布上另起节点，直接放在对应实施卡里 */}
                           {shownReviews.length > 0 ? (
-                            <div className="mt-1.5 flex flex-col gap-1 border-t border-dashed border-border/60 pt-1.5" onClick={(e) => e.stopPropagation()}>
-                              <div className="flex items-center justify-between text-[10px] font-semibold text-muted-foreground">
+                            <div className="mt-2 flex flex-col gap-1.5 border-t border-dashed border-border/50 pt-2" onClick={(e) => e.stopPropagation()}>
+                              <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
                                 <span>独立验收（{node.reviews.length} 轮）</span>
                               </div>
                               {shownReviews.map((rv) => {
@@ -2344,6 +2907,17 @@ export function JiangongView() {
                                   <button
                                     key={rv.card}
                                     type="button"
+                                    draggable
+                                    data-wf-card-id={rv.card}
+                                    onDragStart={(e) => {
+                                      e.stopPropagation();
+                                      setHoveredId(null);
+                                      writeWfCardDragData(
+                                        e.dataTransfer,
+                                        buildWfCardDragPayload(rv, node.project)
+                                      );
+                                    }}
+                                    onDragEnd={clearWfCardDrag}
                                     onClick={() => (rvMain ? openSession(rvMain.session.id) : setSelectedNodeId(node.id))}
                                     title={canOpen ? '点击直达该验收会话' : '点击在右侧查看验收详情'}
                                     className={cn(
@@ -2380,7 +2954,7 @@ export function JiangongView() {
                                 <button
                                   type="button"
                                   onClick={() => setSelectedNodeId(node.id)}
-                                  className="px-1 text-left text-[10px] text-muted-foreground hover:text-foreground"
+                                  className="px-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
                                 >
                                   还有 {node.reviews.length - shownReviews.length} 轮验收，点此在右侧查看
                                 </button>
@@ -2399,19 +2973,19 @@ export function JiangongView() {
             )}
           </div>
 
-          {/* 画布右下角常驻悬浮缩放栏：触控板双指捏合 / ⌘滚轮 / 按钮 / 适配全图 */}
+          {/* 画布右下角唯一悬浮毛玻璃缩放胶囊：触控板双指捏合 / ⌘滚轮 / 按钮 / 适配全图 */}
           {layout.nodes.length > 0 ? (
             <div
               className={cn(
-                'pointer-events-auto absolute right-4 z-20 flex items-center rounded-lg border border-border bg-card/95 p-0.5 text-[11px] text-muted-foreground shadow-md backdrop-blur-xs',
-                activeProjectGroup && activePmBot ? 'bottom-14' : 'bottom-4'
+                'pointer-events-auto absolute right-4 z-20 flex items-center rounded-full border border-border/60 bg-background/85 p-1 text-[11px] text-muted-foreground shadow-[0_6px_24px_-8px_rgba(28,24,18,0.14)] backdrop-blur-md',
+                activeProjectGroup && activePmBot ? 'bottom-16' : 'bottom-4'
               )}
               onClick={(e) => e.stopPropagation()}
             >
               <button
                 type="button"
                 onClick={() => stepZoom(-0.1)}
-                className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted hover:text-foreground"
+                className="flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-muted hover:text-foreground"
                 aria-label="缩小"
                 title="缩小（双指捏合 / ⌘-）"
               >
@@ -2420,7 +2994,7 @@ export function JiangongView() {
               <button
                 type="button"
                 onClick={() => setZoom(1)}
-                className="h-7 min-w-[44px] rounded-md px-1.5 text-center font-medium tabular-nums text-foreground hover:bg-muted"
+                className="h-7 min-w-[44px] rounded-full px-1.5 text-center font-medium tabular-nums text-foreground transition-colors hover:bg-muted"
                 title="点击复位 100%（⌘0）"
               >
                 {Math.round(zoom * 100)}%
@@ -2428,17 +3002,17 @@ export function JiangongView() {
               <button
                 type="button"
                 onClick={() => stepZoom(0.1)}
-                className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted hover:text-foreground"
+                className="flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-muted hover:text-foreground"
                 aria-label="放大"
                 title="放大（双指捏合 / ⌘+）"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
-              <span className="mx-0.5 h-4 w-px bg-border" />
+              <span className="mx-1 h-4 w-px bg-border/60" />
               <button
                 type="button"
                 onClick={fitToView}
-                className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium hover:bg-muted hover:text-foreground"
+                className="flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors hover:bg-muted hover:text-foreground"
                 title="一键缩放适配当前窗口"
               >
                 <Maximize2 className="h-3 w-3" />
@@ -2449,7 +3023,7 @@ export function JiangongView() {
 
           {/* 底部单行项目经理输入框（仅选中具体项目时出现，不占画布空间） */}
           {activeProjectGroup && activePmBot ? (
-            <div className="shrink-0 border-t border-border/80 bg-card px-4 py-2">
+            <div className="shrink-0 border-t border-border/45 bg-card/85 px-4 py-2.5 backdrop-blur-xs">
               <SayBox
                 placeholder={`跟${activeProjectGroup.owner}说（关于${activeProjectGroup.project}）…`}
                 onSend={(text) =>
@@ -2475,6 +3049,7 @@ export function JiangongView() {
             nowSec={nowSec}
             onOpen={openSession}
             onClose={() => setSelectedNodeId(null)}
+            onSendToMainBrain={handleSendToMainBrain}
             send={send}
             archiveOne={archiveOne}
             fallbackMachine={fallbackMachine}

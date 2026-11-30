@@ -163,6 +163,58 @@ describe('session usage', () => {
     ]);
   });
 
+  it('preserves labeled scoped weekly windows alongside the shared weekly window', () => {
+    const windows = getAgentRateLimitWindows(
+      usage({
+        scope: { providerId: 'claude' },
+        limitId: 'claude',
+        planName: 'Max',
+        windows: [
+          {
+            usedPercent: 1,
+            windowDurationSeconds: 5 * 60 * 60,
+            resetsAtEpochSeconds: 1795856400,
+          },
+          {
+            usedPercent: 7,
+            windowDurationSeconds: 7 * 24 * 60 * 60,
+            resetsAtEpochSeconds: 1796299200,
+          },
+          {
+            label: 'Fable',
+            usedPercent: 12,
+            windowDurationSeconds: 7 * 24 * 60 * 60,
+            resetsAtEpochSeconds: 1796299200,
+          },
+        ],
+      })
+    );
+
+    expect(windows).toEqual([
+      {
+        usedPercent: 1,
+        remainingPercent: 99,
+        windowDurationSeconds: 18_000,
+        resetsAtEpochSeconds: 1795856400,
+      },
+      {
+        usedPercent: 7,
+        remainingPercent: 93,
+        windowDurationSeconds: 604_800,
+        resetsAtEpochSeconds: 1796299200,
+      },
+      {
+        label: 'Fable',
+        usedPercent: 12,
+        remainingPercent: 88,
+        windowDurationSeconds: 604_800,
+        resetsAtEpochSeconds: 1796299200,
+      },
+    ]);
+    expect(formatRateLimitWindowShortLabel(604_800, 'Fable')).toBe('7d · Fable');
+    expect(formatRateLimitWindowShortLabel(null, 'Fable')).toBe('Fable');
+  });
+
   it('selects the quota tier that matches the current Codex model', () => {
     const rateLimits: MachineRateLimits = {
       [getRateLimitEntryKey('codex', 'codex')]: usage({ limitId: 'codex' }),

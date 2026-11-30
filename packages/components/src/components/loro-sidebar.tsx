@@ -1,5 +1,6 @@
 import {
   type ComponentPropsWithoutRef,
+  type DragEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   forwardRef,
@@ -11,6 +12,21 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import {
+  clearSessionMentionDrag,
+  getInFlightSessionMentionDragId,
+  hasAcceptableSessionMentionTransfer,
+  readSessionMentionDragSessionId,
+  subscribeSessionMentionDrag,
+} from '@/lib/session-mention-drag';
+import {
+  clearWfCardDrag,
+  getInFlightWfCardDrag,
+  hasWfCardTransfer,
+  readWfCardDragPayload,
+  subscribeWfCardDrag,
+  type WfCardDragPayload,
+} from '@/lib/wf-card-drag';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/ui/badge';
 import { Button } from '@/ui/button';
@@ -30,6 +46,8 @@ import {
 import { ScrollArea } from '@/ui/scroll-area';
 import {
   Archive,
+  Brain,
+  ExternalLink,
   ListTodo,
   BookOpen,
   Bug,
@@ -41,6 +59,7 @@ import {
   MessageSquareMore,
   PanelLeft,
   Plus,
+  RotateCcw,
   Settings,
   Users,
   Radar,
@@ -66,7 +85,7 @@ import type { SidebarOrganizeMode } from '@/atoms/sidebar-state';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useStableNow } from '@/hooks/use-stable-now';
 
-export type LoroSidebarNavKey = 'home' | 'archive' | 'tasks' | 'jiangong';
+export type LoroSidebarNavKey = 'home' | 'archive' | 'tasks' | 'jiangong' | 'main-brain';
 
 export type LoroSidebarChatScope = 'my' | 'team';
 export type LoroSidebarOrganizeMode = SidebarOrganizeMode;
@@ -107,6 +126,10 @@ export type LoroSidebarChatItem = {
 
 export type LoroSidebarLabels = {
   home: string;
+  mainBrain?: string;
+  newMainBrainRound?: string;
+  jiangong?: string;
+  openJiangongWindow?: string;
   tasks: string;
   newTask: string;
   docs: string;
@@ -249,10 +272,22 @@ export interface LoroSidebarProps {
   onInviteClicked?: () => void;
   onLinkRepoClicked?: () => void;
   onHomeClicked?: () => void;
+  /** 主脑：固定长活总控会话（与监工并列） */
+  onMainBrainClicked?: () => void;
+  /** 归档当前主脑并立即开启全新一轮 */
+  onResetMainBrainClicked?: () => void;
+  /** 把监控任务卡直接拖到顶部「主脑」按钮时触发 */
+  onMainBrainCardDropped?: (payload: WfCardDragPayload) => void;
+  /** 把左侧会话直接拖到顶部「主脑」按钮时触发 */
+  onMainBrainSessionDropped?: (sessionId: string) => void;
+  mainBrainStatus?: 'running' | 'idle' | 'none';
+  mainBrainBusy?: boolean;
   onArchiveClicked?: () => void;
   onTasksClicked?: () => void;
   /** 监工：wf 一线会话总览 */
   onJiangongClicked?: () => void;
+  /** 新开独立窗口打开监工全景图 */
+  onOpenJiangongWindowClicked?: () => void;
   /** Capture a task without leaving where you are. Also gated by `showTasks`. */
   onNewTaskClicked?: () => void;
   /**
@@ -291,6 +326,10 @@ const COLLAPSE_DRAG_THRESHOLD = 160;
 
 const defaultLabels: LoroSidebarLabels = {
   home: 'Home',
+  mainBrain: '主脑',
+  newMainBrainRound: '新开一轮',
+  jiangong: '监工',
+  openJiangongWindow: '新窗口打开全景图',
   tasks: 'Tasks',
   newTask: 'New task',
   docs: 'Docs',
@@ -566,6 +605,88 @@ function SidebarNewTaskButton({ label, onClick }: { label: string; onClick: () =
   );
 }
 
+/**
+ * Sibling reset trigger for the pinned "主脑" row: archives the current round
+ * and opens a clean Mac mini Claude Code conversation without nesting buttons.
+ */
+function SidebarResetMainBrainButton({
+  label,
+  busy,
+  onClick,
+}: {
+  label: string;
+  busy?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <TooltipProvider delayDuration={400}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={label}
+            disabled={busy}
+            onClick={(event) => {
+              event.stopPropagation();
+              onClick();
+            }}
+            className={cn(
+              'flex h-6 w-6 items-center justify-center rounded-md text-sidebar-foreground-muted opacity-75',
+              'transition-colors hover:bg-sidebar-hover hover:text-sidebar-hover-foreground hover:opacity-100',
+              'outline-hidden focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-sidebar-ring/40',
+              busy && 'pointer-events-none opacity-60'
+            )}
+          >
+            {busy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="right">
+          <span>{label}</span>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+function SidebarOpenJiangongWindowButton({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <TooltipProvider delayDuration={400}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={label}
+            onClick={(event) => {
+              event.stopPropagation();
+              onClick();
+            }}
+            className={cn(
+              'flex h-6 w-6 items-center justify-center rounded-md text-sidebar-foreground-muted opacity-75',
+              'transition-colors hover:bg-sidebar-hover hover:text-sidebar-hover-foreground hover:opacity-100',
+              'outline-hidden focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-sidebar-ring/40'
+            )}
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="right">
+          <span>{label}</span>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 function NavButton({
   active,
   label,
@@ -573,6 +694,8 @@ function NavButton({
   onClick,
   badge,
   action,
+  dropState,
+  dropHint,
 }: {
   active: boolean;
   label: string;
@@ -586,6 +709,8 @@ function NavButton({
    * would route the click to the row underneath it.
    */
   action?: ReactNode;
+  dropState?: 'armed' | 'over';
+  dropHint?: string;
 }) {
   return (
     <div className="relative flex w-full items-center">
@@ -595,9 +720,13 @@ function NavButton({
         className={cn(
           'group flex h-9 w-full select-none items-center gap-2 rounded-[10px] px-2.5 text-left text-sm outline-hidden transition',
           'focus-visible:ring-1 focus-visible:ring-sidebar-ring/30',
-          active
-            ? 'bg-sidebar-selection text-sidebar-selection-foreground'
-            : 'text-sidebar-foreground dark:text-sidebar-foreground/75 hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
+          dropState === 'over'
+            ? 'border border-dashed border-[#9A632C]/70 bg-[#9A632C]/14 text-foreground ring-1 ring-[#9A632C]/35 dark:border-[#E0A96D]/70 dark:bg-[#E0A96D]/18'
+            : dropState === 'armed'
+              ? 'border border-dashed border-[#9A632C]/45 bg-[#9A632C]/[0.06] text-foreground dark:border-[#E0A96D]/45 dark:bg-[#E0A96D]/10'
+              : active
+                ? 'bg-sidebar-selection text-sidebar-selection-foreground'
+                : 'text-sidebar-foreground dark:text-sidebar-foreground/75 hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
           // Keep the label clear of the trailing control instead of letting it
           // truncate under it.
           action && 'pr-8'
@@ -607,7 +736,11 @@ function NavButton({
           {icon}
         </span>
         <span className="truncate">{label}</span>
-        {badge !== undefined && badge > 0 ? (
+        {dropHint ? (
+          <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] font-medium bg-[#9A632C]/15 text-[#9A632C] dark:bg-[#E0A96D]/20 dark:text-[#E0A96D]">
+            {dropHint}
+          </span>
+        ) : badge !== undefined && badge > 0 ? (
           <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
             {badge > 99 ? '99+' : badge}
           </span>
@@ -693,9 +826,16 @@ export const LoroSidebar = memo(function LoroSidebar({
   onInviteClicked,
   onLinkRepoClicked,
   onHomeClicked,
+  onMainBrainClicked,
+  onResetMainBrainClicked,
+  onMainBrainCardDropped,
+  onMainBrainSessionDropped,
+  mainBrainStatus = 'none',
+  mainBrainBusy = false,
   onArchiveClicked,
   onTasksClicked,
   onJiangongClicked,
+  onOpenJiangongWindowClicked,
   onNewTaskClicked,
   showTasks = false,
   onSettingsClicked,
@@ -727,6 +867,107 @@ export const LoroSidebar = memo(function LoroSidebar({
   const [isResizing, setIsResizing] = useState(false);
   const resizeStateRef = useRef({ pointerId: -1, startX: 0, startWidth: 0 });
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const inFlightWfCard = useSyncExternalStore(
+    subscribeWfCardDrag,
+    getInFlightWfCardDrag,
+    () => null
+  );
+  const inFlightSessionDragId = useSyncExternalStore(
+    subscribeSessionMentionDrag,
+    getInFlightSessionMentionDragId,
+    () => null
+  );
+  const mainBrainDropDepthRef = useRef(0);
+  const [mainBrainDropOver, setMainBrainDropOver] = useState(false);
+  const mainBrainDragArmed =
+    Boolean(onMainBrainCardDropped && inFlightWfCard) ||
+    Boolean(onMainBrainSessionDropped && inFlightSessionDragId);
+
+  useEffect(() => {
+    if (!mainBrainDragArmed) {
+      mainBrainDropDepthRef.current = 0;
+      setMainBrainDropOver(false);
+    }
+  }, [mainBrainDragArmed]);
+
+  const canAcceptMainBrainDrag = useCallback(
+    (dataTransfer: DataTransfer | null | undefined) =>
+      (Boolean(onMainBrainCardDropped) &&
+        (hasWfCardTransfer(dataTransfer) || Boolean(getInFlightWfCardDrag()))) ||
+      (Boolean(onMainBrainSessionDropped) &&
+        (hasAcceptableSessionMentionTransfer(dataTransfer) ||
+          Boolean(getInFlightSessionMentionDragId()))),
+    [onMainBrainCardDropped, onMainBrainSessionDropped]
+  );
+
+  const handleMainBrainDragEnter = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!canAcceptMainBrainDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = 'copy';
+      mainBrainDropDepthRef.current += 1;
+      setMainBrainDropOver(true);
+    },
+    [canAcceptMainBrainDrag]
+  );
+
+  const handleMainBrainDragOver = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!canAcceptMainBrainDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = 'copy';
+    },
+    [canAcceptMainBrainDrag]
+  );
+
+  const handleMainBrainDragLeave = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!canAcceptMainBrainDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      mainBrainDropDepthRef.current = Math.max(0, mainBrainDropDepthRef.current - 1);
+      if (mainBrainDropDepthRef.current === 0) {
+        setMainBrainDropOver(false);
+      }
+    },
+    [canAcceptMainBrainDrag]
+  );
+
+  const handleMainBrainDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!canAcceptMainBrainDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      mainBrainDropDepthRef.current = 0;
+      setMainBrainDropOver(false);
+
+      const wantsWfCard =
+        Boolean(onMainBrainCardDropped) &&
+        (hasWfCardTransfer(event.dataTransfer) || Boolean(getInFlightWfCardDrag()));
+      if (wantsWfCard) {
+        const payload = readWfCardDragPayload(event.dataTransfer);
+        clearWfCardDrag();
+        if (payload) {
+          onMainBrainCardDropped?.(payload);
+        }
+        return;
+      }
+
+      if (onMainBrainSessionDropped) {
+        const sid =
+          readSessionMentionDragSessionId(event.dataTransfer) ??
+          getInFlightSessionMentionDragId();
+        clearSessionMentionDrag();
+        if (sid) {
+          onMainBrainSessionDropped(sid);
+        }
+      }
+    },
+    [canAcceptMainBrainDrag, onMainBrainCardDropped, onMainBrainSessionDropped]
+  );
 
   useEffect(() => {
     if (!onSearchQueryChange) return;
@@ -1064,6 +1305,51 @@ export const LoroSidebar = memo(function LoroSidebar({
             icon={<SquarePen className="h-4 w-4" />}
             onClick={onHomeClicked}
           />
+          {onMainBrainClicked ? (
+            <div
+              data-main-brain-drop-target="true"
+              onDragEnter={handleMainBrainDragEnter}
+              onDragOver={handleMainBrainDragOver}
+              onDragLeave={handleMainBrainDragLeave}
+              onDrop={handleMainBrainDrop}
+            >
+              <NavButton
+                active={activeNav === 'main-brain'}
+                label={mergedLabels.mainBrain ?? '主脑'}
+                icon={
+                  <span className="relative flex h-4 w-4 items-center justify-center">
+                    <Brain className="h-4 w-4" />
+                    {mainBrainStatus === 'running' ? (
+                      <span
+                        className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-primary"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </span>
+                }
+                onClick={onMainBrainClicked}
+                dropState={
+                  mainBrainDropOver ? 'over' : mainBrainDragArmed ? 'armed' : undefined
+                }
+                dropHint={
+                  mainBrainDropOver
+                    ? '松手拖入'
+                    : mainBrainDragArmed
+                      ? '可拖入'
+                      : undefined
+                }
+                action={
+                  onResetMainBrainClicked && !mainBrainDropOver && !mainBrainDragArmed ? (
+                    <SidebarResetMainBrainButton
+                      label={mergedLabels.newMainBrainRound ?? '新开一轮'}
+                      busy={mainBrainBusy}
+                      onClick={onResetMainBrainClicked}
+                    />
+                  ) : undefined
+                }
+              />
+            </div>
+          ) : null}
           {showNewGroup ? (
             <div className="px-1">
               <CreateGroupChatButton />
@@ -1370,6 +1656,12 @@ export const LoroSidebar = memo(function LoroSidebar({
               <IconButton label="监工" active={activeNav === 'jiangong'} onClick={onJiangongClicked}>
                 <Radar className="h-4 w-4" />
               </IconButton>
+            ) : null}
+            {onJiangongClicked && onOpenJiangongWindowClicked ? (
+              <SidebarOpenJiangongWindowButton
+                label={mergedLabels.openJiangongWindow ?? '新窗口打开全景图'}
+                onClick={onOpenJiangongWindowClicked}
+              />
             ) : null}
           </div>
 

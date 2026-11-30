@@ -100,6 +100,13 @@ import { localMachineIdAtom } from '@/atoms/local-probe';
 import { selectAndWriteLocalProject } from '@/lib/local-project-import';
 import { importSidebarLocalProject } from '@/components/sidebar-local-project-import';
 import { useLiveSessionStatuses } from '@/hooks/use-live-session-statuses';
+import { useMainBrainSession } from '@/hooks/use-main-brain-session';
+import { openJiangongPanoramaWindow } from '@/lib/jiangong-window';
+import {
+  pendingMainBrainCardDropAtom,
+  pendingMainBrainSessionMentionAtom,
+  type WfCardDragPayload,
+} from '@/lib/wf-card-drag';
 import {
   chatScopeAtom,
   chatsCollapsedAtom,
@@ -700,9 +707,21 @@ const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
             ? 'share'
             : 'owner-only';
 
+  const selectedRowRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      if (el && showSelectedState) {
+        requestAnimationFrame(() => {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      }
+    },
+    [showSelectedState]
+  );
+
   const row = (
     <div
       key={session.id}
+      ref={selectedRowRef}
       role="button"
       tabIndex={0}
       aria-label={title}
@@ -714,15 +733,13 @@ const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
           : undefined
       }
       className={cn(
-        'group w-full rounded-md px-2 text-left',
-        'py-1',
+        'group relative w-full rounded-lg px-2.5 text-left transition-[background-color,box-shadow,border-color]',
+        'py-1.5',
         'border border-transparent bg-transparent',
         !showSelectedState && !isMobile && 'hover:bg-sidebar-hover',
         showSelectedState &&
-          'border-sidebar-foreground/10 bg-sidebar-foreground/10 text-sidebar-foreground hover:bg-sidebar-foreground/10',
-        showSelectedState
-          ? 'text-sidebar-selection-foreground'
-          : 'text-sidebar-foreground dark:text-sidebar-foreground/75'
+          'border-border/55 bg-background/95 font-medium text-foreground shadow-[0_1px_2px_rgba(28,24,18,0.05),0_2px_6px_-2px_rgba(28,24,18,0.05)] hover:bg-background dark:border-foreground/[0.08] dark:bg-sidebar-selection dark:text-foreground dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)]',
+        !showSelectedState && 'text-sidebar-foreground dark:text-sidebar-foreground/75'
       )}
       onClick={() => {
         onNavigate(session.id);
@@ -733,6 +750,9 @@ const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
         onNavigate(session.id);
       }}
     >
+      {showSelectedState ? (
+        <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden="true" />
+      ) : null}
       <div className="flex items-center gap-1.5">
         <SessionRowLeadingSlot
           isWaitingPermission={isWaitingPermission}
@@ -1139,7 +1159,10 @@ export const LocalProjectItem = memo(function LocalProjectItem({
         ? t('sidebar.localProjects.remove.removing', 'Removing…')
         : null;
   const ariaLabel = removalStateLabel ? `${baseAriaLabel} · ${removalStateLabel}` : baseAriaLabel;
-  const showSelectedState = isSelected && !isMobile;
+  const hasSelectedSessionInProject = Boolean(
+    selectedSessionId && sessionsForProject.some((session) => session.id === selectedSessionId)
+  );
+  const showSelectedState = (isSelected || hasSelectedSessionInProject) && !isMobile;
   const handleNavigate = useCallback(() => {
     if (!canNavigateProject || removalState) return;
     onNavigateProject(machineId, project.id);
@@ -1160,13 +1183,13 @@ export const LocalProjectItem = memo(function LocalProjectItem({
                   })}
               data-sidebar-project-key={`${machineId}:${project.id}`}
               className={cn(
-                'group relative w-full rounded-md pl-2 pr-3 py-1 text-left',
+                'group relative w-full rounded-lg pl-2.5 pr-3 py-1.5 text-left',
                 'border border-transparent bg-transparent',
                 !showSelectedState &&
                   !isMobile &&
                   'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
                 showSelectedState &&
-                  'border-sidebar-ring/30 bg-sidebar-selection hover:bg-sidebar-selection',
+                  'border-border/45 bg-sidebar-selection/85 font-semibold text-foreground dark:border-foreground/[0.08] dark:bg-sidebar-selection',
                 'flex min-w-0 flex-1 select-none items-center gap-2 text-xs font-semibold transition-colors',
                 canReorderProject
                   ? 'cursor-grab'
@@ -1174,14 +1197,13 @@ export const LocalProjectItem = memo(function LocalProjectItem({
                     ? 'cursor-pointer'
                     : 'cursor-default',
                 removalState && 'text-muted-foreground',
-                showSelectedState
-                  ? 'text-sidebar-selection-foreground'
-                  : cn(
-                      // Project folder names are content rather than section chrome,
-                      // but still recede behind the conversation in dark mode.
-                      'text-sidebar-foreground dark:text-sidebar-foreground/75',
-                      !isMobile && 'hover:text-sidebar-hover-foreground'
-                    )
+                !showSelectedState &&
+                  cn(
+                    // Project folder names are content rather than section chrome,
+                    // but still recede behind the conversation in dark mode.
+                    'text-sidebar-foreground dark:text-sidebar-foreground/75',
+                    !isMobile && 'hover:text-sidebar-hover-foreground'
+                  )
               )}
               onClick={handleNavigate}
               onKeyDown={(event) => {
@@ -1473,6 +1495,12 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     workspaceId: scopedWorkspaceId,
     enabled: workspaceDataReady,
   });
+  const {
+    mainBrainSession,
+    isBusy: mainBrainBusy,
+    openMainBrain,
+    resetMainBrain,
+  } = useMainBrainSession();
   useReportVisibleSessionsForEagerSync('loro-app-sidebar', sessions, allActiveSessions);
   const sessionsListLoading = Boolean(workspaceSlug) && !workspaceDataReady;
   const {
@@ -1519,6 +1547,9 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     if (isArchiveRoute(location.pathname, workspaceSlug)) return 'archive';
     if (isJiangongRoute(location.pathname, workspaceSlug)) return 'jiangong';
     if (isTasksRoute(location.pathname, workspaceSlug)) return 'tasks';
+    if (selectedSessionId && mainBrainSession && selectedSessionId === mainBrainSession.id) {
+      return 'main-brain';
+    }
     if (
       isHomeRoute(location.pathname, workspaceSlug) &&
       !selectedSessionId &&
@@ -1526,7 +1557,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     )
       return 'home';
     return null;
-  }, [location.pathname, selectedSessionId, activeNewSessionGroup, workspaceSlug]);
+  }, [location.pathname, selectedSessionId, mainBrainSession, activeNewSessionGroup, workspaceSlug]);
 
   const [chatScope, setChatScope] = useAtom(chatScopeAtom);
   const scope: SessionListScope = chatScope;
@@ -1932,12 +1963,20 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         const bTime = getEffectiveLatestMessageAt(b, childSessionsByParent);
         return bTime - aTime;
       });
-      const ordered = applySavedSessionOrder(sessionsForProject, sessionOrder, (session) => session.id);
+      const ordered = applySavedSessionOrder(sessionsForProject, sessionOrder, (session) => session.id).sort(
+        (a, b) => {
+          if (!selectedSessionId) return 0;
+          const aSel = a.id === selectedSessionId;
+          const bSel = b.id === selectedSessionId;
+          if (aSel !== bSel) return aSel ? -1 : 1;
+          return 0;
+        }
+      );
       sessionsForProject.splice(0, sessionsForProject.length, ...ordered);
     }
 
     return map;
-  }, [childSessionsByParent, scope, sessionOrder, sessions, sessionsListLoading, userId]);
+  }, [childSessionsByParent, scope, selectedSessionId, sessionOrder, sessions, sessionsListLoading, userId]);
   const workspaceLocalProjectSessionsByKey = useMemo(() => {
     const map = new Map<string, SessionMeta[]>();
     for (const [projectKey, sessionsForProject] of localProjectSessionsByKey) {
@@ -2041,14 +2080,34 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
             .filter((entry) => entry.machineId === machineId)
             .map((entry) => entry.project)
             .sort((a, b) => {
-              const aTime = typeof a.createdAtMs === 'number' ? a.createdAtMs : 0;
-              const bTime = typeof b.createdAtMs === 'number' ? b.createdAtMs : 0;
-              if (aTime !== bTime) return aTime - bTime;
+              const aKey = sidebarProjectKey(machineId, a.id);
+              const bKey = sidebarProjectKey(machineId, b.id);
+              const aSessions = localProjectSessionsByKey.get(aKey) ?? [];
+              const bSessions = localProjectSessionsByKey.get(bKey) ?? [];
+              const aLatest = aSessions.length > 0 ? getEffectiveLatestMessageAt(aSessions[0], childSessionsByParent) : 0;
+              const bLatest = bSessions.length > 0 ? getEffectiveLatestMessageAt(bSessions[0], childSessionsByParent) : 0;
+              const aTime = Math.max(aLatest, typeof a.createdAtMs === 'number' ? a.createdAtMs : 0);
+              const bTime = Math.max(bLatest, typeof b.createdAtMs === 'number' ? b.createdAtMs : 0);
+              if (aTime !== bTime) return bTime - aTime;
               return a.name.localeCompare(b.name);
             }),
           localProjectOrder,
           (project) => sidebarProjectKey(machineId, project.id)
-        );
+        ).sort((a, b) => {
+          if (!selectedSessionId && !selectedLocalProjectKey) return 0;
+          const aKey = sidebarProjectKey(machineId, a.id);
+          const bKey = sidebarProjectKey(machineId, b.id);
+          const aHasSelected =
+            aKey === selectedLocalProjectKey ||
+            (selectedSessionId != null &&
+              (localProjectSessionsByKey.get(aKey) ?? []).some((s) => s.id === selectedSessionId));
+          const bHasSelected =
+            bKey === selectedLocalProjectKey ||
+            (selectedSessionId != null &&
+              (localProjectSessionsByKey.get(bKey) ?? []).some((s) => s.id === selectedSessionId));
+          if (aHasSelected !== bHasSelected) return aHasSelected ? -1 : 1;
+          return 0;
+        });
 
         return {
           kind: isLocal ? ('local' as const) : ('remote' as const),
@@ -2071,11 +2130,15 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         return left.sectionLabel.localeCompare(right.sectionLabel);
       });
   }, [
+    childSessionsByParent,
     localMachineId,
     localProjectOrder,
+    localProjectSessionsByKey,
     machineMetaMap,
     onlineMachineIds,
     pendingLocalProjectRemovals,
+    selectedLocalProjectKey,
+    selectedSessionId,
     sessionsListLoading,
     t,
     userId,
@@ -2490,6 +2553,79 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     });
   }, [activeNav, closeMobileDrawer, router, workspaceSlug]);
 
+  const handleOpenJiangongWindowClicked = useCallback(() => {
+    if (!workspaceSlug) return;
+    closeMobileDrawer();
+    void openJiangongPanoramaWindow(workspaceSlug);
+  }, [closeMobileDrawer, workspaceSlug]);
+
+  const mainBrainStatus: 'running' | 'idle' | 'none' = useMemo(() => {
+    if (!mainBrainSession) return 'none';
+    const statusType =
+      liveSessionStatuses.get(mainBrainSession.id)?.type ?? mainBrainSession.status?.type;
+    return statusType === 'running' || statusType === 'initializing' ? 'running' : 'idle';
+  }, [liveSessionStatuses, mainBrainSession]);
+
+  const handleMainBrainClicked = useCallback(() => {
+    closeMobileDrawer();
+    void openMainBrain();
+  }, [closeMobileDrawer, openMainBrain]);
+
+  const handleResetMainBrainClicked = useCallback(() => {
+    closeMobileDrawer();
+    void resetMainBrain();
+  }, [closeMobileDrawer, resetMainBrain]);
+
+  const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
+  const setPendingMainBrainSessionMention = useSetAtom(
+    pendingMainBrainSessionMentionAtom
+  );
+
+  const handleMainBrainCardDropped = useCallback(
+    (payload: WfCardDragPayload) => {
+      setPendingMainBrainCardDrop(payload);
+      closeMobileDrawer();
+      void openMainBrain();
+    },
+    [closeMobileDrawer, openMainBrain, setPendingMainBrainCardDrop]
+  );
+
+  const handleMainBrainSessionDropped = useCallback(
+    (sessionId: string) => {
+      if (mainBrainSession && sessionId === mainBrainSession.id) {
+        closeMobileDrawer();
+        void openMainBrain();
+        return;
+      }
+      const meta = allActiveSessions.find((item) => item.id === sessionId);
+      if (meta?.wf?.card) {
+        setPendingMainBrainCardDrop({
+          cardId: meta.wf.card,
+          title: meta.wf.title,
+          project: meta.wf.project,
+          status: meta.wf.label ?? meta.wf.status,
+          goal: meta.wf.goal,
+          owner: meta.wf.owner,
+          model: meta.wf.model,
+          blocker: meta.wf.blocker,
+          sessionId,
+        });
+      } else {
+        setPendingMainBrainSessionMention(sessionId);
+      }
+      closeMobileDrawer();
+      void openMainBrain();
+    },
+    [
+      allActiveSessions,
+      closeMobileDrawer,
+      mainBrainSession,
+      openMainBrain,
+      setPendingMainBrainCardDrop,
+      setPendingMainBrainSessionMention,
+    ]
+  );
+
   const tasksEnabled = useAtomValue(tasksFeatureEnabledAtom);
 
   const handleTasksClicked = useCallback(() => {
@@ -2613,6 +2749,9 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const labels: Partial<LoroSidebarLabels> = useMemo(() => {
     return {
       home: t('sidebar.home', 'Home'),
+      mainBrain: t('sidebar.mainBrain', '主脑'),
+      newMainBrainRound: t('sidebar.mainBrain.reset', '新开一轮'),
+      jiangong: t('sidebar.jiangong', '监工'),
       newTask: t('tasks.newTask', 'New task'),
       docs: t('sidebar.docs', 'Docs'),
       joinCommunity: t('sidebar.joinCommunity', 'Join community'),
@@ -2804,11 +2943,15 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
                   const projectItems = section.projects.map((project) => {
                   const machineId = section.machineId;
                   const projectKey = sidebarProjectKey(machineId, project.id);
-                  const collapsed = searchActive
-                    ? false
-                    : (localProjectCollapseState[projectKey] ?? false);
                   const sessionsForProject =
                     visibleWorkspaceLocalProjectSessionsByKey.get(projectKey) ?? [];
+                  const hasSelectedSession = Boolean(
+                    selectedSessionId && sessionsForProject.some((s) => s.id === selectedSessionId)
+                  );
+                  const collapsed =
+                    searchActive || hasSelectedSession
+                      ? false
+                      : (localProjectCollapseState[projectKey] ?? false);
                   const rootPath =
                     typeof project.rootPath === 'string' ? project.rootPath.trim() : '';
 
@@ -3167,7 +3310,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         className={cn(
           isMobile
             ? 'h-full w-full rounded-none border-0 shadow-none'
-            : 'mb-2 ml-2 mr-1 mt-2 h-[calc(100%_-_1rem)] rounded-xl border border-sidebar-border/80 bg-sidebar shadow-[0_1px_4px_-1px_rgba(0,0,0,0.18)]'
+            : 'mb-2 ml-2 mr-1 mt-2 h-[calc(100%_-_1rem)] rounded-2xl border border-sidebar-border/55 bg-sidebar/95 shadow-[0_1px_2px_rgba(28,24,18,0.04),0_8px_24px_-14px_rgba(28,24,18,0.09)] dark:border-sidebar-border/70 dark:shadow-[0_10px_28px_-14px_rgba(0,0,0,0.45)]'
         )}
         workspaceName={resolvedWorkspaceName}
         userEmail={user?.email ?? ''}
@@ -3218,8 +3361,15 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         onWorkspaceSelected={handleWorkspaceSelected}
         onCreateWorkspaceClicked={handleCreateWorkspaceClicked}
         onHomeClicked={handleHomeClicked}
+        onMainBrainClicked={handleMainBrainClicked}
+        onResetMainBrainClicked={handleResetMainBrainClicked}
+        onMainBrainCardDropped={handleMainBrainCardDropped}
+        onMainBrainSessionDropped={handleMainBrainSessionDropped}
+        mainBrainStatus={mainBrainStatus}
+        mainBrainBusy={mainBrainBusy}
         onArchiveClicked={handleArchiveClicked}
         onJiangongClicked={handleJiangongClicked}
+        onOpenJiangongWindowClicked={workspaceSlug ? handleOpenJiangongWindowClicked : undefined}
         onTasksClicked={handleTasksClicked}
         onNewTaskClicked={handleNewTaskClicked}
         showTasks={tasksEnabled}
