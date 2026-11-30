@@ -1350,6 +1350,22 @@ export const LoroSidebar = memo(function LoroSidebar({
               />
             </div>
           ) : null}
+          {onJiangongClicked ? (
+            <NavButton
+              active={activeNav === 'jiangong'}
+              label={mergedLabels.jiangong ?? '监工'}
+              icon={<Radar className="h-4 w-4" />}
+              onClick={onJiangongClicked}
+              action={
+                onOpenJiangongWindowClicked ? (
+                  <SidebarOpenJiangongWindowButton
+                    label={mergedLabels.openJiangongWindow ?? '新窗口打开全景图'}
+                    onClick={onOpenJiangongWindowClicked}
+                  />
+                ) : undefined
+              }
+            />
+          ) : null}
           {showNewGroup ? (
             <div className="px-1">
               <CreateGroupChatButton />
@@ -1652,17 +1668,6 @@ export const LoroSidebar = memo(function LoroSidebar({
               <Archive className="h-4 w-4" />
             </IconButton>
 
-            {onJiangongClicked ? (
-              <IconButton label="监工" active={activeNav === 'jiangong'} onClick={onJiangongClicked}>
-                <Radar className="h-4 w-4" />
-              </IconButton>
-            ) : null}
-            {onJiangongClicked && onOpenJiangongWindowClicked ? (
-              <SidebarOpenJiangongWindowButton
-                label={mergedLabels.openJiangongWindow ?? '新窗口打开全景图'}
-                onClick={onOpenJiangongWindowClicked}
-              />
-            ) : null}
           </div>
 
           {isMobile ? (
