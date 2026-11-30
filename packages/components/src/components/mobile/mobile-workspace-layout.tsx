@@ -1,7 +1,12 @@
 import { lazy, Suspense, type ReactNode } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useMatchRoute, useParams } from '@tanstack/react-router';
 import { mobileDrawerOpenAtom } from '../../atoms';
+import { lodyConnectionUiStateAtom } from '../../atoms/control-connection';
+import { mobileSyncPhaseAtom } from '../../atoms/mobile-sync-indicator';
+import { useMobileStartupMainBrain } from '../../hooks/use-mobile-startup-main-brain';
+import { useMobileSyncPhaseDriver } from '../../hooks/use-mobile-sync-phase-driver';
+import { MobileConnectionStatus } from './mobile-connection-status';
 import { ErrorBoundary } from '../error-boundary';
 import { LoroAppSidebar } from '../loro-app-sidebar';
 import { MobileSidebarDrawer } from './mobile-sidebar-drawer';
@@ -43,6 +48,7 @@ export function MobileWorkspaceLayout({
   const params = useParams({ strict: false });
   const workspaceName = params.workspaceName;
   const matchRoute = useMatchRoute();
+  const search = useLocation({ select: (l) => l.search as Record<string, unknown> });
 
   /* The home/project landing and the session detail page form a single
      navigation *stack* on mobile: the landing stays mounted as the base and
@@ -54,6 +60,22 @@ export function MobileWorkspaceLayout({
     workspaceName != null &&
     (matchRoute({ to: '/$workspaceName/chat' }) !== false ||
       matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false);
+
+  const onSessionRoute =
+    workspaceName != null &&
+    matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false;
+  const onBareLanding =
+    workspaceName != null &&
+    matchRoute({ to: '/$workspaceName/chat' }) !== false &&
+    !search.context &&
+    !search.project &&
+    !search.machine &&
+    !search.repo;
+
+  useMobileSyncPhaseDriver(workspaceReady);
+  useMobileStartupMainBrain({ enabled: workspaceReady, workspaceName, onLanding: onBareLanding });
+  const connectionUiState = useAtomValue(lodyConnectionUiStateAtom);
+  const syncPhase = useAtomValue(mobileSyncPhaseAtom);
 
   return (
     <div className={getMobileMainLayoutRootClassName()}>
@@ -89,6 +111,16 @@ export function MobileWorkspaceLayout({
           </ErrorBoundary>
         </div>
         <TerminalDockHost />
+        {/* The home header has its own pill; the session view gets this one. */}
+        {onSessionRoute ? (
+          <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 flex justify-center px-16">
+            <MobileConnectionStatus
+              className="min-w-0 max-w-[12rem]"
+              state={connectionUiState}
+              syncPhase={syncPhase}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );

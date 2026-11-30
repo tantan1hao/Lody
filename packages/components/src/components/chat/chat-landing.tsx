@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
+import { mobileSyncPhaseAtom } from '@/atoms/mobile-sync-indicator';
 import {
   buildPendingUserHistoryEntry,
   buildSessionPreparationRunConfig,
@@ -4704,6 +4705,7 @@ function WorkspaceChatLanding({
      desktop sidebar's `ConnectionPill` data source so users see the
      same reconnecting state regardless of platform. */
   const mobileHomeConnectionUiState = useAtomValue(lodyConnectionUiStateAtom);
+  const mobileHomeSyncPhase = useAtomValue(mobileSyncPhaseAtom);
   const [chatExcludedRepos, setChatExcludedRepos] = useMobileHomeExcludedSetAtom<string>(
     mobileHomeChatExcludedReposAtom
   );
@@ -6368,6 +6370,7 @@ function WorkspaceChatLanding({
           onInboxItemSelect={handleMobileInboxItemSelect}
           onInboxItemDismiss={handleMobileInboxItemDismiss}
           connectionUiState={mobileHomeConnectionUiState}
+          syncPhase={mobileHomeSyncPhase}
           isInitialDataLoading={isInitialDataLoading}
           onPullToRefresh={handleMobileHomePullToRefresh}
           selectedTab={effectiveMobileHomeTab}

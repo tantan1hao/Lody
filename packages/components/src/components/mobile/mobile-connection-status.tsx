@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowDown, Check, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { LodyConnectionUiState } from '@/atoms/control-connection';
+import type { MobileSyncPhase } from '@/lib/mobile-sync-indicator';
 
 /**
  * Mobile-only home-header status indicator, rendered as a PILL.
@@ -51,6 +52,8 @@ export type MobileConnectionStatusLabels = {
   offline?: string;
   recovered?: string;
   refreshing?: string;
+  syncing?: string;
+  fresh?: string;
 };
 
 /**
@@ -95,7 +98,8 @@ function contentFor(
   showRecovery: boolean,
   refreshing: boolean,
   pull: MobileConnectionStatusPull | undefined,
-  labels: MobileConnectionStatusLabels
+  labels: MobileConnectionStatusLabels,
+  syncPhase: MobileSyncPhase = 'idle'
 ): StatusContent | null {
   if (pull?.active) {
     /* An active pull is a physical, right-now gesture, so it takes the
@@ -125,6 +129,24 @@ function contentFor(
       key: 'refreshing',
       icon: <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />,
       label: labels.refreshing ?? '刷新中…',
+      textColor: 'text-muted-foreground',
+    };
+  }
+  /* 「同步中 / 已是最新」 after open or Safari resume. Only meaningful while
+     the link is up; offline / reconnecting below say more. */
+  if (state === 'online' && syncPhase === 'syncing') {
+    return {
+      key: 'syncing',
+      icon: <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />,
+      label: labels.syncing ?? '同步中…',
+      textColor: 'text-muted-foreground',
+    };
+  }
+  if (state === 'online' && syncPhase === 'fresh') {
+    return {
+      key: 'fresh',
+      icon: <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} aria-hidden="true" />,
+      label: labels.fresh ?? '已是最新',
       textColor: 'text-muted-foreground',
     };
   }
@@ -173,6 +195,7 @@ export function MobileConnectionStatus({
   refreshing = false,
   pull,
   labels = {},
+  syncPhase = 'idle',
   className,
 }: {
   state: LodyConnectionUiState;
@@ -183,6 +206,8 @@ export function MobileConnectionStatus({
   /** Active pull-to-refresh gesture; when present it owns the pill. */
   pull?: MobileConnectionStatusPull;
   labels?: MobileConnectionStatusLabels;
+  /** 「同步中 / 已是最新」 phase from `mobileSyncPhaseAtom`. */
+  syncPhase?: MobileSyncPhase;
   className?: string;
 }) {
   /* Track whether we should display the "just-recovered" success flash.
@@ -218,7 +243,7 @@ export function MobileConnectionStatus({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
-  const content = contentFor(state, showRecovery, refreshing, pull, labels);
+  const content = contentFor(state, showRecovery, refreshing, pull, labels, syncPhase);
 
   return (
     <div

@@ -156,6 +156,7 @@ import {
   type SessionConversationPreparationState,
 } from '@/lib/session-conversation-preparation';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { mobileActiveSessionSyncStateAtom } from '@/atoms/mobile-sync-indicator';
 import { cloudOperations } from '@/lib/cloud-api-operations';
 import { useCloudQuery } from '@lody/platform/react';
 import { ReadyForReviewStillDraftError, useGitHubPrDetails } from '@/hooks/use-github-pr-details';
@@ -2374,6 +2375,18 @@ export const SessionChatInterface = memo(
       setPendingProposedPlanDecisionKey(null);
       pendingProposedPlanDecisionKeyRef.current = null;
     }, [session.id]);
+
+    // Phone top-bar 「同步中 / 已是最新」 watches the open session's room.
+    const setMobileActiveSessionSyncState = useSetAtom(mobileActiveSessionSyncStateAtom);
+    const publishMobileSyncState = isMobile && !hideMessageArea;
+    useEffect(() => {
+      if (!publishMobileSyncState) return;
+      setMobileActiveSessionSyncState(sessionDocSyncState);
+    }, [publishMobileSyncState, sessionDocSyncState, setMobileActiveSessionSyncState]);
+    useEffect(() => {
+      if (!publishMobileSyncState) return;
+      return () => setMobileActiveSessionSyncState(null);
+    }, [publishMobileSyncState, session.id, setMobileActiveSessionSyncState]);
 
     const trackMessageSend = useCallback(
       (messageId: string) => {

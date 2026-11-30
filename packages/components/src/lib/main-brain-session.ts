@@ -265,3 +265,27 @@ export function resolveMainBrainHighPrivilegePreferences({
       Object.keys(nextConfigOptionValues).length > 0 ? nextConfigOptionValues : undefined,
   };
 }
+
+/**
+ * Session the phone web app opens on first load: the active 主脑 session, else
+ * the first pinned root session by recency, else none (stay on the list).
+ */
+export function resolveMobileStartupSession(
+  sessions: readonly SessionMeta[],
+  savedSessionId: string | null
+): SessionMeta | null {
+  const mainBrain = resolveMainBrainSession(sessions, savedSessionId);
+  if (mainBrain) return mainBrain;
+
+  let pinned: SessionMeta | null = null;
+  let pinnedScore = -Infinity;
+  for (const session of sessions) {
+    if (session.isArchived || session.parentSessionId || !session.isPinned) continue;
+    const score = sessionSortScore(session);
+    if (!pinned || score > pinnedScore) {
+      pinned = session;
+      pinnedScore = score;
+    }
+  }
+  return pinned;
+}

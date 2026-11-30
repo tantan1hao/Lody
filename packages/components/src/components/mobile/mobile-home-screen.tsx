@@ -49,6 +49,7 @@ import {
   type MobileChatGroupBy,
   type MobileChatListSelectionLabels,
 } from './mobile-chat-list';
+import type { MobileSyncPhase } from '@/lib/mobile-sync-indicator';
 import {
   MobileConnectionStatus,
   type MobileConnectionStatusLabels,
@@ -372,6 +373,8 @@ export type MobileHomeScreenProps = {
      hidden) when the caller doesn't pass anything — keeps Storybook /
      legacy callers from having to thread it through. */
   connectionUiState?: LodyConnectionUiState;
+  /** 「同步中 / 已是最新」 phase after open or Safari resume (`mobileSyncPhaseAtom`). */
+  syncPhase?: MobileSyncPhase;
   /** True while the workspace's first machine/session sync is still in
      flight on app launch. Mirrors the desktop chat-landing's
      `isInitialDataLoading`. Used to suppress the first-run onboarding
@@ -1248,6 +1251,7 @@ export function MobileHomeScreen({
   onInboxItemSelect,
   onInboxItemDismiss,
   connectionUiState = 'online',
+  syncPhase = 'idle',
   isInitialDataLoading = false,
   onPullToRefresh,
   selectedTab,
@@ -1393,7 +1397,8 @@ export function MobileHomeScreen({
     isPullingRefresh ||
     connectionUiState === 'loading' ||
     connectionUiState === 'reconnecting' ||
-    connectionUiState === 'offline';
+    connectionUiState === 'offline' ||
+    (connectionUiState === 'online' && syncPhase !== 'idle');
   /* Keep search mounted for the exit transition; opacity/transform are
      driven by `searchOpaque`. Pill only mounts once `statusRevealed`. */
   const [searchOpaque, setSearchOpaque] = useState(() => !tasksTabActive && !wantStatusSlot);
@@ -1551,6 +1556,7 @@ export function MobileHomeScreen({
                 <MobileConnectionStatus
                   className="min-w-0 max-w-[min(100%,12rem)]"
                   state={connectionUiState}
+                  syncPhase={syncPhase}
                   refreshing={isPullingRefresh}
                   pull={
                     onPullToRefresh && pullDistance > 0
