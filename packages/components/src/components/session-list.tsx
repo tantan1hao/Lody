@@ -162,6 +162,8 @@ export type SessionListRow = {
   isWaitingPermission: boolean;
   isPinned?: boolean;
   isWorktree?: boolean;
+  isRoom?: boolean;
+  roomSubtitle?: string;
   externalHistoryProvider?: LocalProjectHistoryProvider | null;
   owner?: SessionListRowOwner | null;
   sharing?: SessionSharingState;
@@ -963,6 +965,13 @@ const SessionGroupSection = memo(function SessionGroupSection({
             const row = (
               <div
                 key={session.sessionId}
+                ref={(el) => {
+                  if (el && showSelectedState) {
+                    requestAnimationFrame(() => {
+                      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    });
+                  }
+                }}
                 role={!useAnchor && isSelectable ? 'button' : undefined}
                 tabIndex={!useAnchor && isSelectable ? 0 : undefined}
                 aria-disabled={!isSelectable ? true : undefined}
@@ -979,18 +988,18 @@ const SessionGroupSection = memo(function SessionGroupSection({
                         })
                 }
                 className={cn(
-                  'group relative w-full rounded-md text-left',
+                  'group relative w-full rounded-lg text-left transition-[background-color,box-shadow,border-color]',
                   // Both chat and repo rows are a single line now; the repo row's
                   // low-signal metadata (time / repo / branch / PR) moves to the
                   // desktop hover info card so both organize modes read equally compact.
-                  'px-2 py-1',
+                  'px-2.5 py-1.5',
                   'border border-transparent bg-transparent',
                   !showSelectedState &&
                     isSelectable &&
                     !isMobile &&
                     'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
                   showSelectedState &&
-                    'border-sidebar-foreground/10 bg-sidebar-foreground/10 text-sidebar-foreground hover:bg-sidebar-foreground/10',
+                    'border-border/55 bg-background/95 font-medium text-foreground shadow-[0_1px_2px_rgba(28,24,18,0.05),0_2px_6px_-2px_rgba(28,24,18,0.05)] hover:bg-background dark:border-foreground/[0.08] dark:bg-sidebar-selection dark:text-foreground dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)]',
                   // Keyboard-only focus ring. Plain :focus-within also matches
                   // after a mouse click (the overlay <a> keeps focus), which
                   // left a permanent inset ring on the selected row that read
@@ -1020,6 +1029,9 @@ const SessionGroupSection = memo(function SessionGroupSection({
                       }
                 }
               >
+                {showSelectedState ? (
+                  <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden="true" />
+                ) : null}
                 {useAnchor && sessionHref ? (
                   <a
                     href={sessionHref}
@@ -1045,7 +1057,7 @@ const SessionGroupSection = memo(function SessionGroupSection({
                     className={cn(
                       'min-w-0 flex-1 flex items-center gap-1 truncate text-sm',
                       showSelectedState
-                        ? 'text-sidebar-selection-foreground'
+                        ? 'font-bold text-amber-950 dark:text-amber-100'
                         : 'text-sidebar-foreground dark:text-sidebar-foreground/75'
                     )}
                     // Double-click to rename is scoped to the title only, so it can't

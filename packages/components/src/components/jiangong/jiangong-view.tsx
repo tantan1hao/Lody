@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useRouter } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
-import { Archive, Minus, PanelLeft, Plus, Trash2 } from 'lucide-react';
+import { Archive, Brain, Minus, PanelLeft, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getMachineRoomId, getSessionRoomId, type SessionMeta, type WfCardMeta, type WfHoldInfo } from '@lody/shared';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
@@ -10,8 +10,15 @@ import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { cn } from '@/lib/utils';
 import { currentWorkspaceSlugAtom } from '@/atoms';
 import { sidebarCollapsedAtom } from '@/atoms/sidebar-state';
+import { useMainBrainSession } from '@/hooks/use-main-brain-session';
 import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
 import { isNativeAppShell } from '@/lib/native-platform';
+import {
+  clearWfCardDrag,
+  pendingMainBrainCardDropAtom,
+  writeWfCardDragData,
+  type WfCardDragPayload,
+} from '@/lib/wf-card-drag';
 import { useVisibleArchivedSessionMetas, useVisibleSessionMetas } from '@/hooks/use-visible-session-metas';
 import { Button } from '@/ui/button';
 
@@ -71,11 +78,14 @@ export type ProjectGroup = {
 export type Tone = 'run' | 'wait' | 'warn' | 'bad' | 'ok' | 'off';
 
 const ROLE_ORDER = ['执行', '分块', '验收', '写手', '写卡', '工程师'];
-const OWNER_ORDER = ['心里项目经理', 'PDRS项目经理', '投顾项目助手', '总助'];
-const PROJECT_ORDER = ['心里', 'agentCPM', '投顾', 'PDRS', '总助'];
+const OWNER_ORDER = ['心里项目经理', '多Agent项目经理', 'PDRS项目助手', 'PDRS项目经理', 'agentCPM项目经理', '投顾项目助手', '总助'];
+const PROJECT_ORDER = ['心里', '多Agent', 'agentCPM', '投顾', 'PDRS', '总助'];
 const OWNER_TO_PROJECT: Record<string, string> = {
   心里项目经理: '心里',
+  多Agent项目经理: '多Agent',
+  PDRS项目助手: 'PDRS',
   PDRS项目经理: 'PDRS',
+  agentCPM项目经理: 'agentCPM',
   投顾项目助手: '投顾',
   总助: '总助',
 };
@@ -87,54 +97,54 @@ const TONE_ORDER: Tone[] = ['wait', 'warn', 'run', 'bad', 'ok', 'off'];
 
 export const TONE_STYLE: Record<Tone, { bar: string; card: string; badge: string; dot: string }> = {
   run: {
-    bar: 'bg-blue-500',
-    card: 'border-blue-300 bg-blue-50/40 dark:bg-blue-950/20 shadow-[0_0_0_1px_rgba(59,130,246,0.15)]',
-    badge: 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-200',
-    dot: 'bg-blue-500 animate-pulse',
+    bar: 'bg-[#2E628E] dark:bg-[#7EB5DF]',
+    card: 'border-[#2E628E]/35 bg-[#2E628E]/[0.04] shadow-[0_1px_3px_rgba(28,24,18,0.04)] dark:border-[#7EB5DF]/35 dark:bg-[#7EB5DF]/[0.06]',
+    badge: 'bg-[#2E628E]/10 text-[#2E628E] dark:bg-[#7EB5DF]/15 dark:text-[#7EB5DF]',
+    dot: 'bg-[#2E628E] dark:bg-[#7EB5DF] animate-pulse',
   },
   wait: {
-    bar: 'bg-amber-500',
-    card: 'border-amber-300 bg-amber-50 dark:bg-amber-950/25',
-    badge: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200',
-    dot: 'bg-amber-500',
+    bar: 'bg-[#9A632C] dark:bg-[#E0A96D]',
+    card: 'border-[#9A632C]/35 bg-[#9A632C]/[0.05] dark:border-[#E0A96D]/35 dark:bg-[#E0A96D]/[0.06]',
+    badge: 'bg-[#9A632C]/12 text-[#9A632C] dark:bg-[#E0A96D]/15 dark:text-[#E0A96D]',
+    dot: 'bg-[#9A632C] dark:bg-[#E0A96D]',
   },
   warn: {
-    bar: 'bg-orange-500',
-    card: 'border-orange-300 bg-orange-50/70 dark:bg-orange-950/25',
-    badge: 'bg-orange-100 text-orange-800 dark:bg-orange-900/50 dark:text-orange-200',
-    dot: 'bg-orange-500',
+    bar: 'bg-[#9A632C] dark:bg-[#E0A96D]',
+    card: 'border-[#9A632C]/30 bg-[#9A632C]/[0.04] dark:border-[#E0A96D]/30 dark:bg-[#E0A96D]/[0.05]',
+    badge: 'bg-[#9A632C]/12 text-[#9A632C] dark:bg-[#E0A96D]/15 dark:text-[#E0A96D]',
+    dot: 'bg-[#9A632C] dark:bg-[#E0A96D]',
   },
   bad: {
-    bar: 'bg-red-500',
-    card: 'border-red-200 bg-red-50/70 dark:bg-red-950/25',
-    badge: 'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-200',
-    dot: 'bg-red-500',
+    bar: 'bg-[#9E3530] dark:bg-[#E8847E]',
+    card: 'border-[#9E3530]/35 bg-[#9E3530]/[0.04] dark:border-[#E8847E]/35 dark:bg-[#E8847E]/[0.06]',
+    badge: 'bg-[#9E3530]/10 text-[#9E3530] dark:bg-[#E8847E]/15 dark:text-[#E8847E]',
+    dot: 'bg-[#9E3530] dark:bg-[#E8847E]',
   },
   ok: {
-    bar: 'bg-emerald-500',
-    card: 'border-border bg-background',
-    badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-200',
-    dot: 'bg-emerald-500',
+    bar: 'bg-[#2F6F55] dark:bg-[#7AC4A4]',
+    card: 'border-border/60 bg-background',
+    badge: 'bg-[#2F6F55]/10 text-[#2F6F55] dark:bg-[#7AC4A4]/15 dark:text-[#7AC4A4]',
+    dot: 'bg-[#2F6F55] dark:bg-[#7AC4A4]',
   },
   off: {
     bar: 'bg-muted-foreground/30',
-    card: 'border-border bg-background opacity-75',
+    card: 'border-border/50 bg-background opacity-75',
     badge: 'bg-muted text-muted-foreground',
     dot: 'bg-muted-foreground/40',
   },
 };
 
 const KIND_STYLE: Record<string, string> = {
-  实施: 'border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300',
-  验收: 'border-violet-200 text-violet-700 dark:border-violet-800 dark:text-violet-300',
-  集成: 'border-teal-200 text-teal-700 dark:border-teal-800 dark:text-teal-300',
+  实施: 'border-[#2E628E]/30 text-[#2E628E] dark:border-[#7EB5DF]/30 dark:text-[#7EB5DF]',
+  验收: 'border-[#6B548B]/30 text-[#6B548B] dark:border-[#B69FE0]/30 dark:text-[#B69FE0]',
+  集成: 'border-[#2F6F55]/30 text-[#2F6F55] dark:border-[#7AC4A4]/30 dark:text-[#7AC4A4]',
 };
 
 export const HARNESS_STYLE: Record<string, string> = {
-  Codex: 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900',
-  Grok: 'bg-zinc-600 text-white',
-  Antigravity: 'bg-sky-600 text-white',
-  Cursor: 'bg-stone-500 text-white',
+  Codex: 'bg-foreground/90 text-background',
+  Grok: 'bg-foreground/70 text-background',
+  Antigravity: 'bg-[#2E628E] text-white dark:bg-[#7EB5DF] dark:text-[#101010]',
+  Cursor: 'bg-muted-foreground text-background',
 };
 
 function isSessionUnread(session: SessionMeta): boolean {
@@ -599,6 +609,24 @@ export function flattenCards(list: CardItem[]): CardItem[] {
   return list.flatMap((c) => [c, ...flattenCards(c.children)]);
 }
 
+export function buildWfCardDragPayload(
+  c: CardItem,
+  fallbackProject?: string
+): WfCardDragPayload {
+  const w = c.main.wf;
+  return {
+    cardId: c.card,
+    title: w.title,
+    project: w.project ?? fallbackProject,
+    status: w.label ?? w.status,
+    goal: w.goal,
+    owner: c.owner || w.owner,
+    model: w.model,
+    blocker: w.blocker,
+    sessionId: c.noSession ? null : c.main.session.id,
+  };
+}
+
 function countCards(list: CardItem[]): number {
   return list.reduce((n, c) => n + 1 + countCards(c.children), 0);
 }
@@ -729,6 +757,7 @@ function JiangongCard({
   compact,
   current,
   onArchive,
+  onSendToMainBrain,
 }: {
   item: CardItem;
   now: Date;
@@ -736,6 +765,7 @@ function JiangongCard({
   compact?: boolean;
   current?: boolean;
   onArchive?: (item: CardItem) => void;
+  onSendToMainBrain?: (item: CardItem) => void;
 }) {
   const { t } = useTranslation();
   const wf = item.main.wf;
@@ -779,6 +809,12 @@ function JiangongCard({
         data-jg-parent={item.parent ?? ''}
         data-jg-rel={item.rel ?? ''}
         data-jg-running={item.running ? '1' : '0'}
+        draggable
+        onDragStart={(e) => {
+          e.stopPropagation();
+          writeWfCardDragData(e.dataTransfer, buildWfCardDragPayload(item));
+        }}
+        onDragEnd={clearWfCardDrag}
         role="button"
         tabIndex={0}
         title={tip}
@@ -812,6 +848,20 @@ function JiangongCard({
         {item.unread && !item.running ? (
           <span className="h-2 w-2 shrink-0 rounded-full bg-blue-600" title="还没打开看过" />
         ) : null}
+        {onSendToMainBrain ? (
+          <button
+            type="button"
+            className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover/jgcard:opacity-100"
+            title={`发给主脑（也可直接把 ${item.card} 拖到对话区或左上角「主脑」）`}
+            aria-label={`发给主脑 ${item.card}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSendToMainBrain(item);
+            }}
+          >
+            <Brain className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
         {onArchive && !item.running ? (
           <button
             type="button"
@@ -837,6 +887,12 @@ function JiangongCard({
       data-jg-rel={item.rel ?? ''}
       data-jg-waits={item.waitsFor.join(',')}
       data-jg-running={item.running ? '1' : '0'}
+      draggable
+      onDragStart={(e) => {
+        e.stopPropagation();
+        writeWfCardDragData(e.dataTransfer, buildWfCardDragPayload(item));
+      }}
+      onDragEnd={clearWfCardDrag}
       role="button"
       tabIndex={0}
       title={fullTip}
@@ -923,6 +979,20 @@ function JiangongCard({
           </span>
         ) : fresh ? (
           <span className="shrink-0 text-[11px] font-medium text-blue-600">{t('jiangong.fresh', '新结果')}</span>
+        ) : null}
+        {onSendToMainBrain ? (
+          <button
+            type="button"
+            className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus:opacity-100 group-hover/jgcard:opacity-100"
+            title={`发给主脑（也可直接把 ${item.card} 拖到对话区或左上角「主脑」）`}
+            aria-label={`发给主脑 ${item.card}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSendToMainBrain(item);
+            }}
+          >
+            <Brain className="h-3.5 w-3.5" />
+          </button>
         ) : null}
         {onArchive && !item.running ? (
           <button
@@ -1122,6 +1192,7 @@ function CardTree({
   depth = 0,
   maxIndent = 4,
   onArchive,
+  onSendToMainBrain,
 }: {
   item: CardItem;
   now: Date;
@@ -1133,6 +1204,7 @@ function CardTree({
   /** 最多缩进几层：按栏宽自动算，宽就多缩、窄就少缩，保证卡片留够宽度 */
   maxIndent?: number;
   onArchive?: (item: CardItem) => void;
+  onSendToMainBrain?: (item: CardItem) => void;
 }) {
   const indent = depth < maxIndent;
   return (
@@ -1144,6 +1216,7 @@ function CardTree({
         compact={compact}
         current={currentSessionId ? item.sessionIds.includes(currentSessionId) : false}
         onArchive={onArchive}
+        onSendToMainBrain={onSendToMainBrain}
       />
       {item.children.length ? (
         <div
@@ -1164,6 +1237,7 @@ function CardTree({
               depth={depth + 1}
               maxIndent={maxIndent}
               onArchive={onArchive}
+              onSendToMainBrain={onSendToMainBrain}
             />
           ))}
         </div>
@@ -1188,6 +1262,15 @@ export function JiangongCardsView() {
   const listRef = useRef<HTMLDivElement>(null);
   const pageIndent = useAdaptiveIndent(listRef, CARD_W, 36);
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
+  const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
+  const { openMainBrain } = useMainBrainSession();
+  const handleSendToMainBrain = useCallback(
+    (card: CardItem) => {
+      setPendingMainBrainCardDrop(buildWfCardDragPayload(card));
+      void openMainBrain();
+    },
+    [openMainBrain, setPendingMainBrainCardDrop]
+  );
   const archiveCards = useArchiveCards();
   const archiveOne = useArchiveOne();
   const [clearing, setClearing] = useState(false);
@@ -1409,6 +1492,7 @@ export function JiangongCardsView() {
                     top
                     maxIndent={pageIndent}
                     onArchive={archiveOne}
+                    onSendToMainBrain={handleSendToMainBrain}
                   />
                 ))}
               </div>
@@ -1446,6 +1530,15 @@ function Legend() {
 export function JiangongPanel({ currentSessionId }: { currentSessionId?: string | null }) {
   const { t } = useTranslation();
   const { groups, openSession } = useJiangong();
+  const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
+  const { openMainBrain } = useMainBrainSession();
+  const handleSendToMainBrain = useCallback(
+    (card: CardItem) => {
+      setPendingMainBrainCardDrop(buildWfCardDragPayload(card));
+      void openMainBrain();
+    },
+    [openMainBrain, setPendingMainBrainCardDrop]
+  );
   const archiveOne = useArchiveOne();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useZoom('panel-mini', 1);
@@ -1504,6 +1597,7 @@ export function JiangongPanel({ currentSessionId }: { currentSessionId?: string 
                 currentSessionId={currentSessionId}
                 maxIndent={panelIndent}
                 onArchive={archiveOne}
+                onSendToMainBrain={handleSendToMainBrain}
               />
             ))}
           </div>

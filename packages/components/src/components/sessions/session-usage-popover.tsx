@@ -24,6 +24,7 @@ import {
   getContextWindowUsageData,
   resolveDisplayedContextWindowUsage,
   resolveAgentRateLimitForModel,
+  type AgentRateLimitWindow,
   type MachineRateLimits,
 } from '@/lib/session-usage';
 
@@ -69,9 +70,14 @@ export const SessionUsagePopover = memo(function SessionUsagePopover({
   const context = getContextWindowUsageData(displayedUsage);
   const rateLimit = resolveAgentRateLimitForModel({ rateLimits, agentType, modelId });
   const rateLimitWindows = rateLimit
-    ? getAgentRateLimitWindows(rateLimit.limits).sort(
-        (left, right) => (right.windowDurationSeconds ?? 0) - (left.windowDurationSeconds ?? 0)
-      )
+    ? getAgentRateLimitWindows(rateLimit.limits).sort((left, right) => {
+        const durationDiff =
+          (right.windowDurationSeconds ?? 0) - (left.windowDurationSeconds ?? 0);
+        if (durationDiff !== 0) return durationDiff;
+        const scopedDiff = (left.label ? 1 : 0) - (right.label ? 1 : 0);
+        if (scopedDiff !== 0) return scopedDiff;
+        return (left.label ?? '').localeCompare(right.label ?? '');
+      })
     : [];
   const hasRateLimit = rateLimitWindows.length > 0;
   const wallet = rateLimit?.limits.wallet ?? null;
@@ -99,17 +105,17 @@ export const SessionUsagePopover = memo(function SessionUsagePopover({
   );
 
   const formatWindowLabel = useCallback(
-    (windowDurationSeconds: number | null): string => {
-      if (windowDurationSeconds === SEVEN_DAY_WINDOW_SECONDS) {
-        return t('sessions.usage.weekly', 'Weekly');
-      }
-      if (windowDurationSeconds === FIVE_HOUR_WINDOW_SECONDS) {
-        return t('sessions.usage.fiveHour', '5 hours');
-      }
-      if (windowDurationSeconds === null) {
-        return t('sessions.usage.limit', 'Usage');
-      }
-      return formatRateLimitWindowShortLabel(windowDurationSeconds);
+    (window: Pick<AgentRateLimitWindow, 'label' | 'windowDurationSeconds'>): string => {
+      const { label, windowDurationSeconds } = window;
+      const base =
+        windowDurationSeconds === SEVEN_DAY_WINDOW_SECONDS
+          ? t('sessions.usage.weekly', 'Weekly')
+          : windowDurationSeconds === FIVE_HOUR_WINDOW_SECONDS
+            ? t('sessions.usage.fiveHour', '5 hours')
+            : windowDurationSeconds === null
+              ? t('sessions.usage.limit', 'Usage')
+              : formatRateLimitWindowShortLabel(windowDurationSeconds);
+      return label ? `${base} · ${label}` : base;
     },
     [t]
   );
@@ -191,8 +197,8 @@ export const SessionUsagePopover = memo(function SessionUsagePopover({
               {hasRateLimit ? (
                 rateLimitWindows.map((window, index) => (
                   <UsageMeter
-                    key={`${window.windowDurationSeconds ?? 'unknown'}-${index}`}
-                    label={formatWindowLabel(window.windowDurationSeconds)}
+                    key={`${window.label ?? 'shared'}-${window.windowDurationSeconds ?? 'unknown'}-${index}`}
+                    label={formatWindowLabel(window)}
                     value={window.usedPercent}
                     detail={formatReset(window.resetsAtEpochSeconds)}
                   />

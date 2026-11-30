@@ -155,6 +155,7 @@ import { cn } from '@/lib/utils';
 import { ConversationColumn } from '@/components/shared/conversation-column';
 import { SessionRelationCard } from '@/components/shared/session-relation-card';
 import type { SessionNavigationTarget } from '@/lib/session-navigation';
+import { AssistantWfCardMentions } from './wf-card-mentions';
 import { AcpAuthenticationPanel } from '@/components/settings/acp-authentication-panel';
 import { formatConversationTimestamp } from '@/lib/format-conversation-timestamp';
 import { toIntlLocale } from '@/lib/intl-locale';
@@ -432,6 +433,7 @@ export interface SessionChatStreamViewProps {
    */
   suppressStickyAutoScrollRef?: React.RefObject<boolean>;
   onRoomWidgetSelect?: (entryId: string, value: string) => void;
+  onNavigateSession?: (target: SessionNavigationTarget) => void;
 }
 
 const SessionChatActionContext = createContext<{
@@ -439,6 +441,7 @@ const SessionChatActionContext = createContext<{
   openHtmlFile?: (file: SessionFilePayload) => boolean;
   addCommentReference?: (reference: CommentReferencePayload) => boolean;
   selectRoomWidget?: (entryId: string, value: string) => void;
+  navigateSession?: (target: SessionNavigationTarget) => void;
 }>({});
 const SessionImagePreviewContext = createContext<{
   openImagePreview: (imageKey: string) => void;
@@ -1179,6 +1182,7 @@ export const SessionChatStreamView = forwardRef<
       suppressStickyAutoScrollRef,
       outlineOverlayRoot,
       onRoomWidgetSelect,
+      onNavigateSession,
     },
     ref
   ) => {
@@ -1614,8 +1618,15 @@ export const SessionChatStreamView = forwardRef<
         ...(onOpenHtmlFile ? { openHtmlFile: onOpenHtmlFile } : {}),
         ...(addCommentReference ? { addCommentReference } : {}),
         ...(onRoomWidgetSelect ? { selectRoomWidget: onRoomWidgetSelect } : {}),
+        ...(onNavigateSession ? { navigateSession: onNavigateSession } : {}),
       }),
-      [addCommentReference, onOpenHtmlFile, onRoomWidgetSelect, sendMessage]
+      [
+        addCommentReference,
+        onNavigateSession,
+        onOpenHtmlFile,
+        onRoomWidgetSelect,
+        sendMessage,
+      ]
     );
     const hasOnlyEmptyItem = items.length === 1 && items[0]?.type === 'empty';
 
@@ -3555,7 +3566,7 @@ const AssistantTurnFooter = ({
 }) => {
   const { t, i18n } = useTranslation();
   const isMobile = useIsMobile();
-  const { addCommentReference } = useContext(SessionChatActionContext);
+  const { addCommentReference, navigateSession } = useContext(SessionChatActionContext);
   const [didCopy, setDidCopy] = useState(false);
   const textContent = useMemo(() => {
     const contentItems = buildAssistantMessageRenderItems(message.items).map(
@@ -3641,6 +3652,13 @@ const AssistantTurnFooter = ({
           onFileClick={
             onFileDiffClick ? (filePath) => onFileDiffClick(message.id, filePath) : undefined
           }
+        />
+      ) : null}
+      {showFinishedMetadata && hasCopyableText ? (
+        <AssistantWfCardMentions
+          text={textContent}
+          onOpenSession={navigateSession}
+          className="pt-2"
         />
       ) : null}
       {showFinishedMetadata && showActionBar ? (
@@ -5122,7 +5140,7 @@ const UserPlainTextBlock = ({
 
   return (
     <div className="flex max-w-full justify-end sm:pl-2">
-      <div className="min-w-0 max-w-full rounded-[1.15rem] border border-foreground/[0.08] bg-foreground/[0.05] px-3.5 py-2 sm:rounded-2xl sm:px-4 sm:py-2.5">
+      <div className="min-w-0 max-w-full rounded-[1.25rem] border border-border/50 bg-muted/75 px-4 py-2.5 shadow-[0_1px_2px_rgba(28,24,18,0.03)] dark:border-foreground/[0.08] dark:bg-muted/65">
         <div
           className={cn(
             // overflow-wrap:anywhere (not break-words) is load-bearing: only `anywhere`
@@ -5731,7 +5749,7 @@ const ToolCallCard = memo(function ToolCallCard({
       nodes.push(
         <div
           key={`${block.type}-${index}`}
-          className="rounded-lg border border-border/60 bg-muted/20 p-2.5"
+          className="rounded-xl border border-border/45 bg-muted/25 p-2.5"
         >
           <ToolCallContentRenderer
             block={block}
@@ -5752,21 +5770,21 @@ const ToolCallCard = memo(function ToolCallCard({
       expanded={expanded}
       onExpandedChange={onExpandedChange}
       containerClassName={cn(
-        isActivityRow && 'rounded-md',
+        isActivityRow && 'rounded-xl',
         !isActivityRow &&
           isTerminalExecuteToolCall &&
-          'overflow-hidden rounded-md border border-border/60 bg-background/70 shadow-xs'
+          'overflow-hidden rounded-xl border border-border/50 bg-background/85 shadow-[0_1px_2px_rgba(28,24,18,0.04)]'
       )}
       buttonClassName={
         isActivityRow
           ? ACTIVITY_STEP_BUTTON_CLASS
           : isTerminalExecuteToolCall
-            ? 'rounded-none bg-muted/70 px-3 py-1.5 text-foreground hover:bg-muted/90'
+            ? 'rounded-none bg-muted/45 px-3 py-1.5 text-foreground hover:bg-muted/75'
             : undefined
       }
       bodyClassName={cn(
         isActivityRow ? 'space-y-1.5 pb-1.5 pl-7 pr-1' : 'space-y-3 px-0',
-        !isActivityRow && (isTerminalExecuteToolCall ? 'border-t border-border/60 pb-0' : 'pb-1')
+        !isActivityRow && (isTerminalExecuteToolCall ? 'border-t border-border/45 pb-0' : 'pb-1')
       )}
       right={runningIndicator}
       left={

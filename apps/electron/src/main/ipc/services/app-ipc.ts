@@ -20,6 +20,7 @@ import {
   requestRendererReload
 } from '../../renderer-recovery'
 import { applyResolvedWindowTheme, resolveNativeWindowTheme } from '../../window-theme'
+import { normalizeAuxWindowPath } from '../../window'
 import { formatUnknownError, normalizeExternalHttpUrl } from '../../utils'
 
 const autoLaunchSupported = process.platform === 'darwin' || process.platform === 'win32'
@@ -268,5 +269,32 @@ export class AppIpc extends IpcService {
     const { event } = getIpcContext()
     const window = findWindow(event.sender)
     if (window) requestRendererReload(window)
+  }
+
+  @IpcMethod()
+  async openAuxWindow(payload: { path?: string; title?: string; windowKey?: string }) {
+    const rawPath = typeof payload?.path === 'string' ? payload.path : ''
+    const safePath = normalizeAuxWindowPath(rawPath)
+    if (!safePath) {
+      return { ok: false as const, error: 'invalid_path' as const }
+    }
+    try {
+      getIpcServiceDeps().openAuxWindow({
+        initialPath: safePath,
+        title: typeof payload?.title === 'string' ? payload.title : undefined,
+        windowKey: typeof payload?.windowKey === 'string' ? payload.windowKey : undefined
+      })
+      return { ok: true as const }
+    } catch (error) {
+      return {
+        ok: false as const,
+        error: formatUnknownError(error)
+      }
+    }
+  }
+
+  @IpcMethod()
+  async focusMainWindow() {
+    return { ok: getIpcServiceDeps().focusMainWindow() }
   }
 }

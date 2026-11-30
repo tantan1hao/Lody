@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { useOpenSettings } from '../../hooks/use-open-settings';
 import { v4 as uuidv4 } from 'uuid';
@@ -17,6 +18,7 @@ import {
   ArrowUp,
   Archive,
   ArchiveRestore,
+  Brain,
   Check,
   ChevronDown,
   Copy,
@@ -50,7 +52,20 @@ import { isSessionContextCompacting } from '@/lib/session-context-compaction';
 import { hasFileTransfer, getFilesFromDataTransfer } from '@/lib/file-drop';
 import { mergeDropZoneHandlers, useDropZone } from '@/hooks/use-drop-zone';
 import { useSessionMentionDropZone } from '@/hooks/use-session-mention-drag';
-import { SessionChatInputArea, type SessionChatInputAreaHandle } from './session-chat-input-area';
+import {
+  SessionChatInputArea,
+  type SessionChatInputAreaHandle,
+} from './session-chat-input-area';
+import {
+  appendSessionWfCardDraft,
+  clearWfCardDrag,
+  getInFlightWfCardDrag,
+  hasWfCardTransfer,
+  pendingMainBrainCardDropAtom,
+  pendingMainBrainSessionMentionAtom,
+  readWfCardDragPayload,
+  subscribeWfCardDrag,
+} from '@/lib/wf-card-drag';
 import { useSessionMcpSelection } from '@/hooks/use-session-mcp-selection';
 import { MessageQueueDisplay, shouldRequestNativeQueueSteer } from './message-queue';
 import { useTranslation } from 'react-i18next';
@@ -126,6 +141,11 @@ import {
   openedSessionsAtomFamily,
   sessionMetaAtomFamily,
 } from '@/atoms/doc-meta';
+import { mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
+import {
+  isMainBrainSession,
+  resolveMainBrainHighPrivilegePreferences,
+} from '@/lib/main-brain-session';
 import { useMachineOnlineStatus } from '@/hooks/use-machine-online-status';
 import { useDelayedFlag } from '@/hooks/use-delayed-flag';
 import { resolveSessionStatusStripState } from './session-status-strip';
@@ -134,7 +154,7 @@ import {
   resolveSessionConversationPreparationState,
   type SessionConversationPreparationState,
 } from '@/lib/session-conversation-preparation';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { cloudOperations } from '@/lib/cloud-api-operations';
 import { useCloudQuery } from '@lody/platform/react';
 import { ReadyForReviewStillDraftError, useGitHubPrDetails } from '@/hooks/use-github-pr-details';
@@ -2056,17 +2076,28 @@ export const SessionChatInterface = memo(
       selectedModelId,
       configOptionValues,
     });
-    // wf 一线会话：Lody 自带 Codex 的模型列表里没有 wf 用的模型（gpt-6.1、Deepseek、Gemini…），
-    // 不处理的话这里会显示成默认的 GPT。把这张卡实际用的模型放到列表最前面并默认选中。
-    const wfModelId = session.wf?.modelId || undefined;
+    // wf 一线会话：Lody 自带 Codex/Grok 的模型列表里没有 wf 用的裸名（如 grok-4.7 对应 grok-4.7[...]，gpt-6.1 等），
+    // 不处理的话这里会显示成默认或被 Agent 拒收。先按精确/前缀匹配已有选项，没命中再补到最前面。
+    const rawWfModelId = session.wf?.modelId || undefined;
+    const matchedAcpWfModel = useMemo(
+      () =>
+        rawWfModelId
+          ? acpModelOptions.find(
+              (option) =>
+                option.value === rawWfModelId || option.value.startsWith(`${rawWfModelId}[`)
+            )
+          : undefined,
+      [acpModelOptions, rawWfModelId]
+    );
+    const wfModelId = matchedAcpWfModel?.value ?? rawWfModelId;
     const wfModelLabel = session.wf?.model || undefined;
     const modelOptions = useMemo(() => {
-      if (!wfModelId || acpModelOptions.some((option) => option.value === wfModelId)) return acpModelOptions;
+      if (!wfModelId || matchedAcpWfModel) return acpModelOptions;
       return [
         { value: wfModelId, label: wfModelLabel ?? wfModelId, description: 'wf 这张卡实际用的模型' },
         ...acpModelOptions,
       ];
-    }, [acpModelOptions, wfModelId, wfModelLabel]);
+    }, [acpModelOptions, matchedAcpWfModel, wfModelId, wfModelLabel]);
     useMachineFlockAgentConfigsForMachineIds([session.machineId]);
     const machineDotlodyPath = useMemo(
       () => resolveMachineDotlodyPath(machineFlockRows, isLocalSession ? localHomeDir : null),
@@ -2396,6 +2427,8 @@ export const SessionChatInterface = memo(
       () => resolveSessionConversationConfig(sessionDoc?.history ?? [], sessionDoc?.mq ?? []),
       [sessionDoc?.history, sessionDoc?.mq]
     );
+    const savedMainBrainSessionId = useAtomValue(mainBrainSessionIdAtom);
+    const isCurrentMainBrain = isMainBrainSession(session, savedMainBrainSessionId);
     const mcpSelection = useSessionMcpSelection(sessionConversationConfig.mcpServerIds, {
       existingSession: true,
       disabled: isArchivedSession,
@@ -2404,14 +2437,27 @@ export const SessionChatInterface = memo(
     // so there is no need to hash its mode/model/option values separately.
     const sessionConversationConfigRevision = `${session.id}:${
       sessionConversationConfig.sourceConfigKey ?? ''
-    }`;
+    }${isCurrentMainBrain ? ':main-brain-high-priv' : ''}`;
     const sessionConfigPreferences = useMemo(
-      () => ({
-        modeId: sessionConversationConfig.modeId,
-        modelId: sessionConversationConfig.modelId || wfModelId,
-        configOptionValues: sessionConversationConfig.configOptionValues,
-      }),
+      () =>
+        resolveMainBrainHighPrivilegePreferences({
+          isMainBrain: isCurrentMainBrain,
+          cliType: session.cliType,
+          agentType: session.agentType,
+          preferences: {
+            modeId: sessionConversationConfig.modeId,
+            modelId: sessionConversationConfig.modelId || wfModelId,
+            configOptionValues: sessionConversationConfig.configOptionValues,
+          },
+          configOptionSelectors,
+          modeOptions,
+        }),
       [
+        configOptionSelectors,
+        isCurrentMainBrain,
+        modeOptions,
+        session.agentType,
+        session.cliType,
         sessionConversationConfig.configOptionValues,
         sessionConversationConfig.modeId,
         sessionConversationConfig.modelId,
@@ -3162,6 +3208,64 @@ export const SessionChatInterface = memo(
         }
       }, []),
     });
+    const [pendingMainBrainCardDrop, setPendingMainBrainCardDrop] = useAtom(
+      pendingMainBrainCardDropAtom
+    );
+    const [pendingMainBrainSessionMention, setPendingMainBrainSessionMention] = useAtom(
+      pendingMainBrainSessionMentionAtom
+    );
+
+    useEffect(() => {
+      if (!isCurrentMainBrain || isArchivedSession || !pendingMainBrainCardDrop) {
+        return;
+      }
+      const payload = pendingMainBrainCardDrop;
+      setPendingMainBrainCardDrop(null);
+
+      let added = false;
+      if (inputAreaRef.current) {
+        added = inputAreaRef.current.appendWfCardReference(payload);
+      } else {
+        added = appendSessionWfCardDraft(session.id, payload);
+      }
+      if (added) {
+        toast.success(`已将任务卡 ${payload.cardId} 带入主脑对话框`);
+      } else {
+        toast.message(`任务卡 ${payload.cardId} 已在主脑对话框中`);
+      }
+    }, [
+      isArchivedSession,
+      isCurrentMainBrain,
+      pendingMainBrainCardDrop,
+      session.id,
+      setPendingMainBrainCardDrop,
+    ]);
+
+    useEffect(() => {
+      if (!isCurrentMainBrain || isArchivedSession || !pendingMainBrainSessionMention) {
+        return;
+      }
+      if (!inputAreaRef.current) {
+        return;
+      }
+      const targetSessionId = pendingMainBrainSessionMention;
+      setPendingMainBrainSessionMention(null);
+      if (targetSessionId === session.id) {
+        return;
+      }
+      const inserted = inputAreaRef.current.insertSessionMention(targetSessionId);
+      inputAreaRef.current.focusInput();
+      if (inserted) {
+        toast.success('已将该会话带入主脑对话框');
+      }
+    }, [
+      isArchivedSession,
+      isCurrentMainBrain,
+      pendingMainBrainSessionMention,
+      session.id,
+      setPendingMainBrainSessionMention,
+    ]);
+
     const { dropZone: sessionMentionDropZone, overlayActive: sessionMentionOverlay } =
       useSessionMentionDropZone({
         enabled: canHandlePageDrop,
@@ -3171,7 +3275,37 @@ export const SessionChatInterface = memo(
           inputAreaRef.current?.insertSessionMention(droppedSessionId);
         }, []),
       });
-    const pageDropHandlers = mergeDropZoneHandlers(imageDropZone, sessionMentionDropZone);
+    const inFlightWfCard = useSyncExternalStore(
+      subscribeWfCardDrag,
+      getInFlightWfCardDrag,
+      () => null
+    );
+    const wfCardDropZone = useDropZone({
+      enabled: canHandlePageDrop,
+      accepts: useCallback(
+        (dataTransfer: DataTransfer) =>
+          hasWfCardTransfer(dataTransfer) || Boolean(getInFlightWfCardDrag()),
+        []
+      ),
+      onDrop: useCallback((dataTransfer: DataTransfer) => {
+        const payload = readWfCardDragPayload(dataTransfer);
+        clearWfCardDrag();
+        if (!payload) {
+          return;
+        }
+        const added = inputAreaRef.current?.appendWfCardReference(payload);
+        if (added) {
+          toast.success(`已将任务卡 ${payload.cardId} 带入对话`);
+        } else {
+          toast.message(`任务卡 ${payload.cardId} 已在输入框中`);
+        }
+      }, []),
+    });
+    const pageDropHandlers = mergeDropZoneHandlers(
+      imageDropZone,
+      sessionMentionDropZone,
+      wfCardDropZone
+    );
 
     useEffect(() => {
       if (searchResults.length === 0) {
@@ -3820,6 +3954,51 @@ export const SessionChatInterface = memo(
           });
           return false;
         }
+        const activeWf = session.wf;
+        if (activeWf?.card && !forceDirect) {
+          const isWfActive =
+            activeWf.status === 'running' ||
+            activeWf.status === 'queued' ||
+            activeWf.status === 'waiting';
+          const desktopIpc = typeof window !== 'undefined' ? window.ipc : undefined;
+          if (desktopIpc?.invoke) {
+            if (isWfActive) {
+              try {
+                const res = (await desktopIpc.invoke('sessionControl.wfTakeover', {
+                  card: activeWf.card,
+                  sessionId: session.id,
+                })) as { ok?: boolean; error?: string } | null | undefined;
+                if (!res?.ok) {
+                  toast.error(
+                    `原生接管 ${activeWf.card} 失败（已拦截直发以防双写）：${res?.error ?? '未知错误'}`
+                  );
+                  return false;
+                }
+                toast.success(
+                  `已原生接管 ${activeWf.card}：后台 wf 已停稳，直接进入对话`,
+                  { duration: 4000 }
+                );
+              } catch (e) {
+                toast.error(
+                  `原生接管 ${activeWf.card} 失败（已拦截直发）：${e instanceof Error ? e.message : String(e)}`
+                );
+                return false;
+              }
+            } else {
+              void desktopIpc
+                .invoke('sessionControl.wfTakeover', {
+                  card: activeWf.card,
+                  sessionId: session.id,
+                })
+                .catch(() => {});
+            }
+          } else if (activeWf.status === 'running') {
+            toast.error(
+              `卡 ${activeWf.card} 正在后台运行，请先在监工页点「停」或在桌面版 Lody 中无缝接管`
+            );
+            return false;
+          }
+        }
         captureSessionEvent('session/message_submit_requested', {
           ...inputSummary,
           force_queue: Boolean(options?.forceQueue),
@@ -3909,7 +4088,9 @@ export const SessionChatInterface = memo(
         shouldUseNativeQueueSteer,
         selectedModeId,
         selectedModelId,
+        session.id,
         session.sessionKind,
+        session.wf,
         browserOnline,
         isMachineRemoved,
         sessionMachineOnlineStatus,
@@ -3929,6 +4110,27 @@ export const SessionChatInterface = memo(
       },
       [dispatchInputBlocks]
     );
+
+    useEffect(() => {
+      if (typeof window === 'undefined') return undefined;
+      const handler = (event: Event) => {
+        const detail = (
+          event as CustomEvent<{ sessionId?: string; text?: string }>
+        ).detail;
+        if (
+          !detail ||
+          detail.sessionId !== session.id ||
+          typeof detail.text !== 'string' ||
+          !detail.text.trim() ||
+          isVisible === false
+        ) {
+          return;
+        }
+        void handleSendMessage([{ type: 'text', text: detail.text }]);
+      };
+      window.addEventListener('lody:smyw-send', handler);
+      return () => window.removeEventListener('lody:smyw-send', handler);
+    }, [handleSendMessage, isVisible, session.id]);
 
     // Resend a user turn the missing-history recovery negatively acknowledged:
     // the row's "Not delivered" label opens a confirmation dialog that calls
@@ -5617,6 +5819,26 @@ export const SessionChatInterface = memo(
             ref={setOutlineOverlayRoot}
             className="pointer-events-none absolute inset-0 @container"
           />
+          {canHandlePageDrop && isVisible && (wfCardDropZone.isActive || Boolean(inFlightWfCard)) ? (
+            <div
+              data-wf-card-drop-overlay="true"
+              className={cn(
+                'pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed transition-all',
+                wfCardDropZone.isActive
+                  ? 'border-[#9A632C]/70 bg-[#FAF8F4]/85 shadow-sm backdrop-blur-[1px] dark:border-[#E0A96D]/70 dark:bg-card/85'
+                  : 'border-[#9A632C]/35 bg-[#FAF8F4]/45 dark:border-[#E0A96D]/35 dark:bg-card/45'
+              )}
+            >
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#9A632C]/40 bg-[#FAF8F4] px-3.5 py-1.5 text-[12px] font-medium text-foreground shadow-sm dark:border-[#E0A96D]/40 dark:bg-card">
+                <Brain className="h-3.5 w-3.5 text-[#9A632C] dark:text-[#E0A96D]" />
+                <span>
+                  {wfCardDropZone.isActive
+                    ? `松手将任务卡 ${inFlightWfCard?.cardId ?? ''} 带入${isCurrentMainBrain ? '主脑' : '当前对话'}`
+                    : `拖到此处即可带入${isCurrentMainBrain ? '主脑' : '当前对话'}：${inFlightWfCard?.cardId ?? '任务卡'}`}
+                </span>
+              </div>
+            </div>
+          ) : null}
           {!shouldHideHeader &&
             (headerVariant === 'toolbar' ? (
               /* Compact toolbar for the merged desktop tab row: right-side

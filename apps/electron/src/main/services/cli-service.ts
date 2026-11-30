@@ -1036,6 +1036,15 @@ export class CliService {
       const noProxy = mergeLoopbackNoProxy(`${env.NO_PROXY ?? ''},${controlHost}`, env.no_proxy)
       env.NO_PROXY = noProxy
       env.no_proxy = noProxy
+      // Cross-region tailnet roundtrips can take >1s per request; cap end-of-turn
+      // doc/meta sync confirmation waits to avoid 4s stalls on every reply while
+      // local SQLite persistence and background sync continue uninterrupted.
+      if (!env.LODY_LORO_WAIT_DOC_SYNC_TIMEOUT_MS) {
+        env.LODY_LORO_WAIT_DOC_SYNC_TIMEOUT_MS = '800'
+      }
+      if (!env.LODY_LORO_WAIT_META_SYNC_TIMEOUT_MS) {
+        env.LODY_LORO_WAIT_META_SYNC_TIMEOUT_MS = '800'
+      }
     }
     throwIfAborted(options?.signal)
 

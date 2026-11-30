@@ -22,6 +22,8 @@ import {
   VisualAnnotationReferenceChip,
   type VisualAnnotationReferenceChipItem,
 } from './visual-annotation-reference-chip';
+import { WfCardReferenceChip } from './wf-card-reference-chip';
+import type { WfCardDragPayload } from '@/lib/wf-card-drag';
 import { cn } from '@/lib/utils';
 import {
   CombinedMentionTextarea,
@@ -163,6 +165,10 @@ export interface ChatComposerProps {
   visualAnnotationReferenceItems?: VisualAnnotationReferenceChipItem[];
   /** Remove a visual annotation reference by localId */
   onVisualAnnotationReferenceRemove?: (localId: string) => void;
+  /** wf task cards attached via drag-and-drop or「主脑」handoff */
+  wfCardReferenceItems?: WfCardDragPayload[];
+  /** Remove an attached wf task card by cardId */
+  onWfCardReferenceRemove?: (cardId: string) => void;
   /** @deprecated Use footerSelector instead */
   selector?: ReactNode;
   /** Selector node displayed above the textarea (e.g., repo, agent) */
@@ -276,6 +282,8 @@ export function ChatComposer({
   revealCommentReferenceRemoveOnClick = false,
   visualAnnotationReferenceItems = [],
   onVisualAnnotationReferenceRemove,
+  wfCardReferenceItems = [],
+  onWfCardReferenceRemove,
   selector,
   topSelector,
   footerSelector,
@@ -575,14 +583,13 @@ export function ChatComposer({
   const mentionSurfaceClassName =
     '[--mention-chip-surface:hsl(var(--background))] dark:[--mention-chip-surface:color-mix(in_srgb,hsl(var(--input))_90%,hsl(var(--background)))]';
 
-  // Linear-like light surface: white canvas + hairline border + soft lift.
-  // Avoid heavy bg-input fills that read as muddy gray on cool-white themes.
+  // Warm Apple/Craft paper surface: soft ivory lift + hairline border + gentle focus halo.
   const mentionContainerClassName = !isLanding
     ? cn(
         'w-full',
         'focus-within:ring-1 focus-within:ring-offset-0',
         'focus-within:outline-hidden',
-        'rounded-2xl border border-foreground/[0.10] bg-background focus-within:ring-ring/30 dark:border-input-border/70 dark:bg-input/90',
+        'rounded-2xl border border-border/65 bg-background/95 focus-within:border-primary/45 focus-within:ring-primary/20 dark:border-input-border/65 dark:bg-input/85',
         mentionSurfaceClassName
       )
     : undefined;
@@ -598,23 +605,23 @@ export function ChatComposer({
     isDialog
       ? 'h-10 rounded-lg px-5 text-sm'
       : isLanding
-        ? 'h-6 rounded-[4px] px-2 text-[11px] leading-tight'
-        : 'h-7 rounded-md px-2.5 text-xs'
+        ? 'h-6 rounded-[6px] px-2 text-[11px] leading-tight'
+        : 'h-7 rounded-lg px-2.5 text-xs'
   );
 
   const actionWidthClassName = isLanding ? 'w-auto shrink-0' : 'w-auto';
 
   const landingContainerClassName = cn(
-    'flex flex-col gap-4 rounded-xl border px-4 pt-4 pb-3 transition-shadow focus-within:ring-1',
-    'border-foreground/[0.10] bg-background shadow-[0_1px_2px_hsl(0_0%_0%/0.04),0_8px_24px_-12px_hsl(0_0%_0%/0.08)] focus-within:ring-ring/30',
-    'dark:border-input-border/60 dark:bg-input/90 dark:shadow-[0_22px_70px_-48px_rgba(15,23,42,0.25)] dark:focus-within:ring-ring/40',
+    'flex flex-col gap-4 rounded-2xl border px-4 pt-4 pb-3 transition-all duration-200 focus-within:ring-1',
+    'border-border/65 bg-background/95 shadow-[0_2px_6px_-2px_rgba(28,24,18,0.04),0_12px_30px_-16px_rgba(28,24,18,0.10)] focus-within:border-primary/45 focus-within:ring-primary/20 focus-within:shadow-[0_2px_8px_-2px_rgba(28,24,18,0.06),0_16px_36px_-16px_rgba(28,24,18,0.14)]',
+    'dark:border-input-border/65 dark:bg-input/85 dark:shadow-[0_22px_70px_-48px_rgba(0,0,0,0.45)] dark:focus-within:ring-ring/40',
     mentionSurfaceClassName
   );
 
   const sessionContainerClassName = cn(
-    'flex flex-col gap-1 rounded-xl border px-2 py-1.5 transition-colors duration-150',
-    'border border-foreground/[0.10] bg-background focus-within:border-ring/40',
-    'dark:border-input-border/70 dark:bg-input/90',
+    'flex flex-col gap-1 rounded-2xl border px-3 py-2 transition-all duration-200 focus-within:ring-1',
+    'border-border/65 bg-background/95 shadow-[0_2px_6px_-2px_rgba(28,24,18,0.04),0_12px_30px_-16px_rgba(28,24,18,0.10)] focus-within:border-primary/45 focus-within:ring-primary/20 focus-within:shadow-[0_2px_8px_-2px_rgba(28,24,18,0.06),0_16px_36px_-16px_rgba(28,24,18,0.14)]',
+    'dark:border-input-border/65 dark:bg-input/85',
     mentionSurfaceClassName
   );
 
@@ -623,7 +630,8 @@ export function ChatComposer({
     imageItems.length > 0 ||
     fileItems.length > 0 ||
     commentReferenceItems.length > 0 ||
-    visualAnnotationReferenceItems.length > 0;
+    visualAnnotationReferenceItems.length > 0 ||
+    wfCardReferenceItems.length > 0;
   const focusHintBinding = commands.getKeybindingsFor('session.focusInput')[0];
   // Only when the box is idle: desktop, has a focus binding, and nothing entered/attached
   // yet (so the chip never collides with text or thumbnails). focus-within hides it too.
@@ -687,7 +695,7 @@ export function ChatComposer({
                       if (
                         event.target === event.currentTarget ||
                         !(event.target as HTMLElement).closest(
-                          'button, a, [data-comment-ref], [data-visual-annotation-ref]'
+                          'button, a, [data-comment-ref], [data-visual-annotation-ref], [data-wf-card-ref]'
                         )
                       ) {
                         const textarea =
@@ -721,6 +729,17 @@ export function ChatComposer({
                       item={item}
                       onRemove={onVisualAnnotationReferenceRemove}
                       revealRemoveOnClick={revealCommentReferenceRemoveOnClick}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {wfCardReferenceItems.length > 0 ? (
+                <div className="flex flex-wrap gap-2 pb-1">
+                  {wfCardReferenceItems.map((card) => (
+                    <WfCardReferenceChip
+                      key={card.cardId}
+                      card={card}
+                      onRemove={onWfCardReferenceRemove}
                     />
                   ))}
                 </div>

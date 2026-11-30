@@ -1,4 +1,4 @@
-import { JiangongPanel } from '@/components/jiangong/jiangong-view';
+import { JiangongSidebarPanel as JiangongPanel } from '@/components/jiangong/project-board';
 import {
   Archive,
   ArchiveRestore,
@@ -11,6 +11,7 @@ import {
   GitBranch,
   GitFork,
   Github,
+  Layers,
   Link,
   LockKeyhole,
   Loader2,
@@ -19,6 +20,7 @@ import {
   PanelLeft,
   PanelRight,
   Pencil,
+  RotateCcw,
   Search,
   Trash2,
   Users,
@@ -81,6 +83,8 @@ import { usePublishSessionViewing } from '@/hooks/use-publish-session-viewing';
 import { useFireOncePerKey } from '@/hooks/use-fire-once';
 import { useMachineOnlineStatus } from '@/hooks/use-machine-online-status';
 import { useStableCallback } from '@/hooks/use-stable-callback';
+import { useMainBrainSession } from '@/hooks/use-main-brain-session';
+import { isMainBrainSession } from '@/lib/main-brain-session';
 import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { selectAtom } from 'jotai/utils';
 import {
@@ -146,6 +150,7 @@ import { SessionFileContentView, type SessionFileSaveViewState } from './session
 import { SessionFileQuickOpen } from './session-file-quick-open';
 import { PrTabContainer } from './pr-tab-container';
 import { SessionBrowserPanel } from './session-browser-panel';
+import { SmywLeftPreviewPanel, type SmywPreviewCandidate } from './smyw-left-preview-panel';
 import { deletePrCacheEntriesForSession } from '@/lib/github-pr-cache';
 import { FileTreeView } from './components/file-tree-view';
 import {
@@ -758,6 +763,19 @@ const SessionDetail = ({
   const [mobileFileViewerTabId, setMobileFileViewerTabId] = useState<string | null>(null);
   const [mobileFileViewerOpen, setMobileFileViewerOpen] = useState(false);
   const mobileFilesBrowserRef = useRef<MobileProjectFileBrowserHandle>(null);
+  const [smywLeftPath, setSmywLeftPath] = useState<string | null>(null);
+  const [smywCandidates, setSmywCandidates] = useState<SmywPreviewCandidate[]>([]);
+  const [smywLeftWidthPct, setSmywLeftWidthPct] = useState<number>(() => {
+    if (typeof window === 'undefined') return 58;
+    try {
+      const saved = Number(window.localStorage.getItem('lody-smyw-left-width'));
+      return Number.isFinite(saved) && saved >= 30 && saved <= 78 ? saved : 58;
+    } catch {
+      return 58;
+    }
+  });
+  const [isDraggingSmywDivider, setIsDraggingSmywDivider] = useState(false);
+  const smywContainerRef = useRef<HTMLDivElement>(null);
   const [activeTabSessionIdRaw, setActiveTabSessionId] = useState<string>(
     () => initialTabState.activeTabSessionId
   );
@@ -811,6 +829,12 @@ const SessionDetail = ({
   const session = useAtomValue(sessionMetaAtom);
   const docMetaCacheReady = useAtomValue(docMetaCacheReadyAtom);
   const activeSession = session ?? null;
+  const {
+    savedSessionId: mainBrainSavedSessionId,
+    isBusy: isMainBrainBusy,
+    resetMainBrain,
+  } = useMainBrainSession();
+  const isCurrentMainBrain = isMainBrainSession(activeSession, mainBrainSavedSessionId);
   const activeSessionSharing = useMemo(
     () => (showSessionSharing && activeSession ? resolveSessionSharing(activeSession) : null),
     [activeSession, resolveSessionSharing, showSessionSharing]
@@ -952,6 +976,7 @@ const SessionDetail = ({
     setMobileFilesBrowserOpen(false);
     setFileProviderRequestedByInteraction(false);
     setActiveTabSessionId(nextInitialTabState.activeTabSessionId);
+    setSmywLeftPath(null);
   }
 
   const setDraftTabs = useCallback(
@@ -3142,7 +3167,130 @@ const SessionDetail = ({
     }
   );
 
+  const canUseSmywLeft =
+    !isMobile && isElectronRenderer() && typeof window !== 'undefined' && Boolean(window.ipc?.invoke);
+
+  const refreshSmywPreviews = useCallback(async (): Promise<SmywPreviewCandidate[]> => {
+    if (!canUseSmywLeft || !window.ipc?.invoke) return [];
+    const cwd = activeSessionWorkspacePath || resolvedLocalProjectMeta?.rootPath || '';
+    const card = activeSession?.wf?.card || '';
+    const previewHint = activeSession?.wf?.previewHtml || '';
+    try {
+      const res = (await window.ipc.invoke('sessionControl.findSmywPreviews', {
+        cwd,
+        card,
+        previewHint,
+      })) as { ok?: boolean; items?: SmywPreviewCandidate[] } | null | undefined;
+      const items = res?.ok && Array.isArray(res.items) ? res.items : [];
+      setSmywCandidates(items);
+      return items;
+    } catch {
+      return [];
+    }
+  }, [
+    activeSession?.wf?.card,
+    activeSession?.wf?.previewHtml,
+    activeSessionWorkspacePath,
+    canUseSmywLeft,
+    resolvedLocalProjectMeta?.rootPath,
+  ]);
+
+  useEffect(() => {
+    if (!canUseSmywLeft) {
+      setSmywCandidates([]);
+      return;
+    }
+    void refreshSmywPreviews();
+  }, [
+    canUseSmywLeft,
+    refreshSmywPreviews,
+    activeSession?.id,
+    activeSession?.lastMessageAt,
+    activeSession?.wf?.previewHtml,
+    activeSession?.wf?.updatedAt,
+  ]);
+
+  const openSmywLeft = useStableCallback(async (explicitPath?: string) => {
+    if (!canUseSmywLeft) return;
+    const latest = await refreshSmywPreviews();
+    let target = explicitPath?.trim() || '';
+    if (target && !target.startsWith('/') && !target.startsWith('~/')) {
+      const baseDir = activeSessionWorkspacePath || resolvedLocalProjectMeta?.rootPath || '';
+      if (baseDir) {
+        target = `${baseDir.replace(/\/+$/, '')}/${target.replace(/^\.\//, '')}`;
+      }
+    }
+    if (!target) {
+      target =
+        activeSession?.wf?.previewHtml ||
+        latest.find((x) => x.source !== 'example')?.path ||
+        latest[0]?.path ||
+        '';
+    }
+    if (!target) {
+      toast.info('未找到本地交互原型（在工作区生成 .smyw/<名称>/preview.html 后即可打开）');
+      return;
+    }
+    setLeftSidebarCollapsed(true);
+    setSmywLeftPath(target);
+  });
+
+  const handleToggleSmywLeft = useStableCallback(() => {
+    if (smywLeftPath !== null) {
+      setSmywLeftPath(null);
+    } else {
+      void openSmywLeft();
+    }
+  });
+
+  const handleSendSmywFeedback = useStableCallback((markdown: string, approved: boolean) => {
+    if (typeof window === 'undefined') return;
+    const targetSessionId = activeDraftTab ? sessionId : activeTabSessionId || sessionId;
+    window.dispatchEvent(
+      new CustomEvent('lody:smyw-send', {
+        detail: { sessionId: targetSessionId, text: markdown, approved },
+      })
+    );
+    toast.success(approved ? '已确认方案并发送到右侧对话' : '原型反馈已发送到右侧对话');
+  });
+
+  const handleSmywDividerPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const container = smywContainerRef.current;
+    if (!container) return;
+    setIsDraggingSmywDivider(true);
+    const onMove = (moveEvt: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((moveEvt.clientX - rect.left) / rect.width) * 100;
+      const clamped = Math.max(30, Math.min(78, Math.round(pct * 10) / 10));
+      setSmywLeftWidthPct(clamped);
+      try {
+        window.localStorage.setItem('lody-smyw-left-width', String(clamped));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      setIsDraggingSmywDivider(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, []);
+
   const handleOpenHtmlFile = useStableCallback((filePath: string) => {
+    const normalized = filePath.replaceAll('\\', '/');
+    const looksLikeSmyw =
+      normalized.includes('/.smyw/') ||
+      normalized.startsWith('.smyw/') ||
+      normalized.endsWith('/preview.html') ||
+      normalized === 'preview.html';
+    if (canUseSmywLeft && looksLikeSmyw) {
+      void openSmywLeft(filePath);
+      return;
+    }
     handleOpenFile(filePath, {
       pathKind: 'canonical',
       source: 'html_attachment',
@@ -5419,6 +5567,10 @@ const SessionDetail = ({
   // Traffic lights auto-hide in native fullscreen — no inset to reserve then.
   const hasMacOSTitlebarInset =
     !isNativeAppShell() && isMacOSElectronRenderer() && !isElectronFullscreen;
+  const smywLeftOpen = canUseSmywLeft && smywLeftPath !== null;
+  const hasSessionSmywPrototype =
+    Boolean(activeSession?.wf?.previewHtml) ||
+    smywCandidates.some((item) => item.source !== 'example');
 
   const nonBrowserSidebarContent =
     activeSidebarTab === 'jiangong' ? (
@@ -5537,6 +5689,47 @@ const SessionDetail = ({
     </Button>
   ) : null;
 
+  const mainBrainResetButton = isCurrentMainBrain ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      disabled={isMainBrainBusy}
+      onClick={() => void resetMainBrain()}
+      aria-label="主脑新开一轮"
+      title="归档当前主脑上下文并立即开启全新一轮（旧轮可在归档中找回）"
+      className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+    >
+      <RotateCcw className={cn('h-3.5 w-3.5', isMainBrainBusy && 'animate-spin')} />
+      <span>新开一轮</span>
+    </Button>
+  ) : null;
+
+  const smywToggleButton = canUseSmywLeft ? (
+    <Button
+      type="button"
+      variant={smywLeftOpen ? 'secondary' : 'ghost'}
+      size="sm"
+      onClick={handleToggleSmywLeft}
+      aria-label={smywLeftOpen ? '关闭左侧交互原型' : '打开左侧交互原型'}
+      title={
+        hasSessionSmywPrototype
+          ? '在左侧大画布查看/批注当前交互原型（会自动收起左侧会话栏）'
+          : '打开左侧交互原型画布（可预览示例或工作区 .smyw 原型）'
+      }
+      className={cn(
+        'relative h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground',
+        smywLeftOpen && 'text-foreground'
+      )}
+    >
+      <Layers className="h-3.5 w-3.5" />
+      <span>原型</span>
+      {hasSessionSmywPrototype ? (
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+      ) : null}
+    </Button>
+  ) : null;
+
   /* Right-side window controls for the merged top bar: the parent session's
      header toolbar (IDE launcher / preview / "…" menu) + the sidebar toggle.
      Rendered by SessionChatInterface (headerVariant="toolbar") so the menu
@@ -5549,6 +5742,8 @@ const SessionDetail = ({
       headerVariant="toolbar"
       headerEndSlot={
         <>
+          {mainBrainResetButton}
+          {smywToggleButton}
           <TerminalDockToggleButton />
           {!isSidebarOpen ? sidebarToggleButton : null}
         </>
@@ -5613,7 +5808,7 @@ const SessionDetail = ({
       onTabRestore={handleTabRestore}
       onTabReorder={handleSessionTabReorder}
       onMentionSession={handleInsertDroppedSessionMention}
-      leftSlot={leftSidebarExpandButton}
+      leftSlot={!smywLeftOpen ? leftSidebarExpandButton : undefined}
       rightSlot={desktopHeaderToolbar}
       className={cn(
         // The macOS traffic lights sit over the LEFT sidebar (or, when it is
@@ -5626,7 +5821,7 @@ const SessionDetail = ({
         // 6px higher for them to land on that same line: 2 + (44 - 32) / 2 = 8.
         // Re-derive this if the row or the pill height changes.
         'mt-0.5 h-11',
-        isLeftSidebarCollapsed && hasMacOSTitlebarInset && 'pl-[4.5rem]'
+        !smywLeftOpen && isLeftSidebarCollapsed && hasMacOSTitlebarInset && 'pl-[4.5rem]'
       )}
     />
   );
@@ -5780,7 +5975,7 @@ const SessionDetail = ({
   const desktopSecondaryPanel = (
     <div
       data-lody-session-tab-region="side-panel"
-      className="mx-2 mb-2 mt-2 flex h-[calc(100%_-_1rem)] min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-background shadow-[0_1px_3px_-1px_rgba(15,17,21,0.08),0_1px_2px_rgba(15,17,21,0.04)]"
+      className="mx-2 mb-2 mt-2 flex h-[calc(100%_-_1rem)] min-w-0 flex-col overflow-hidden rounded-2xl border border-border/55 bg-background shadow-[0_1px_2px_rgba(28,24,18,0.04),0_10px_28px_-16px_rgba(28,24,18,0.10)] dark:border-border/70 dark:shadow-[0_10px_30px_-14px_rgba(0,0,0,0.45)]"
     >
       <SessionSidePanelTabBar
         tabs={sidePanelTabs}
@@ -5795,7 +5990,7 @@ const SessionDetail = ({
         }
         endSlot={sidebarToggleButton}
         className={cn(
-          'border-b border-border/50 bg-background',
+          'border-b border-border/45 bg-background',
           // Right panel is never under the macOS traffic lights (top-left) —
           // it must not reserve the titlebar inset the left sidebar needs.
           'h-11'
@@ -5831,7 +6026,8 @@ const SessionDetail = ({
 
   return (
     <div
-      className="h-full"
+      ref={smywContainerRef}
+      className={cn('flex h-full w-full overflow-hidden', isDraggingSmywDivider && 'select-none')}
       onPointerDownCapture={(event) =>
         handleDesktopTabRegionInteraction(event.target, event.currentTarget)
       }
@@ -5839,18 +6035,58 @@ const SessionDetail = ({
         handleDesktopTabRegionInteraction(event.target, event.currentTarget)
       }
     >
-      <DesktopSessionDetailLayout
-        defaultSizes={defaultSizes}
-        topBar={tabBar}
-        chatSurfaces={desktopChatSurfaces}
-        terminalDock={<TerminalDockHost />}
-        secondaryPanel={desktopSecondaryPanel}
-        sidebarOpen={isSidebarOpen}
-        onSidebarCollapse={handleToggleSidebar}
-        deleteConfirmDialog={deleteConfirmDialog}
-        sidebarMinWidthRequest={prSidebarWidthRequest}
-        sidebarRestoreSeq={sidebarRestoreSeq}
-      />
+      {smywLeftOpen && smywLeftPath ? (
+        <>
+          <div
+            className="h-full min-w-[360px] shrink-0"
+            style={{ width: `${smywLeftWidthPct}%` }}
+          >
+            <SmywLeftPreviewPanel
+              sessionId={activeSession.id}
+              filePath={smywLeftPath}
+              candidates={smywCandidates}
+              onSelectPath={(nextPath) => setSmywLeftPath(nextPath)}
+              onClose={() => setSmywLeftPath(null)}
+              onFallbackToRight={(pathToOpen) => {
+                handleOpenFile(pathToOpen, {
+                  pathKind: 'canonical',
+                  source: 'html_attachment',
+                  previewHtml: true,
+                });
+              }}
+              onSendFeedback={handleSendSmywFeedback}
+              macOSTitlebarInset={hasMacOSTitlebarInset}
+              isLeftSidebarCollapsed={isLeftSidebarCollapsed}
+              onExpandLeftSidebar={() => setLeftSidebarCollapsed(false)}
+              disablePointerEvents={isDraggingSmywDivider}
+            />
+          </div>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整交互原型与对话区宽度"
+            onPointerDown={handleSmywDividerPointerDown}
+            className={cn(
+              'my-3 w-1.5 shrink-0 cursor-col-resize rounded-full transition-colors hover:bg-sidebar-ring/50',
+              isDraggingSmywDivider && 'bg-sidebar-ring/70'
+            )}
+          />
+        </>
+      ) : null}
+      <div className="h-full min-w-[320px] flex-1 overflow-hidden">
+        <DesktopSessionDetailLayout
+          defaultSizes={defaultSizes}
+          topBar={tabBar}
+          chatSurfaces={desktopChatSurfaces}
+          terminalDock={<TerminalDockHost />}
+          secondaryPanel={desktopSecondaryPanel}
+          sidebarOpen={isSidebarOpen}
+          onSidebarCollapse={handleToggleSidebar}
+          deleteConfirmDialog={deleteConfirmDialog}
+          sidebarMinWidthRequest={prSidebarWidthRequest}
+          sidebarRestoreSeq={sidebarRestoreSeq}
+        />
+      </div>
       {/* These dialogs live at the desktop root too (the mobile branch renders its own
           copies) so the `session.renameCurrent` / `session.archiveCurrent` keyboard
           shortcuts have a mounted target on desktop. They portal out, so tree position

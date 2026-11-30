@@ -163,4 +163,59 @@ describe('SessionUsagePopover', () => {
     expect(trigger?.textContent).toBe('Compacting');
     expect(trigger?.getAttribute('aria-label')).toBe('Compacting context');
   });
+
+  it('renders scoped Fable weekly quota after shared weekly quota and before 5 hours', async () => {
+    const claudeLimits: MachineRateLimits = {
+      [getRateLimitEntryKey('claude', 'claude')]: {
+        limitId: 'claude',
+        scope: { providerId: 'claude' },
+        planName: 'Max',
+        windows: [
+          {
+            usedPercent: 1,
+            windowDurationSeconds: 5 * 60 * 60,
+            resetsAtEpochSeconds: null,
+          },
+          {
+            usedPercent: 7,
+            windowDurationSeconds: 7 * 24 * 60 * 60,
+            resetsAtEpochSeconds: null,
+          },
+          {
+            label: 'Fable',
+            usedPercent: 12,
+            windowDurationSeconds: 7 * 24 * 60 * 60,
+            resetsAtEpochSeconds: null,
+          },
+        ],
+      },
+    };
+
+    await renderUsage({
+      agentType: 'claude',
+      modelId: 'fable',
+      modelLabel: 'Fable',
+      rateLimits: claudeLimits,
+      showRateLimitWithoutContext: true,
+    });
+
+    const trigger = container.querySelector('button');
+    expect(trigger?.textContent).toBe('0%');
+
+    await act(async () => {
+      trigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+    const popover = document.body.querySelector('[aria-label="Usage"]');
+    const text = popover?.textContent ?? '';
+    const weeklyIdx = text.indexOf('Weekly');
+    const fableIdx = text.indexOf('Weekly · Fable');
+    const fiveHourIdx = text.indexOf('5 hours');
+    expect(weeklyIdx).toBeGreaterThanOrEqual(0);
+    expect(fableIdx).toBeGreaterThan(weeklyIdx);
+    expect(fiveHourIdx).toBeGreaterThan(fableIdx);
+    expect(text).toContain('7% used');
+    expect(text).toContain('12% used');
+    expect(text).toContain('1% used');
+  });
 });

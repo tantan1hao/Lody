@@ -34,6 +34,7 @@ export type ContextWindowUsageData = {
 };
 
 export type AgentRateLimitWindow = {
+  label?: string;
   usedPercent: number;
   remainingPercent: number;
   windowDurationSeconds: number | null;
@@ -56,8 +57,13 @@ export function getAgentRateLimitWindows(limits: MachineRateLimitUsage): AgentRa
   return limits.windows.flatMap((window) => {
     const usedPercent = normalizeRateLimitUsedPercent(window.usedPercent);
     if (usedPercent === null) return [];
+    const label =
+      typeof window.label === 'string' && window.label.trim().length > 0
+        ? window.label.trim()
+        : undefined;
     return [
       {
+        ...(label ? { label } : {}),
         usedPercent,
         remainingPercent: clampPercentage(100 - usedPercent),
         windowDurationSeconds:
@@ -70,15 +76,23 @@ export function getAgentRateLimitWindows(limits: MachineRateLimitUsage): AgentRa
   });
 }
 
-export function formatRateLimitWindowShortLabel(windowDurationSeconds: number | null): string {
-  if (windowDurationSeconds == null || !Number.isFinite(windowDurationSeconds)) return 'Usage';
+export function formatRateLimitWindowShortLabel(
+  windowDurationSeconds: number | null,
+  label?: string | null
+): string {
+  const trimmedLabel = label?.trim();
+  if (windowDurationSeconds == null || !Number.isFinite(windowDurationSeconds)) {
+    return trimmedLabel || 'Usage';
+  }
+  let base: string;
   if (windowDurationSeconds % (24 * 60 * 60) === 0) {
-    return `${windowDurationSeconds / (24 * 60 * 60)}d`;
+    base = `${windowDurationSeconds / (24 * 60 * 60)}d`;
+  } else if (windowDurationSeconds % (60 * 60) === 0) {
+    base = `${windowDurationSeconds / (60 * 60)}h`;
+  } else {
+    base = `${windowDurationSeconds / 60}m`;
   }
-  if (windowDurationSeconds % (60 * 60) === 0) {
-    return `${windowDurationSeconds / (60 * 60)}h`;
-  }
-  return `${windowDurationSeconds / 60}m`;
+  return trimmedLabel ? `${base} · ${trimmedLabel}` : base;
 }
 
 export function resolveDisplayedContextWindowUsage({

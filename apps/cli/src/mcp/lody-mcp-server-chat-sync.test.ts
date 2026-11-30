@@ -13,6 +13,10 @@ vi.mock('@/lib/command-runtime', async (importOriginal) => {
   return {
     ...actual,
     getAuthContextOrThrow: vi.fn(() => ({ token: 'token', userId: 'requester-user-id' })),
+    getCommandIdentityOrThrow: vi.fn(async () => ({
+      token: 'token',
+      userId: 'requester-user-id',
+    })),
     resolveWorkspaceOrThrow: vi.fn(async () => ({ id: 'workspace-id' })),
     syncWorkspaceMetaForRead: vi.fn(async () => undefined),
     withWorkspaceManager: vi.fn(

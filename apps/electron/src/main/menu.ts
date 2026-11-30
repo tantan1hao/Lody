@@ -216,7 +216,8 @@ function buildAndSetMenu(): void {
           : [
               {
                 label: t(locale, 'menu.closeWindow'),
-                click: () => menuOptions?.getMainWindow()?.close()
+                click: () =>
+                  (BrowserWindow.getFocusedWindow() ?? menuOptions?.getMainWindow())?.close()
               }
             ])
       ] as Electron.MenuItemConstructorOptions[]

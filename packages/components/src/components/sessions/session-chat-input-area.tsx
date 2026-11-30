@@ -141,6 +141,15 @@ import {
   shouldCapturePastedTextDraft,
   type PastedTextDraft,
 } from '@/lib/pasted-text-draft';
+import {
+  appendWfCardChip,
+  clearSessionWfCardDrafts,
+  composePromptWithWfCards,
+  getSessionWfCardDrafts,
+  removeWfCardChip,
+  setSessionWfCardDrafts,
+  type WfCardDragPayload,
+} from '@/lib/wf-card-drag';
 import { wrapPastedTextChipLabel } from '@/components/mentions/mention-chips';
 import { toIntlLocale } from '@/lib/intl-locale';
 import {
@@ -315,6 +324,9 @@ export const setSessionChatInputTextDraft = (sessionId: SessionId, text: string)
   }
 };
 
+export const getSessionChatInputTextDraft = (sessionId: SessionId): string =>
+  sessionDraftsCache.get(sessionId) ?? '';
+
 export const clearSessionChatInputDrafts = (sessionId: SessionId): void => {
   const images = getSessionImageDrafts(sessionId);
   const files = getSessionFileDrafts(sessionId);
@@ -479,6 +491,7 @@ export type SessionChatInputAreaHandle = {
    * caller can leave the gesture unacknowledged instead of implying a change.
    */
   insertSessionMention: (sessionId: string) => boolean;
+  appendWfCardReference: (payload: WfCardDragPayload) => boolean;
 };
 
 export const SessionChatInputArea = memo(
@@ -595,6 +608,10 @@ export const SessionChatInputArea = memo(
     >([]);
     const visualAnnotationReferencesRef = useRef<VisualAnnotationReferenceChipItem[]>([]);
     const visualAnnotationRefIdCounter = useRef(0);
+    const [wfCardReferences, setWfCardReferences] = useState<WfCardDragPayload[]>(() =>
+      getSessionWfCardDrafts(session.id)
+    );
+    const wfCardReferencesRef = useRef<WfCardDragPayload[]>(wfCardReferences);
 
     const publishCommentReferences = useCallback(
       (items: CommentReferenceChipItem[]) => {
@@ -622,6 +639,15 @@ export const SessionChatInputArea = memo(
     const createVisualAnnotationReferenceLocalId = useCallback(
       () => `vref-${++visualAnnotationRefIdCounter.current}`,
       []
+    );
+
+    const publishWfCardReferences = useCallback(
+      (items: WfCardDragPayload[]) => {
+        wfCardReferencesRef.current = items;
+        setWfCardReferences(items);
+        setSessionWfCardDrafts(session.id, items);
+      },
+      [session.id]
     );
 
     const addCommentReference = useCallback(
@@ -826,6 +852,9 @@ export const SessionChatInputArea = memo(
       setCommentReferences([]);
       visualAnnotationReferencesRef.current = [];
       setVisualAnnotationReferences([]);
+      const nextWfCardDrafts = getSessionWfCardDrafts(session.id);
+      wfCardReferencesRef.current = nextWfCardDrafts;
+      setWfCardReferences(nextWfCardDrafts);
     }
 
     useEffect(() => {
@@ -1817,6 +1846,32 @@ export const SessionChatInputArea = memo(
       [isArchived]
     );
 
+    const appendWfCardReference = useCallback(
+      (payload: WfCardDragPayload) => {
+        if (isArchived) {
+          return false;
+        }
+        const result = appendWfCardChip(wfCardReferencesRef.current, payload);
+        textareaRef.current?.focus();
+        if (!result.added) {
+          return false;
+        }
+        publishWfCardReferences(result.items);
+        return true;
+      },
+      [isArchived, publishWfCardReferences]
+    );
+
+    const removeWfCardReference = useCallback(
+      (cardId: string) => {
+        if (isArchived) {
+          return;
+        }
+        publishWfCardReferences(removeWfCardChip(wfCardReferencesRef.current, cardId));
+      },
+      [isArchived, publishWfCardReferences]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -1830,6 +1885,7 @@ export const SessionChatInputArea = memo(
         toggleVisualAnnotationReference,
         handleImageDrop,
         insertSessionMention,
+        appendWfCardReference,
       }),
       [
         setInputText,
@@ -1839,6 +1895,7 @@ export const SessionChatInputArea = memo(
         toggleVisualAnnotationReference,
         handleImageDrop,
         insertSessionMention,
+        appendWfCardReference,
       ]
     );
 
@@ -1996,12 +2053,17 @@ export const SessionChatInputArea = memo(
           trimmedPrompt,
           expandedPrompt.spans
         );
-        const textBlocks: SessionInputBlock[] = trimmedPrompt
+        const composedPrompt = composePromptWithWfCards(
+          wfCardReferencesRef.current,
+          trimmedPrompt,
+          trimmedSpans
+        );
+        const textBlocks: SessionInputBlock[] = composedPrompt.text
           ? [
               {
                 type: 'text',
-                text: trimmedPrompt,
-                ...(trimmedSpans ? { spans: trimmedSpans } : {}),
+                text: composedPrompt.text,
+                ...(composedPrompt.spans ? { spans: composedPrompt.spans } : {}),
               },
             ]
           : [];
@@ -2094,6 +2156,8 @@ export const SessionChatInputArea = memo(
             updatePastedTextDraftsForSession(session.id, () => []);
             publishCommentReferences([]);
             publishVisualAnnotationReferences([]);
+            publishWfCardReferences([]);
+            clearSessionWfCardDrafts(session.id);
             if (submittedVisualAnnotationReferences.length > 0) {
               void onVisualAnnotationReferencesSubmitted?.(submittedVisualAnnotationReferences);
             }
@@ -2118,6 +2182,7 @@ export const SessionChatInputArea = memo(
         pastedTextDrafts,
         publishCommentReferences,
         publishVisualAnnotationReferences,
+        publishWfCardReferences,
         postHog,
         session.id,
         sessionProjectKind,
@@ -2161,7 +2226,8 @@ export const SessionChatInputArea = memo(
       pendingImages.length > 0 ||
       pendingFiles.length > 0 ||
       commentReferences.length > 0 ||
-      visualAnnotationReferences.length > 0;
+      visualAnnotationReferences.length > 0 ||
+      wfCardReferences.length > 0;
     const hasBlockingImages = pendingImages.some((image) => image.status !== 'uploaded');
     const hasUploadedImages = pendingImages.some((image) => image.status === 'uploaded');
     const hasBlockingFiles = pendingFiles.some((file) => isSessionFileTransferPhase(file.status));
@@ -2171,7 +2237,8 @@ export const SessionChatInputArea = memo(
       hasUploadedImages ||
       hasUploadedFiles ||
       commentReferences.length > 0 ||
-      visualAnnotationReferences.length > 0;
+      visualAnnotationReferences.length > 0 ||
+      wfCardReferences.length > 0;
     const showStopButton = canStopAgent && !hasDraft && !isArchived;
     const isSendActionDisabled =
       submissionPending ||
@@ -2523,7 +2590,7 @@ export const SessionChatInputArea = memo(
         </div>
       ) : null;
     const freeTurnLimitNoticeNode = freeTurnLimitNotice ? (
-      <div className="mb-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-950 shadow-xs dark:text-amber-100">
+      <div className="mb-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl border border-amber-700/20 bg-amber-700/[0.06] px-3.5 py-2 text-xs font-medium text-amber-950/90 dark:border-amber-300/20 dark:bg-amber-300/[0.08] dark:text-amber-200">
         <span>
           {t('sessions.freeTurnLimitNotice', {
             current: numberFormatter.format(freeTurnLimitNotice.current),
@@ -2533,7 +2600,7 @@ export const SessionChatInputArea = memo(
         {freeTurnLimitNotice.onUpgrade ? (
           <button
             type="button"
-            className="font-semibold text-amber-700 underline underline-offset-2 hover:text-amber-800 dark:text-amber-200 dark:hover:text-amber-100"
+            className="font-semibold text-amber-800 underline underline-offset-2 hover:text-amber-900 dark:text-amber-200 dark:hover:text-amber-100"
             onClick={freeTurnLimitNotice.onUpgrade}
           >
             {t('sessions.freeTurnLimitUpgrade')}
@@ -2640,6 +2707,10 @@ export const SessionChatInputArea = memo(
         visualAnnotationReferenceItems={submissionPending ? [] : visualAnnotationReferences}
         onVisualAnnotationReferenceRemove={
           submissionPending || isArchived ? undefined : removeVisualAnnotationReference
+        }
+        wfCardReferenceItems={submissionPending ? [] : wfCardReferences}
+        onWfCardReferenceRemove={
+          submissionPending || isArchived ? undefined : removeWfCardReference
         }
         pastedTextDrafts={submissionPending ? [] : pastedTextDrafts}
         onPastedTextDraftsChange={submissionPending ? undefined : handlePastedTextDraftsChange}

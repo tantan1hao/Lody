@@ -8,7 +8,7 @@ export function getInitialMainWindowThemeSource(
 }
 
 const WINDOW_BACKGROUND_COLORS: Record<ResolvedWindowTheme, string> = {
-  light: '#FFFFFF',
+  light: '#FAF8F4',
   dark: '#101010'
 }
 
@@ -25,7 +25,7 @@ const TITLE_BAR_OVERLAY_COLORS: Record<
   ResolvedWindowTheme,
   { color: string; symbolColor: string }
 > = {
-  light: { color: '#FFFFFF', symbolColor: '#3C4048' },
+  light: { color: '#FAF8F4', symbolColor: '#57524A' },
   dark: { color: '#101010', symbolColor: '#7E7E7E' }
 }
 

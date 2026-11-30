@@ -155,8 +155,11 @@ export function ProviderRow({ config, machine, onEdit, onDelete, onRefresh }: Pr
             <div className="hidden items-center gap-2.5 sm:flex">
               {rateLimitWindows.map((window, index) => (
                 <RateLimitMeter
-                  key={`${window.windowDurationSeconds ?? 'unknown'}-${index}`}
-                  label={formatRateLimitWindowShortLabel(window.windowDurationSeconds)}
+                  key={`${window.label ?? 'shared'}-${window.windowDurationSeconds ?? 'unknown'}-${index}`}
+                  label={formatRateLimitWindowShortLabel(
+                    window.windowDurationSeconds,
+                    window.label
+                  )}
                   remainingPercent={window.remainingPercent}
                 />
               ))}
@@ -212,8 +215,8 @@ export function ProviderRow({ config, machine, onEdit, onDelete, onRefresh }: Pr
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 px-3 pb-2.5 pt-0.5 sm:hidden">
           {rateLimitWindows.map((window, index) => (
             <RateLimitMeter
-              key={`${window.windowDurationSeconds ?? 'unknown'}-${index}`}
-              label={formatRateLimitWindowShortLabel(window.windowDurationSeconds)}
+              key={`${window.label ?? 'shared'}-${window.windowDurationSeconds ?? 'unknown'}-${index}`}
+              label={formatRateLimitWindowShortLabel(window.windowDurationSeconds, window.label)}
               remainingPercent={window.remainingPercent}
             />
           ))}
