@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import {
+  Activity,
   ChevronDown,
   File as FileIcon,
   FileDiff,
@@ -55,7 +56,7 @@ export type ArchivedConversationEntry = {
 export type ViewerTabEntry = {
   id: string;
   label: string;
-  kind: 'file' | 'diff' | 'pr' | 'browser' | 'files';
+  kind: 'file' | 'diff' | 'pr' | 'browser' | 'files' | 'background-tasks';
   active: boolean;
 };
 
@@ -105,6 +106,7 @@ const VIEWER_ICON: Record<ViewerTabEntry['kind'], typeof FileIcon> = {
   pr: GitPullRequest,
   browser: MonitorPlay,
   files: FolderOpen,
+  'background-tasks': Activity,
 };
 
 export function MobileSessionTabSheet({

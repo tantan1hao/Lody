@@ -56,7 +56,14 @@ const persistedViewerTabSchema = z.discriminatedUnion('type', [
     label: z.string(),
   }),
 ]);
-const persistedSidePanelTabSchema = z.enum(['files', 'changes', 'pr', 'browser', 'jiangong']);
+const persistedSidePanelTabSchema = z.enum([
+  'files',
+  'changes',
+  'pr',
+  'browser',
+  'jiangong',
+  'background-tasks',
+]);
 const persistedSidePanelStateSchema = z
   .object({
     open: z.boolean(),
