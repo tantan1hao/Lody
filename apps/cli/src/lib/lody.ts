@@ -19,7 +19,7 @@ import { SessionManager } from '@/session/session-manager';
 import pkg from '@/pkg';
 import { formatErrorMessage } from '@/utils/format-error';
 import type { LocalWorkspaceCatalogService } from '@/lib/local-workspace-catalog';
-import type { MachineProcessLifecycleAction } from './machine-lifecycle';
+import { EXIT_CODE_REMOTE_RESTART, type MachineProcessLifecycleAction } from './machine-lifecycle';
 import { traceAsync } from '@/utils/trace-span';
 import type { MemoryPressureSnapshotSource } from '@/monitor/memory-pressure-sampler';
 import type { WorkspaceWatchCoordinatorApi } from '@/lib/code-collab/workspace-watch-coordinator';
@@ -127,6 +127,35 @@ export class Lody {
         cloudPort: options.cloudPort,
       },
       logger: this.logger,
+    });
+    this.installFrozenAppendSelfHealRestart(options, documentManager);
+  }
+
+  /**
+   * Fallback for the Machine Flock frozen-append self-heal: after repeated
+   * failed room-session rebuilds, reuse the existing machine-lifecycle restart
+   * (graceful shutdown + exit 42). Only a supervised Worker gets it — the
+   * `lody daemon` watchdog respawns on 42 and the Electron supervisor retries
+   * any exit. A foreground CLI would just exit, so it gets no handler.
+   */
+  private installFrozenAppendSelfHealRestart(
+    options: LodyOptions,
+    documentManager: LoroDocumentManager
+  ): void {
+    const onProcessLifecycleAction = options.onProcessLifecycleAction;
+    const launchMode = options.machineLifecycleCapability?.launchMode;
+    if (!onProcessLifecycleAction || (launchMode !== 'daemon' && launchMode !== 'electron')) {
+      return;
+    }
+    documentManager.setFrozenAppendSelfHealExhaustedHandler((escalation) => {
+      this.logger.warn(
+        `[selfheal-frozen-append] event=process-restart doc=${escalation.docId} launchMode=${launchMode} consecutiveFailures=${escalation.consecutiveFailures}`
+      );
+      onProcessLifecycleAction({
+        action: 'restart',
+        exitCode: EXIT_CODE_REMOTE_RESTART,
+        requestId: `selfheal-frozen-append:${escalation.docId}:${Date.now()}`,
+      });
     });
   }
 

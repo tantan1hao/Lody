@@ -10,6 +10,12 @@ import {
   streamsRoomBinding,
   type StreamsRoomBinding,
 } from './streams-room-binding';
+import {
+  FROZEN_APPEND_SELF_HEAL_LOG_TAG,
+  isFrozenLocalAppendSyncError,
+  rebuildFlockDocStreamsSession,
+  reportHasFrozenLocalAppendFailure,
+} from './streams-session-self-heal';
 import { readTimeoutEnv, withTimeout } from './timeout-utils';
 
 type MachineFlockSyncState = {
@@ -27,7 +33,37 @@ type MachineFlockSyncState = {
   // 'detached' behind 'disconnected' and would rejoin-spin while offline).
   roomBinding: StreamsRoomBinding | null;
   detachRoomStatusListener: (() => void) | null;
+  // Frozen-append self-heal bookkeeping (see streams-session-self-heal.ts).
+  healAwaitingVerification: boolean;
+  consecutiveHealFailures: number;
+  healInFlight: Promise<void> | null;
 };
+
+/** Process-lifetime self-heal counters, for log-based statistics. */
+export type FrozenAppendSelfHealStats = {
+  detected: number;
+  rebuilds: number;
+  rebuildErrors: number;
+  succeeded: number;
+  failed: number;
+  escalations: number;
+};
+
+export type FrozenAppendSelfHealEscalation = {
+  machineId: MachineId;
+  docId: string;
+  consecutiveFailures: number;
+  stats: FrozenAppendSelfHealStats;
+};
+
+/** Consecutive failed self-heals of one doc before falling back to a process restart. */
+export const FROZEN_APPEND_SELF_HEAL_MAX_CONSECUTIVE_FAILURES = 3;
+/**
+ * A process younger than this never escalates: a wedge that survives a fresh
+ * process is not something another restart fixes, and restarting again would
+ * only feed the supervisor's crash-loop breaker.
+ */
+const FROZEN_APPEND_ESCALATION_MIN_UPTIME_MS = 10 * 60_000;
 
 export type MachineFlockSyncCoordinatorOptions = {
   repo: LoroRepo;
@@ -36,6 +72,12 @@ export type MachineFlockSyncCoordinatorOptions = {
   retryBaseDelayMs?: number;
   retryMaxDelayMs?: number;
   random?: () => number;
+  /** Destroys and rebuilds the doc's Streams room session. Injected by tests. */
+  rebuildRoomSession?: (docId: string) => Promise<void>;
+  /** Process-restart fallback after repeated failed self-heals. */
+  onSelfHealExhausted?: (escalation: FrozenAppendSelfHealEscalation) => void;
+  /** Process uptime in ms. Injected by tests. */
+  uptimeMs?: () => number;
 };
 
 export type MachineFlockSyncRequestOptions = {
@@ -58,6 +100,18 @@ export class MachineFlockSyncCoordinator {
   private readonly retryMaxDelayMs?: number;
   private readonly states = new Map<MachineId, MachineFlockSyncState>();
   private cleanedUp = false;
+  private readonly rebuildRoomSession: (docId: string) => Promise<void>;
+  private onSelfHealExhausted: ((escalation: FrozenAppendSelfHealEscalation) => void) | null;
+  private readonly uptimeMs: () => number;
+  private escalated = false;
+  private readonly healStats: FrozenAppendSelfHealStats = {
+    detected: 0,
+    rebuilds: 0,
+    rebuildErrors: 0,
+    succeeded: 0,
+    failed: 0,
+    escalations: 0,
+  };
 
   constructor(options: MachineFlockSyncCoordinatorOptions) {
     this.repo = options.repo;
@@ -66,6 +120,20 @@ export class MachineFlockSyncCoordinator {
     this.random = options.random ?? Math.random;
     this.retryBaseDelayMs = options.retryBaseDelayMs;
     this.retryMaxDelayMs = options.retryMaxDelayMs;
+    this.rebuildRoomSession =
+      options.rebuildRoomSession ?? ((docId) => rebuildFlockDocStreamsSession(this.repo, docId));
+    this.onSelfHealExhausted = options.onSelfHealExhausted ?? null;
+    this.uptimeMs = options.uptimeMs ?? (() => process.uptime() * 1_000);
+  }
+
+  setSelfHealExhaustedHandler(
+    handler: ((escalation: FrozenAppendSelfHealEscalation) => void) | null
+  ): void {
+    this.onSelfHealExhausted = handler;
+  }
+
+  getSelfHealStats(): FrozenAppendSelfHealStats {
+    return { ...this.healStats };
   }
 
   ensureJoined(machineId: MachineId, options: { reason?: string } = {}): Promise<void> {
@@ -149,6 +217,9 @@ export class MachineFlockSyncCoordinator {
       if (state.joinPromise) {
         pendingOperations.push(state.joinPromise);
       }
+      if (state.healInFlight) {
+        pendingOperations.push(state.healInFlight);
+      }
       this.releaseRoomSubscription(state);
     }
     await Promise.allSettled(pendingOperations);
@@ -201,11 +272,16 @@ export class MachineFlockSyncCoordinator {
         // meta-room-synced push it the moment a transport attaches.
         const attempted = report.transports.length > 0;
         state.dirty = true;
+        if (attempted && reportHasFrozenLocalAppendFailure(report)) {
+          await this.handleFrozenAppendFailure(state, reason, 'report');
+          return false;
+        }
         if (attempted && (options.scheduleRetry ?? true)) {
           this.scheduleRetry(state, reason, false);
         }
         return false;
       }
+      this.noteHealVerified(state, reason);
       if (state.dirtyVersion === syncVersion) {
         state.dirty = false;
         state.retryAttempt = 0;
@@ -222,12 +298,144 @@ export class MachineFlockSyncCoordinator {
           error
         )}`
       );
+      if (isFrozenLocalAppendSyncError(error)) {
+        state.dirty = true;
+        await this.handleFrozenAppendFailure(state, reason, formatErrorMessage(error));
+        return false;
+      }
       if (options.scheduleRetry ?? true) {
         state.dirty = true;
         this.scheduleRetry(state, reason, false);
       }
       return false;
     }
+  }
+
+  /**
+   * One detected frozen-append wedge. If a previous heal is awaiting its
+   * verification sync, this failure IS that verification failing. Then rebuild
+   * the doc's room session (unless the failure budget is spent) and retry.
+   */
+  private async handleFrozenAppendFailure(
+    state: MachineFlockSyncState,
+    reason: string,
+    detail: string
+  ): Promise<void> {
+    this.healStats.detected += 1;
+    if (state.healAwaitingVerification) {
+      state.healAwaitingVerification = false;
+      this.recordHealFailure(state, 'still-wedged-after-rebuild');
+    }
+    if (state.consecutiveHealFailures >= FROZEN_APPEND_SELF_HEAL_MAX_CONSECUTIVE_FAILURES) {
+      this.maybeEscalate(state);
+      this.scheduleRetry(state, `selfheal-exhausted:${reason}`, false);
+      return;
+    }
+    this.logger.warn(
+      `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=detected doc=${state.docId} machine=${state.machineId} reason=${reason} consecutiveFailures=${state.consecutiveHealFailures} ${this.formatHealStats()} error=${JSON.stringify(detail)}`
+    );
+    await this.rebuildSession(state, reason);
+  }
+
+  private async rebuildSession(state: MachineFlockSyncState, reason: string): Promise<void> {
+    if (state.healInFlight) {
+      await state.healInFlight;
+      return;
+    }
+    state.healInFlight = (async () => {
+      this.healStats.rebuilds += 1;
+      // Drop our own lease first so the session's refCount can reach zero.
+      this.releaseRoomSubscription(state);
+      try {
+        await this.rebuildRoomSession(state.docId);
+        state.healAwaitingVerification = true;
+        this.logger.info(
+          `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=rebuilt doc=${state.docId} machine=${state.machineId} reason=${reason} ${this.formatHealStats()}`
+        );
+      } catch (error) {
+        this.healStats.rebuildErrors += 1;
+        this.recordHealFailure(state, `rebuild-error:${formatErrorMessage(error)}`);
+      }
+    })();
+    try {
+      await state.healInFlight;
+    } finally {
+      state.healInFlight = null;
+    }
+    if (this.cleanedUp) {
+      return;
+    }
+    if (state.consecutiveHealFailures >= FROZEN_APPEND_SELF_HEAL_MAX_CONSECUTIVE_FAILURES) {
+      this.maybeEscalate(state);
+    }
+    // Verify on the fresh session soon, independent of the old backoff.
+    this.scheduleRetry(state, `selfheal:${reason}`, true);
+  }
+
+  private noteHealVerified(state: MachineFlockSyncState, reason: string): void {
+    if (!state.healAwaitingVerification && state.consecutiveHealFailures === 0) {
+      return;
+    }
+    const wasVerifying = state.healAwaitingVerification;
+    state.healAwaitingVerification = false;
+    state.consecutiveHealFailures = 0;
+    if (wasVerifying) {
+      this.healStats.succeeded += 1;
+    }
+    this.logger.info(
+      `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=succeeded doc=${state.docId} machine=${state.machineId} reason=${reason} ${this.formatHealStats()}`
+    );
+  }
+
+  private recordHealFailure(state: MachineFlockSyncState, cause: string): void {
+    state.consecutiveHealFailures += 1;
+    this.healStats.failed += 1;
+    this.logger.warn(
+      `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=failed doc=${state.docId} machine=${state.machineId} cause=${JSON.stringify(cause)} consecutiveFailures=${state.consecutiveHealFailures}/${FROZEN_APPEND_SELF_HEAL_MAX_CONSECUTIVE_FAILURES} ${this.formatHealStats()}`
+    );
+  }
+
+  private maybeEscalate(state: MachineFlockSyncState): void {
+    if (this.escalated) {
+      return;
+    }
+    const uptimeMs = this.uptimeMs();
+    if (!this.onSelfHealExhausted) {
+      this.escalated = true;
+      this.logger.warn(
+        `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=exhausted-no-restart doc=${state.docId} machine=${state.machineId} cause=no-supervised-restart ${this.formatHealStats()}`
+      );
+      return;
+    }
+    if (uptimeMs < FROZEN_APPEND_ESCALATION_MIN_UPTIME_MS) {
+      this.escalated = true;
+      this.logger.warn(
+        `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=exhausted-no-restart doc=${state.docId} machine=${state.machineId} cause=uptime-below-${FROZEN_APPEND_ESCALATION_MIN_UPTIME_MS}ms uptimeMs=${Math.round(uptimeMs)} ${this.formatHealStats()}`
+      );
+      return;
+    }
+    this.escalated = true;
+    this.healStats.escalations += 1;
+    this.logger.warn(
+      `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=escalate-process-restart doc=${state.docId} machine=${state.machineId} consecutiveFailures=${state.consecutiveHealFailures} ${this.formatHealStats()}`
+    );
+    try {
+      this.onSelfHealExhausted({
+        machineId: state.machineId,
+        docId: state.docId,
+        consecutiveFailures: state.consecutiveHealFailures,
+        stats: { ...this.healStats },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `${FROZEN_APPEND_SELF_HEAL_LOG_TAG} event=escalate-error doc=${state.docId} error=${JSON.stringify(formatErrorMessage(error))}`
+      );
+    }
+  }
+
+  private formatHealStats(): string {
+    const s = this.healStats;
+    return `stats=detected:${s.detected},rebuilds:${s.rebuilds},rebuildErrors:${s.rebuildErrors},succeeded:${s.succeeded},failed:${s.failed},escalations:${s.escalations}`;
   }
 
   private async ensureStateJoined(state: MachineFlockSyncState, reason: string): Promise<void> {
@@ -390,6 +598,9 @@ export class MachineFlockSyncCoordinator {
       roomSub: null,
       roomBinding: null,
       detachRoomStatusListener: null,
+      healAwaitingVerification: false,
+      consecutiveHealFailures: 0,
+      healInFlight: null,
     };
     this.states.set(machineId, state);
     return state;
