@@ -84,7 +84,10 @@ import {
   type MetaRoomSyncedListener,
   type StreamsOnlineListener,
 } from './connection-recovery';
-import { MachineFlockSyncCoordinator } from './machine-flock-sync-coordinator';
+import {
+  MachineFlockSyncCoordinator,
+  type FrozenAppendSelfHealEscalation,
+} from './machine-flock-sync-coordinator';
 import type { ModelInfo } from '@lody/shared';
 import { redactProxyUrl, sanitizeUrlForLogging } from '@/utils/log-sanitize';
 import { getProxyForUrl } from 'proxy-from-env';
@@ -942,6 +945,17 @@ export class LoroDocumentManager {
       reason: options.reason ?? 'explicit-sync',
       scheduleRetry: options.scheduleRetry ?? true,
     });
+  }
+
+  /**
+   * Process-restart fallback for the Machine Flock frozen-append self-heal.
+   * Only wire a handler that restarts through a supervisor; without one the
+   * coordinator logs `event=exhausted-no-restart` and stays degraded.
+   */
+  setFrozenAppendSelfHealExhaustedHandler(
+    handler: ((escalation: FrozenAppendSelfHealEscalation) => void) | null
+  ): void {
+    this.machineFlockSync.setSelfHealExhaustedHandler(handler);
   }
 
   markMachineFlockDocDirty(
