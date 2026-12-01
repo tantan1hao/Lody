@@ -715,7 +715,9 @@ pre,
 
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     .mobile-tabbar-glass,
-    .mobile-glass-input-surface {
+    .mobile-glass-input-surface,
+    .dark .mobile-tabbar-glass,
+    .mobile-home-app.dark .mobile-tabbar-glass {
       background: hsl(var(--card)) !important;
     }
 
@@ -738,23 +740,34 @@ pre,
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
     }
+
+    .dark .mobile-tabbar-glass,
+    .mobile-home-app.dark .mobile-tabbar-glass {
+      background: hsl(var(--card)) !important;
+    }
   }
 
-  html[data-mobile-glass='off'],
-  [data-mobile-glass='off'] {
-    .mobile-tabbar-glass,
-    .mobile-glass-input-surface,
-    .mobile-sidebar-drawer-panel {
-      background: hsl(var(--card)) !important;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
+  html[data-mobile-glass='off'] .mobile-tabbar-glass,
+  html[data-mobile-glass='off'] .mobile-glass-input-surface,
+  html[data-mobile-glass='off'] .mobile-sidebar-drawer-panel,
+  [data-mobile-glass='off'] .mobile-tabbar-glass,
+  [data-mobile-glass='off'] .mobile-glass-input-surface,
+  [data-mobile-glass='off'] .mobile-sidebar-drawer-panel {
+    background: hsl(var(--card)) !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 
-    .mobile-sidebar-drawer-backdrop {
-      background: hsl(220 18% 8% / 0.58);
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
+  html[data-mobile-glass='off'] .mobile-home-app.dark .mobile-tabbar-glass,
+  [data-mobile-glass='off'] .mobile-home-app.dark .mobile-tabbar-glass {
+    background: hsl(var(--card)) !important;
+  }
+
+  html[data-mobile-glass='off'] .mobile-sidebar-drawer-backdrop,
+  [data-mobile-glass='off'] .mobile-sidebar-drawer-backdrop {
+    background: hsl(220 18% 8% / 0.58);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .mobile-home-tabbar {

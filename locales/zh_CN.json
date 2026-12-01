@@ -2650,6 +2650,8 @@
   "settings.integrations.github.selected": "已选择 {{count}} 个",
   "settings.integrations.github.showLess": "收起",
   "settings.language.label": "语言",
+  "settings.mobileGlass.powerSave.helper": "使用不透明的移动端材质并关闭模糊，减少视觉效果。",
+  "settings.mobileGlass.powerSave.label": "省电材质",
   "settings.liveActivities.description": "在实时活动中显示运行中的对话和权限请求。",
   "settings.liveActivities.enableToggle": "启用灵动岛",
   "settings.liveActivities.title": "灵动岛",

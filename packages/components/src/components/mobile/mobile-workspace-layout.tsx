@@ -1,7 +1,7 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useMatchRoute, useParams } from '@tanstack/react-router';
-import { mobileDrawerOpenAtom } from '../../atoms';
+import { mobileDrawerOpenAtom, mobileGlassPowerSaveAtom } from '../../atoms';
 import { lodyConnectionUiStateAtom } from '../../atoms/control-connection';
 import { mobileSyncPhaseAtom } from '../../atoms/mobile-sync-indicator';
 import { useMobileStartupMainBrain } from '../../hooks/use-mobile-startup-main-brain';
@@ -45,6 +45,7 @@ export function MobileWorkspaceLayout({
   // search-only navigations don't re-render the whole mobile shell.
   const pathname = useLocation({ select: (l) => l.pathname });
   const [drawerOpen, setDrawerOpen] = useAtom(mobileDrawerOpenAtom);
+  const mobileGlassPowerSave = useAtomValue(mobileGlassPowerSaveAtom);
   const params = useParams({ strict: false });
   const workspaceName = params.workspaceName;
   const matchRoute = useMatchRoute();
@@ -74,6 +75,18 @@ export function MobileWorkspaceLayout({
 
   useMobileSyncPhaseDriver(workspaceReady);
   useMobileStartupMainBrain({ enabled: workspaceReady, workspaceName, onLanding: onBareLanding });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (mobileGlassPowerSave) {
+      document.documentElement.dataset.mobileGlass = 'off';
+    } else {
+      delete document.documentElement.dataset.mobileGlass;
+    }
+    return () => {
+      delete document.documentElement.dataset.mobileGlass;
+    };
+  }, [mobileGlassPowerSave]);
   const connectionUiState = useAtomValue(lodyConnectionUiStateAtom);
   const syncPhase = useAtomValue(mobileSyncPhaseAtom);
 

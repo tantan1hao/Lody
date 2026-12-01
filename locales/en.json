@@ -2650,6 +2650,8 @@
   "settings.integrations.github.selected": "{{count}} selected",
   "settings.integrations.github.showLess": "Show less",
   "settings.language.label": "Language",
+  "settings.mobileGlass.powerSave.helper": "Uses opaque mobile surfaces and disables blur to reduce visual effects.",
+  "settings.mobileGlass.powerSave.label": "Power saving material",
   "settings.liveActivities.description": "Show running conversations and permission requests in Live Activities.",
   "settings.liveActivities.enableToggle": "Enable Dynamic Island",
   "settings.liveActivities.title": "Dynamic Island",
