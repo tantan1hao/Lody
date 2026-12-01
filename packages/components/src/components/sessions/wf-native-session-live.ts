@@ -52,6 +52,8 @@ export function visibleNativeLiveEntries(
   historyText: string
 ): NativeLiveEntry[] {
   return entries.filter((entry) => {
+    // The same command can run again. Text inclusion would hide that later call.
+    if (entry.role === 'tool') return true;
     const probe = entry.text.trim();
     if (probe.length < 8) return true;
     return !historyText.includes(probe);
