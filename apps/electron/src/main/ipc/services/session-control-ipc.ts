@@ -8,6 +8,11 @@ import { getIpcContext, IpcMethod, IpcService } from 'electron-ipc-decorator'
 import { IPC_PUSH_CHANNELS, type SessionControlSendInput } from '@lody/shared/electron-ipc'
 import type { LocalSessionControlRequest } from '@lody/shared/message'
 import { getIpcServiceDeps } from '../ipc-service-deps'
+import {
+  defaultNativeSessionRoots,
+  readNativeSessionLive,
+  type NativeSessionKind
+} from '../../../../../../packages/components/src/components/sessions/wf-native-session-live-file'
 
 const execFileAsync = promisify(execFile)
 const WF_CARD_ID_RE = /^[A-Za-z0-9._-]+$/
@@ -277,4 +282,88 @@ export class SessionControlIpc extends IpcService {
     const errMsg = await shell.openPath(real)
     return errMsg ? { ok: false as const, error: errMsg } : { ok: true as const }
   }
+
+  @IpcMethod()
+  async readNativeSessionLive(payload: {
+    kind?: string
+    sessionId?: string
+    card?: string
+    offset?: number
+    waitMs?: number
+  }) {
+    const kind = payload?.kind === 'codex' || payload?.kind === 'grok' ? payload.kind : null
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
+    if (!kind || !sessionId) return { ok: false as const, error: 'invalid_request' }
+    const offset =
+      typeof payload.offset === 'number' && Number.isInteger(payload.offset) && payload.offset >= 0
+        ? payload.offset
+        : 0
+    const requested = typeof payload.waitMs === 'number' ? payload.waitMs : 8000
+    const waitMs = Math.max(0, Math.min(20_000, requested))
+    const home = os.homedir()
+    const roots = nativeSessionRoots(home, kind)
+    const cardStatus = readWfCardStatus(payload.card, home)
+    const snap = await readNativeSessionLive({
+      kind,
+      sessionId,
+      roots,
+      cursor: { offset, entries: [] },
+      cardStatus,
+      waitMs,
+      waitForGrowth: waitMs > 0 ? waitForNativeSessionGrowth : undefined
+    })
+    return {
+      ok: true as const,
+      missing: snap.missing,
+      reset: snap.reset,
+      offset: snap.cursor.offset,
+      added: snap.added,
+      entries: snap.reset ? snap.cursor.entries : snap.added,
+      cardStatus: snap.cardStatus,
+      filePath: snap.filePath
+    }
+  }
+}
+
+function nativeSessionRoots(home: string, kind: NativeSessionKind): string[] {
+  const defaults = defaultNativeSessionRoots(home)
+  const roots = [kind === 'codex' ? defaults.codex : defaults.grok]
+  if (kind === 'codex' && process.env.CODEX_HOME) {
+    roots.push(path.join(process.env.CODEX_HOME, 'sessions'))
+  }
+  if (kind === 'grok' && process.env.GROK_DIR) roots.push(process.env.GROK_DIR)
+  return roots
+}
+
+function readWfCardStatus(card: unknown, home: string): string | null {
+  if (typeof card !== 'string' || !WF_CARD_ID_RE.test(card)) return null
+  try {
+    const parsed = JSON.parse(
+      fs.readFileSync(path.join(home, 'wf', 'runs', card, 'state.json'), 'utf8')
+    ) as { status?: unknown }
+    return typeof parsed.status === 'string' ? parsed.status : null
+  } catch {
+    return null
+  }
+}
+
+function waitForNativeSessionGrowth(filePath: string, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let watcher: fs.FSWatcher | null = null
+    let settled = false
+    const finish = (grew: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      watcher?.close()
+      resolve(grew)
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    try {
+      watcher = fs.watch(filePath, () => finish(true))
+      watcher.on('error', () => finish(false))
+    } catch {
+      finish(false)
+    }
+  })
 }
