@@ -129,7 +129,7 @@ async function writeFinishedSessionDocument(input: {
       [input.acpSessionId]
     );
     const summary = importSummary(imported);
-    if (!summary) return false;
+    if (!summary || summary.failed > 0) return false;
     if (summary.conflicted > 0) {
       const resolved = await services.localProjects.resolveHistoryConflict(
         provider,
@@ -147,11 +147,13 @@ async function writeFinishedSessionDocument(input: {
   }
 }
 
-function importSummary(value: unknown): { conflicted: number } | null {
+function importSummary(value: unknown): { conflicted: number; failed: number } | null {
   if (!value || typeof value !== 'object' || isHistoryError(value) || !('summary' in value)) return null;
   const summary = value.summary;
   if (!summary || typeof summary !== 'object' || !('conflicted' in summary)) return null;
-  return typeof summary.conflicted === 'number' ? { conflicted: summary.conflicted } : null;
+  if (typeof summary.conflicted !== 'number') return null;
+  const failed = 'failed' in summary && typeof summary.failed === 'number' ? summary.failed : 0;
+  return { conflicted: summary.conflicted, failed };
 }
 
 function isHistoryError(value: unknown): boolean {
