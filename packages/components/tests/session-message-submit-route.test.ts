@@ -54,7 +54,7 @@ describe('resolveSessionMessageSubmitRoute', () => {
         queuedMessageBehavior: 'guide',
         canSteer: false,
       })
-    ).toEqual({ type: 'queue', reason: 'prompt_busy' });
+    ).toEqual({ type: 'queue', reason: 'steer_unsupported' });
   });
 
   it('honors explicit route overrides with forceDirect taking precedence', () => {
@@ -111,7 +111,7 @@ describe('resolveSessionMessageSubmitRoute', () => {
         queuedMessageBehavior: 'guide',
         canSteer: false,
       })
-    ).toEqual({ type: 'await_assistant_turn' });
+    ).toEqual({ type: 'queue', reason: 'steer_unsupported' });
   });
 
   it('explains a guide-mode queue when the message cannot steer yet', () => {
@@ -129,7 +129,7 @@ describe('resolveSessionMessageSubmitRoute', () => {
       queuedMessageBehavior: 'guide',
       canSteer: false,
     });
-    expect(guideQueueAnnouncement(noSteer, 'guide')).toBe('这条没能直接引导，已排队。');
+    expect(guideQueueAnnouncement(noSteer, 'guide')).toBe('该会话不支持引导，已排队');
   });
 });
 

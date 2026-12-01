@@ -2670,7 +2670,7 @@ export const SessionChatInputArea = memo(
         {isArchived || session.sessionKind === 'room' || isWfChatSession ? null : (
           <QueuedMessageBehaviorControl
             size="compact"
-            value={canSteerActiveTurn ? queuedMessageBehavior : 'queue'}
+            value={queuedMessageBehavior}
             onChange={setQueuedMessageBehavior}
             guideDisabled={!canSteerActiveTurn}
             className={isMobile ? 'h-8' : undefined}

@@ -37,6 +37,7 @@ export type MessageQueueDisplayProps = {
   onEditSave: (item: MessageQueueItem, task: string) => void | Promise<void>;
   onSteer: (item: MessageQueueItem) => void | Promise<void>;
   showSteerAction?: boolean;
+  nativeSteer?: boolean;
   className?: string;
 };
 
@@ -52,6 +53,7 @@ export function MessageQueueDisplay({
   onEditSave,
   onSteer,
   showSteerAction = false,
+  nativeSteer = false,
   className,
 }: MessageQueueDisplayProps) {
   const { t } = useTranslation();
@@ -156,8 +158,8 @@ export function MessageQueueDisplay({
                     sessionId={sessionId}
                     item={item}
                     index={index}
-                    isFirst={index === 0}
-                    showSteerAction={showSteerAction}
+                    showSteerAction={showSteerAction && (nativeSteer || index === 0)}
+                    nativeSteer={nativeSteer}
                     canReorder={canReorder}
                     isEditing={isEditing}
                     editValue={isEditing ? editing.editValue : ''}

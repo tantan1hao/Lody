@@ -1,4 +1,4 @@
-import type { PreviewVisualCommentMutation, SessionId } from '@lody/shared';
+import type { PreviewVisualCommentMutation, SessionDocMeta, SessionId } from '@lody/shared';
 
 // # WorkspaceWriter — the renderer's authored-write seam
 //
@@ -91,6 +91,11 @@ export interface WorkspaceWriter {
   /** Message-queue mutations (durable CRDT on the session doc). */
   enqueueSessionMessage(sessionId: string, item: Record<string, unknown>): Promise<void>;
   removeSessionMessage(sessionId: string, itemId: string): Promise<void>;
+  moveSessionMessageToHistory(
+    sessionId: string,
+    itemId: string,
+    entry: SessionDocMeta['history'][number]
+  ): Promise<boolean>;
   updateSessionMessage(
     sessionId: string,
     itemId: string,

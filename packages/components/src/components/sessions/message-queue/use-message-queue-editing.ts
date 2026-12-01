@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { MessageQueueItem } from '@lody/shared';
+import type { MessageQueueItem, SessionInputBlock } from '@lody/shared';
 import { extractPromptPreviewFromInputBlocks, normalizeSessionInputBlocks } from '@lody/shared';
 
 export function getEditableTaskText(item: MessageQueueItem): string {
@@ -9,6 +9,45 @@ export function getEditableTaskText(item: MessageQueueItem): string {
   );
   const text = extractPromptPreviewFromInputBlocks(blocks);
   return text || item.acpSessionConfig?.prompt || item.task;
+}
+
+export function buildEditedMessageQueueItem(
+  item: MessageQueueItem,
+  task: string,
+  imageOnlyLabel: string
+): MessageQueueItem {
+  const nextTask = task.trim();
+  const inputBlocks = normalizeSessionInputBlocks(
+    item.acpSessionConfig?.inputBlocks,
+    item.acpSessionConfig?.prompt ?? item.task
+  );
+  const nonTextInputBlocks: SessionInputBlock[] = inputBlocks.filter(
+    (block) => block.type !== 'text'
+  );
+  const nextInputBlocks: SessionInputBlock[] = nextTask
+    ? [{ type: 'text', text: nextTask }, ...nonTextInputBlocks]
+    : nonTextInputBlocks;
+
+  if (!item.acpSessionConfig) {
+    return {
+      ...item,
+      task: nextTask || imageOnlyLabel,
+      isEditing: false,
+      editingStartedAt: undefined,
+    };
+  }
+
+  return {
+    ...item,
+    task: nextTask || imageOnlyLabel,
+    isEditing: false,
+    editingStartedAt: undefined,
+    acpSessionConfig: {
+      ...item.acpSessionConfig,
+      prompt: nextTask,
+      inputBlocks: nextInputBlocks.length > 0 ? nextInputBlocks : undefined,
+    },
+  };
 }
 
 export type MessageQueueEditingCallbacks = {
@@ -55,9 +94,7 @@ export function useMessageQueueEditing(
   useEffect(() => {
     return () => {
       const cid = editingCidRef.current;
-      const item = cid
-        ? itemsRef.current.find((candidate) => candidate.$cid === cid)
-        : undefined;
+      const item = cid ? itemsRef.current.find((candidate) => candidate.$cid === cid) : undefined;
       if (item?.isEditing) {
         void onEditCancelRef.current(item);
       }

@@ -6,6 +6,7 @@ export { shouldRequestNativeQueueSteer } from './queued-message-steer';
 export { QueuedImagePreview } from './queued-image-preview';
 export type { QueuedImageBlock } from './queued-image-preview';
 export {
+  buildEditedMessageQueueItem,
   useMessageQueueEditing,
   getEditableTaskText,
   type MessageQueueEditing,
