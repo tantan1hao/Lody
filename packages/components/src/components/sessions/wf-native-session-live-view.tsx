@@ -85,12 +85,12 @@ export function useWfNativeSessionLive(input: {
           alreadyWritten: writeAttempted.current,
         });
         if (action === 'write-once') {
-          writeAttempted.current = true;
-          await writeFinishedSessionDocument({
+          const wrote = await writeFinishedSessionDocument({
             session: sessionRef.current,
             workspaceId: workspaceRef.current,
             acpSessionId: sessionId,
           });
+          if (wrote) writeAttempted.current = true;
         }
         if (result.missing) await sleep(2000);
       }
@@ -111,11 +111,11 @@ async function writeFinishedSessionDocument(input: {
   session: SessionMeta;
   workspaceId: string | null;
   acpSessionId: string;
-}): Promise<void> {
+}): Promise<boolean> {
   const services = getIpcServices();
   const project = input.session.project;
   if (!services || !input.workspaceId || project?.kind !== 'local' || !project.localProjectId) {
-    return;
+    return false;
   }
   const provider: LocalProjectHistoryProvider = input.session.externalHistory?.provider ?? {
     cliType: input.session.cliType,
@@ -128,19 +128,34 @@ async function writeFinishedSessionDocument(input: {
       project.localProjectId,
       [input.acpSessionId]
     );
-    if (!imported || typeof imported !== 'object' || !('summary' in imported)) return;
-    if (imported.summary.conflicted > 0) {
-      await services.localProjects.resolveHistoryConflict(
+    const summary = importSummary(imported);
+    if (!summary) return false;
+    if (summary.conflicted > 0) {
+      const resolved = await services.localProjects.resolveHistoryConflict(
         provider,
         input.workspaceId,
         project.localProjectId,
         input.session.id as SessionId,
         input.acpSessionId
       );
+      if (isHistoryError(resolved)) return false;
     }
+    return true;
   } catch {
-    // The live tail already shows the native file. One write attempt is enough.
+    // A held history lock is temporary. Leave the write unmarked so the next poll retries.
+    return false;
   }
+}
+
+function importSummary(value: unknown): { conflicted: number } | null {
+  if (!value || typeof value !== 'object' || isHistoryError(value) || !('summary' in value)) return null;
+  const summary = value.summary;
+  if (!summary || typeof summary !== 'object' || !('conflicted' in summary)) return null;
+  return typeof summary.conflicted === 'number' ? { conflicted: summary.conflicted } : null;
+}
+
+function isHistoryError(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && 'error' in value && value.error);
 }
 
 function sleep(ms: number): Promise<void> {
