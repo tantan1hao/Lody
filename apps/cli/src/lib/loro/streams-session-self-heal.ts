@@ -99,9 +99,41 @@ export class StreamsSessionRebuildUnsupportedError extends Error {
  * `syncRunner.detachRoomsForResource` is loro-repo 0.20 internal; it is
  * feature-checked and the call fails with
  * `StreamsSessionRebuildUnsupportedError` instead of guessing.
- * `restartRoomSessions` rejects while a one-shot sync is still in flight; the
- * caller counts that as a failed heal and retries later.
+ * `restartRoomSessions` rejects while a one-shot sync or join acquisition is
+ * still in flight. The diagnostic channel fires from inside the failing room
+ * write/sync itself, so those operations are often still settling when the heal
+ * reaches this point; a short bounded retry lets them drain instead of failing
+ * the whole heal on the race.
  */
+export const ACTIVE_ROOM_RESTART_ERROR_TEXT = 'Cannot restart an active Streams room session';
+
+/** Bounded drain window before giving the rebuild back to the heal backoff. */
+const ACTIVE_ROOM_RESTART_ATTEMPTS = 5;
+const ACTIVE_ROOM_RESTART_RETRY_DELAY_MS = 100;
+
+async function restartRoomSessionsWithDrain(
+  restartRoomSessions: (
+    rooms: ReadonlyArray<{ kind: 'flock'; flockDocId: string }>
+  ) => Promise<void>,
+  flockDocId: string
+): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await restartRoomSessions([{ kind: 'flock', flockDocId }]);
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        attempt >= ACTIVE_ROOM_RESTART_ATTEMPTS ||
+        !message.includes(ACTIVE_ROOM_RESTART_ERROR_TEXT)
+      ) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, ACTIVE_ROOM_RESTART_RETRY_DELAY_MS));
+    }
+  }
+}
+
 export async function rebuildFlockDocStreamsSession(
   repo: LoroRepo,
   flockDocId: string,
@@ -123,7 +155,8 @@ export async function rebuildFlockDocStreamsSession(
 
   const rebind = await syncRunner.detachRoomsForResource.call(syncRunner, 'flock-doc', flockDocId);
   try {
-    await adapter.restartRoomSessions.call(adapter, [{ kind: 'flock', flockDocId }]);
+    const restartRoomSessions = adapter.restartRoomSessions.bind(adapter);
+    await restartRoomSessionsWithDrain(restartRoomSessions, flockDocId);
   } finally {
     await rebind();
   }

@@ -125,6 +125,20 @@ describe('rebuildFlockDocStreamsSession', () => {
     expect(calls.at(-1)).toBe('rebind');
   });
 
+  it('retries through transient active-room restart refusals before failing', async () => {
+    let attempts = 0;
+    const { repo } = makeRepo(async () => {
+      attempts += 1;
+      if (attempts < 3) {
+        throw new Error(
+          'Cannot restart an active Streams room session; drain and release all room operations first'
+        );
+      }
+    });
+    await rebuildFlockDocStreamsSession(repo, 'flock-1');
+    expect(attempts).toBe(3);
+  });
+
   it('refuses instead of guessing when loro-repo internals are missing', async () => {
     const repo = {
       getTransportAdapter: () => ({ restartRoomSessions: async () => {} }),

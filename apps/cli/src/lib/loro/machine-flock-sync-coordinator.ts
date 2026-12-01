@@ -154,6 +154,25 @@ export class MachineFlockSyncCoordinator {
     if (machineId.length === 0) return;
     const state = this.getState(machineId);
     state.dirty = true;
+    // The diagnostic fires from inside the failing room write/sync, so the
+    // coordinator's own one-shot sync or join may still be settling. Await it
+    // first: restartRoomSessions refuses a room with active operations, and
+    // rebuilding while our own sync holds the room is a deterministic loss.
+    if (state.activeSync) {
+      try {
+        await state.activeSync;
+      } catch {
+        // The failure is the reason we are here.
+      }
+    }
+    if (state.joinPromise) {
+      try {
+        await state.joinPromise;
+      } catch {
+        // Same.
+      }
+    }
+    if (this.cleanedUp) return;
     await this.handleFrozenAppendFailure(state, 'diag-frozen-append', detail);
   }
 

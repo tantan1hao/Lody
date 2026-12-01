@@ -34,6 +34,7 @@ import {
   type ModelInfo,
   parseAskUserQuestionElicitationRequest,
   buildAskUserQuestionElicitationResponse,
+  parseLodyTaskMeta,
   formatMcpResolutionProblem,
   getServerNow,
   isAcpModelConfigOption,
@@ -951,6 +952,7 @@ export class AgentClient implements acp.Client {
       return;
     }
 
+    this.maybeArchiveSubagentTranscriptFromSessionUpdate(notification, params.sessionId);
     this.options.onUpdateMessage(notification);
     return;
   }
@@ -1532,7 +1534,19 @@ export class AgentClient implements acp.Client {
     }
 
     this.options.onUpdateMessage(result.notification);
-    this.scheduleClaudeSubagentTranscriptArchive(params);
+    const message =
+      params.message && typeof params.message === 'object'
+        ? (params.message as Record<string, unknown>)
+        : undefined;
+    const asText = (value: unknown): string | undefined =>
+      typeof value === 'string' && value.length > 0 ? value : undefined;
+    this.scheduleClaudeSubagentTranscriptArchive({
+      taskId: asText(message?.task_id),
+      toolUseId: asText(message?.tool_use_id),
+      terminal: asText(message?.subtype) === 'task_notification',
+      acpSessionId: asText(params.acpSessionId),
+      messageSessionId: asText(message?.session_id),
+    });
   }
 
   /**
@@ -1541,50 +1555,70 @@ export class AgentClient implements acp.Client {
    * task: the terminal event always refreshes, intermediate events refresh at
    * most every few seconds while the panel polls.
    */
-  private scheduleClaudeSubagentTranscriptArchive(params: Record<string, unknown>): void {
+  private scheduleClaudeSubagentTranscriptArchive(args: {
+    taskId?: string;
+    toolUseId?: string;
+    terminal: boolean;
+    acpSessionId?: string;
+    messageSessionId?: string;
+  }): void {
     const workspaceId = this.options.workspaceId;
-    if (!workspaceId) {
+    if (!workspaceId || !args.taskId || !args.toolUseId) {
       return;
     }
-    const message =
-      params.message && typeof params.message === 'object'
-        ? (params.message as Record<string, unknown>)
-        : undefined;
-    const asText = (value: unknown): string | undefined =>
-      typeof value === 'string' && value.length > 0 ? value : undefined;
-    const taskId = asText(message?.task_id);
-    const toolUseId = asText(message?.tool_use_id);
-    const subtype = asText(message?.subtype);
-    if (!taskId || !toolUseId || !subtype) {
-      return;
-    }
-    const terminal = subtype === 'task_notification';
     const now = Date.now();
-    const last = this.claudeSubagentTranscriptArchiveAt.get(taskId);
-    if (!terminal && last !== undefined && now - last < CLAUDE_SUBAGENT_ARCHIVE_MIN_INTERVAL_MS) {
+    const last = this.claudeSubagentTranscriptArchiveAt.get(args.taskId);
+    if (
+      !args.terminal &&
+      last !== undefined &&
+      now - last < CLAUDE_SUBAGENT_ARCHIVE_MIN_INTERVAL_MS
+    ) {
       return;
     }
-    this.claudeSubagentTranscriptArchiveAt.set(taskId, now);
-    const acpSessionId = asText(params.acpSessionId) ?? asText(message?.session_id);
+    this.claudeSubagentTranscriptArchiveAt.set(args.taskId, now);
     void archiveClaudeSubagentTranscript({
-      acpSessionId,
-      messageSessionId: asText(message?.session_id),
-      toolUseId,
+      acpSessionId: args.acpSessionId ?? args.messageSessionId,
+      messageSessionId: args.messageSessionId,
+      toolUseId: args.toolUseId,
       workspaceId,
       sessionId: this.options.sessionId,
     })
       .then((result) => {
         if (!result.copied) {
           this.logger.debug(
-            `[${this.options.sessionId}] Claude subagent transcript not archived (task=${taskId} reason=${result.reason ?? 'unknown'})`
+            `[${this.options.sessionId}] Claude subagent transcript not archived (task=${args.taskId} reason=${result.reason ?? 'unknown'})`
           );
         }
       })
       .catch((error: unknown) => {
         this.logger.debug(
-          `[${this.options.sessionId}] Claude subagent transcript archive failed (task=${taskId}): ${formatErrorMessage(error)}`
+          `[${this.options.sessionId}] Claude subagent transcript archive failed (task=${args.taskId}): ${formatErrorMessage(error)}`
         );
       });
+  }
+
+  /**
+   * The Claude ACP adapter delivers task lifecycle on the standard
+   * session/update channel (tool_call/_update carrying _meta.lody.task), not
+   * through the legacy extension method. Mirror the transcript archive from
+   * that path so the panel can show the conversation for real events.
+   */
+  private maybeArchiveSubagentTranscriptFromSessionUpdate(
+    notification: AcpSessionNotification,
+    acpSessionId: string
+  ): void {
+    const meta = (notification.update as { _meta?: unknown })._meta;
+    const task = parseLodyTaskMeta(meta);
+    if (!task || !task.toolUseId) {
+      return;
+    }
+    this.scheduleClaudeSubagentTranscriptArchive({
+      taskId: task.taskId,
+      toolUseId: task.toolUseId,
+      terminal: task.status === 'completed' || task.status === 'failed',
+      acpSessionId,
+      messageSessionId: acpSessionId,
+    });
   }
 
   private tryHandleKimiTaskLifecycleExtension(
