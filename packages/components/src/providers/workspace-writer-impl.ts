@@ -187,6 +187,27 @@ export function createDirectWorkspaceWriter(deps: DirectWorkspaceWriterDeps): Wo
       await bumpMessageQueueWatermark(sessionId);
     },
 
+    async moveSessionMessageToHistory(sessionId, itemId, entry) {
+      const moved = await withSessionStore(sessionId, (store) => {
+        let moved = false;
+        store.setState((draft: SessionDocMeta) => {
+          const mq = (draft.mq ?? []) as MessageQueueItem[];
+          if (!mq.some((item) => item.$cid === itemId && !item.isEditing)) return;
+          if (draft.history.some((existing) => existing.id === entry.id)) return;
+          draft.history.push(entry);
+          draft.mq = mq.filter((item) => item.$cid !== itemId);
+          moved = true;
+        });
+        return moved;
+      });
+      if (moved) {
+        void bumpMessageQueueWatermark(sessionId).catch((error: unknown) => {
+          console.warn('Failed to publish queue watermark after moving message', error);
+        });
+      }
+      return moved;
+    },
+
     async updateSessionMessage(sessionId, itemId, patch) {
       await withSessionStore(sessionId, (store) => {
         store.setState((draft: SessionDocMeta) => {

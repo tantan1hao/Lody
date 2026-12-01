@@ -7,6 +7,7 @@ import type { MessageQueueItem, SessionId } from '@lody/shared';
 import { normalizeSessionInputBlocks } from '@lody/shared';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ui/tooltip';
 import { isImeComposingKeyboardEvent } from '@/lib/ime';
+import { queueText } from '@/i18n/message-queue';
 import { cn } from '@/lib/utils';
 import { QueuedImagePreview, type QueuedImageBlock } from './queued-image-preview';
 import { getEditableTaskText } from './use-message-queue-editing';
@@ -17,7 +18,7 @@ export type MessageQueueRowProps = {
   sessionId: SessionId;
   item: MessageQueueItem;
   index: number;
-  isFirst: boolean;
+  nativeSteer?: boolean;
   showSteerAction: boolean;
   canReorder: boolean;
   isEditing: boolean;
@@ -34,6 +35,7 @@ export type MessageQueueRowProps = {
 type EditCommitProps = {
   imageBlocks: QueuedImageBlock[];
   onCommitEdit: () => void;
+  onDiscardEdit: () => void;
 };
 
 export function MessageQueueRow(props: MessageQueueRowProps) {
@@ -77,6 +79,12 @@ export function MessageQueueRow(props: MessageQueueRowProps) {
     onSaveEdit(item);
   }, [editValue, imageBlocks.length, item, onCancelEdit, onSaveEdit]);
 
+  const discardEdit = useCallback(() => {
+    if (hasCommittedRef.current) return;
+    hasCommittedRef.current = true;
+    onCancelEdit(item);
+  }, [item, onCancelEdit]);
+
   // A failed write leaves the row in edit mode; re-arm so the user can commit again.
   useEffect(() => {
     if (isEditing && !isPending) {
@@ -96,7 +104,12 @@ export function MessageQueueRow(props: MessageQueueRowProps) {
       )}
     >
       <LeadingHandle {...props} sortable={sortable} />
-      <RowBody {...props} imageBlocks={imageBlocks} onCommitEdit={commitEdit} />
+      <RowBody
+        {...props}
+        imageBlocks={imageBlocks}
+        onCommitEdit={commitEdit}
+        onDiscardEdit={discardEdit}
+      />
       <RowActions {...props} />
     </div>
   );
@@ -161,6 +174,7 @@ function RowBody(props: MessageQueueRowProps & EditCommitProps) {
     imageBlocks,
     onEditValueChange,
     onCommitEdit,
+    onDiscardEdit,
   } = props;
 
   const inlineImages = imageBlocks.slice(0, MAX_INLINE_IMAGES);
@@ -168,9 +182,6 @@ function RowBody(props: MessageQueueRowProps & EditCommitProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   if (isEditing) {
-    // Enter, the confirm button, and clicking away all commit; Shift+Enter inserts a
-    // newline. Esc blurs, which commits too — there is no separate "discard changes"
-    // affordance by design.
     return (
       <div className="min-w-0 flex-1">
         <div
@@ -178,6 +189,9 @@ function RowBody(props: MessageQueueRowProps & EditCommitProps) {
             'rounded-md border border-border/60 bg-background/80 transition-colors',
             'focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20'
           )}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) onCommitEdit();
+          }}
         >
           <textarea
             ref={textareaRef}
@@ -196,16 +210,15 @@ function RowBody(props: MessageQueueRowProps & EditCommitProps) {
             disabled={isPending}
             aria-label={t('sessions.messageQueue.editMessage', 'Edit queued message')}
             onChange={(event) => onEditValueChange(event.currentTarget.value)}
-            onBlur={onCommitEdit}
             onKeyDown={(event) => {
+              if (isImeComposingKeyboardEvent(event)) return;
               if (event.key === 'Escape') {
                 event.preventDefault();
-                event.currentTarget.blur();
+                event.stopPropagation();
+                onDiscardEdit();
                 return;
               }
               if (event.key !== 'Enter' || event.shiftKey) return;
-              // An IME uses Enter to accept its candidate; that must not commit the edit.
-              if (isImeComposingKeyboardEvent(event)) return;
               event.preventDefault();
               onCommitEdit();
             }}
@@ -214,7 +227,14 @@ function RowBody(props: MessageQueueRowProps & EditCommitProps) {
               corner without long text ever scrolling underneath it. Suppressing
               mousedown keeps focus in the textarea, so the click commits through
               onCommitEdit instead of racing the blur handler for the same write. */}
-          <div className="flex justify-end px-1 pb-1">
+          <div className="flex justify-end gap-0.5 px-1 pb-1">
+            <IconAction
+              icon={X}
+              label={t(queueText.cancelEdit)}
+              disabled={isPending}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onDiscardEdit}
+            />
             <IconAction
               icon={Check}
               label={t('sessions.messageQueue.saveEdit', 'Save changes (Enter)')}
@@ -278,7 +298,19 @@ function RowBody(props: MessageQueueRowProps & EditCommitProps) {
 
 function RowActions(props: MessageQueueRowProps) {
   const { t } = useTranslation();
-  const { item, isFirst, showSteerAction, isEditing, onStartEdit, onRemove, onSteer } = props;
+  const {
+    item,
+    nativeSteer,
+    showSteerAction,
+    isEditing,
+    isPending,
+    onStartEdit,
+    onRemove,
+    onSteer,
+  } = props;
+  const sendLabel = nativeSteer
+    ? t(queueText.sendNowSteer)
+    : t('sessions.messageQueue.sendNow', '立即发送');
 
   // In edit mode the textarea owns the row: it carries its own confirm button, so we
   // render no row-level actions that would compete for the click mid-edit.
@@ -288,10 +320,11 @@ function RowActions(props: MessageQueueRowProps) {
 
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      {isFirst && showSteerAction ? (
+      {showSteerAction ? (
         <TextAction
-          text={t('sessions.messageQueue.sendNow', '立即发送')}
-          ariaLabel={t('sessions.messageQueue.sendNow', '立即发送')}
+          text={sendLabel}
+          ariaLabel={sendLabel}
+          disabled={isPending}
           onClick={() => {
             void onSteer(item);
           }}
@@ -300,12 +333,14 @@ function RowActions(props: MessageQueueRowProps) {
       <IconAction
         icon={Pencil}
         label={t('sessions.messageQueue.editMessage', 'Edit queued message')}
+        disabled={isPending}
         onClick={() => onStartEdit(item)}
       />
       <IconAction
         icon={X}
         label={t('sessions.messageQueue.remove', 'Remove from queue')}
         destructive
+        disabled={isPending}
         onClick={() => {
           void onRemove(item.$cid);
         }}
@@ -317,16 +352,19 @@ function RowActions(props: MessageQueueRowProps) {
 function TextAction({
   text,
   ariaLabel,
+  disabled,
   onClick,
 }: {
   text: string;
   ariaLabel: string;
+  disabled: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
       aria-label={ariaLabel}
+      disabled={disabled}
       className={cn(
         'flex h-5 shrink-0 items-center justify-center rounded px-1.5',
         'text-[11px] font-medium text-muted-foreground transition-colors',
