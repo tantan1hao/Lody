@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SessionId } from '@lody/shared';
 
+const docState = vi.hoisted(() => ({
+  history: [] as unknown[],
+}));
+
 const history = [
   {
     id: 'h-old',
@@ -43,7 +47,7 @@ const history = [
 ];
 
 vi.mock('../src/hooks/use-session-doc', () => ({
-  useSessionDoc: () => ({ doc: { history } }),
+  useSessionDoc: () => ({ doc: { history: docState.history } }),
 }));
 
 const { BackgroundTasksPanel } = await import('../src/components/sessions/background-tasks-panel');
@@ -58,6 +62,7 @@ describe('BackgroundTasksPanel', () => {
   let root: Root;
 
   beforeEach(() => {
+    docState.history = history;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -102,5 +107,41 @@ describe('BackgroundTasksPanel', () => {
     expect(heard).toEqual([{ sessionId: 'session-1', historyId: 'h-live' }]);
     expect(onJump).toHaveBeenCalledWith('h-live');
     window.removeEventListener(SCROLL_TO_HISTORY_EVENT, listener);
+  });
+
+  it('opens the child session named by Claude ACP task metadata', () => {
+    docState.history = [
+      {
+        id: 'h-child',
+        role: 'assistant',
+        timestamp: new Date().toISOString(),
+        items: [
+          {
+            type: 'subagent_task',
+            taskId: 'sa-open',
+            status: 'in_progress',
+            description: 'Inspect auth',
+            session_id: 'child-session-9',
+          },
+        ],
+      },
+    ];
+    const onOpenSession = vi.fn();
+    act(() => {
+      root.render(
+        createElement(BackgroundTasksPanel, {
+          sessionId: 'session-1' as SessionId,
+          onOpenSession,
+        })
+      );
+    });
+
+    const row = [...container.querySelectorAll('[data-testid="background-tasks-panel"] button')].find(
+      (button) => button.textContent?.includes('Inspect auth')
+    );
+    expect(row).toBeTruthy();
+    act(() => (row as HTMLButtonElement).click());
+    expect(onOpenSession).toHaveBeenCalledWith('child-session-9');
+    expect(container.querySelector('[data-testid="background-task-detail"]')).toBeNull();
   });
 });

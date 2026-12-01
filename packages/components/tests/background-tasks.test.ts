@@ -172,6 +172,77 @@ describe('collectBackgroundTasks', () => {
       ['tc-old-bg', 'shell', 'unknown', 'sleep 999', 'old'],
     ]);
   });
+
+  it('maps a Claude ACP session_id onto the child session', () => {
+    const tasks = collectBackgroundTasks([
+      entry('h1', [
+        {
+          type: 'tool_call',
+          toolCallId: 'tc-task',
+          status: 'in_progress',
+          toolName: 'Task',
+          rawInput: {
+            prompt: 'Audit the auth module',
+            description: 'Audit auth',
+            session_id: 'child-from-input',
+          },
+        },
+        {
+          type: 'subagent_task',
+          taskId: 'sa-child',
+          status: 'in_progress',
+          toolUseId: 'tc-task',
+          description: 'Audit auth',
+          session_id: 'child-session-1',
+        },
+      ]),
+    ]);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.sessionId).toBe('child-session-1');
+  });
+
+  it('maps sessionId from Claude ACP _meta.lody.task when the lifecycle row omits it', () => {
+    const tasks = collectBackgroundTasks([
+      entry('h1', [
+        {
+          type: 'tool_call',
+          toolCallId: 'tc-meta',
+          status: 'in_progress',
+          toolName: 'Task',
+          rawInput: { prompt: 'Look around', description: 'Look' },
+          _meta: { lody: { task: { sessionId: 'child-session-2' } } },
+        },
+      ]),
+    ]);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      id: 'tc-meta',
+      kind: 'subagent',
+      sessionId: 'child-session-2',
+    });
+  });
+
+  it('keeps a later Claude ACP session_id when the first lifecycle event had none', () => {
+    const tasks = collectBackgroundTasks([
+      entry('h1', [
+        {
+          type: 'subagent_task',
+          taskId: 'sa-late',
+          status: 'in_progress',
+          description: 'Explore',
+        },
+      ]),
+      entry('h2', [
+        {
+          type: 'subagent_task',
+          taskId: 'sa-late',
+          status: 'completed',
+          session_id: 'child-session-3',
+        },
+      ]),
+    ]);
+    expect(tasks[0]?.sessionId).toBe('child-session-3');
+  });
 });
 
 describe('deriveToolCallStatus', () => {
