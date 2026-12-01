@@ -1,6 +1,11 @@
 export type SessionMessageSubmitRoute =
   | { type: 'direct_dispatch' }
   | { type: 'guide' }
+  /**
+   * Guide mode, the prompt is busy, and the assistant turn id is not visible yet.
+   * The caller queues the message and says why, then sends the queue head once the turn appears.
+   */
+  | { type: 'await_assistant_turn' }
   | {
       type: 'queue';
       reason:
@@ -32,6 +37,10 @@ export type SessionMessageSubmitRouteInput = {
  * cross-room window where history has arrived but presence has not: queuing is
  * safe for both a genuinely active turn and a stale transcript, while direct
  * dispatch can violate the session's single-turn contract.
+ *
+ * Guide mode never drops a message into the queue without a distinct route the
+ * caller can explain. A busy prompt with no visible assistant turn waits for
+ * that turn (`await_assistant_turn`) instead of looking like an ordinary queue.
  */
 export function resolveSessionMessageSubmitRoute({
   forceDirect,
@@ -53,15 +62,13 @@ export function resolveSessionMessageSubmitRoute({
   if (isRoom && roomUserSendInFlight) {
     return { type: 'queue', reason: 'room_send_in_flight' };
   }
-  if (
-    !forceQueue &&
-    !isRoom &&
-    isPromptBusy &&
-    queuedMessageBehavior === 'guide' &&
-    canSteer &&
-    hasUnfinishedAssistantTurn
-  ) {
-    return { type: 'guide' };
+  if (!forceQueue && !isRoom && isPromptBusy && queuedMessageBehavior === 'guide') {
+    if (!hasUnfinishedAssistantTurn) {
+      return { type: 'await_assistant_turn' };
+    }
+    if (canSteer) {
+      return { type: 'guide' };
+    }
   }
   if (forceQueue) {
     return { type: 'queue', reason: 'forced' };
@@ -73,4 +80,41 @@ export function resolveSessionMessageSubmitRoute({
     return { type: 'queue', reason: 'unfinished_assistant_turn' };
   }
   return { type: 'direct_dispatch' };
+}
+
+/** User-visible reason when guide mode cannot send immediately. Queue mode stays quiet. */
+export function guideQueueAnnouncement(
+  route: SessionMessageSubmitRoute,
+  queuedMessageBehavior: 'queue' | 'guide'
+): string | null {
+  if (queuedMessageBehavior !== 'guide') return null;
+  if (route.type === 'await_assistant_turn') {
+    return '当前回复还没开始，这条先排队。回复一出现就按引导发出。';
+  }
+  if (
+    route.type === 'queue' &&
+    (route.reason === 'prompt_busy' || route.reason === 'unfinished_assistant_turn')
+  ) {
+    return '这条没能直接引导，已排队。';
+  }
+  return null;
+}
+
+/**
+ * When to act on the queue head after the user enters guide mode, or after the
+ * assistant turn they were waiting on shows up. Other renders do nothing, so a
+ * queued head is not sent again on every update.
+ */
+export function guideQueueHeadAction(input: {
+  behavior: 'queue' | 'guide';
+  switchedToGuide: boolean;
+  assistantTurnAppeared: boolean;
+  hasQueueHead: boolean;
+  isPromptBusy: boolean;
+  hasAssistantTurn: boolean;
+}): 'process' | 'wait' | 'none' {
+  if (input.behavior !== 'guide' || !input.hasQueueHead) return 'none';
+  if (!input.switchedToGuide && !input.assistantTurnAppeared) return 'none';
+  if (input.isPromptBusy && !input.hasAssistantTurn) return 'wait';
+  return 'process';
 }

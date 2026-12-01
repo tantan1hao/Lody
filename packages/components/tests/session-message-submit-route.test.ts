@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { resolveSessionMessageSubmitRoute } from '../src/components/sessions/session-message-submit-route';
+import {
+  guideQueueAnnouncement,
+  guideQueueHeadAction,
+  resolveSessionMessageSubmitRoute,
+} from '../src/components/sessions/session-message-submit-route';
 
 const resolve = (overrides: Partial<Parameters<typeof resolveSessionMessageSubmitRoute>[0]> = {}) =>
   resolveSessionMessageSubmitRoute({
@@ -82,5 +86,104 @@ describe('resolveSessionMessageSubmitRoute', () => {
         queuedMessageBehavior: 'guide',
       })
     ).toEqual({ type: 'queue', reason: 'prompt_busy' });
+    expect(
+      resolve({
+        isRoom: true,
+        isPromptBusy: true,
+        queuedMessageBehavior: 'guide',
+      })
+    ).toEqual({ type: 'queue', reason: 'prompt_busy' });
+  });
+
+  it('waits for the assistant turn instead of silently queueing a busy guide send', () => {
+    const route = resolve({
+      isPromptBusy: true,
+      queuedMessageBehavior: 'guide',
+    });
+    expect(route).toEqual({ type: 'await_assistant_turn' });
+    expect(guideQueueAnnouncement(route, 'guide')).toBe(
+      '当前回复还没开始，这条先排队。回复一出现就按引导发出。'
+    );
+    expect(guideQueueAnnouncement(route, 'queue')).toBeNull();
+    expect(
+      resolve({
+        isPromptBusy: true,
+        queuedMessageBehavior: 'guide',
+        canSteer: false,
+      })
+    ).toEqual({ type: 'await_assistant_turn' });
+  });
+
+  it('explains a guide-mode queue when the message cannot steer yet', () => {
+    const unfinished = resolve({
+      hasUnfinishedAssistantTurn: true,
+      queuedMessageBehavior: 'guide',
+    });
+    expect(unfinished).toEqual({ type: 'queue', reason: 'unfinished_assistant_turn' });
+    expect(guideQueueAnnouncement(unfinished, 'guide')).toBe('这条没能直接引导，已排队。');
+    expect(guideQueueAnnouncement(unfinished, 'queue')).toBeNull();
+
+    const noSteer = resolve({
+      isPromptBusy: true,
+      hasUnfinishedAssistantTurn: true,
+      queuedMessageBehavior: 'guide',
+      canSteer: false,
+    });
+    expect(guideQueueAnnouncement(noSteer, 'guide')).toBe('这条没能直接引导，已排队。');
+  });
+});
+
+describe('guideQueueHeadAction', () => {
+  const base = {
+    behavior: 'guide' as const,
+    switchedToGuide: false,
+    assistantTurnAppeared: false,
+    hasQueueHead: true,
+    isPromptBusy: false,
+    hasAssistantTurn: false,
+  };
+
+  it('processes the queue head when the user switches to guide and the session can send', () => {
+    expect(guideQueueHeadAction({ ...base, switchedToGuide: true })).toBe('process');
+    expect(
+      guideQueueHeadAction({
+        ...base,
+        switchedToGuide: true,
+        isPromptBusy: true,
+        hasAssistantTurn: true,
+      })
+    ).toBe('process');
+  });
+
+  it('waits when guide is selected while the prompt is busy and no assistant turn is visible', () => {
+    expect(
+      guideQueueHeadAction({
+        ...base,
+        switchedToGuide: true,
+        isPromptBusy: true,
+        hasAssistantTurn: false,
+      })
+    ).toBe('wait');
+  });
+
+  it('processes the head once the waited-for assistant turn appears', () => {
+    expect(
+      guideQueueHeadAction({
+        ...base,
+        assistantTurnAppeared: true,
+        isPromptBusy: true,
+        hasAssistantTurn: true,
+      })
+    ).toBe('process');
+  });
+
+  it('does not process the head on an ordinary guide-mode render', () => {
+    expect(guideQueueHeadAction(base)).toBe('none');
+    expect(guideQueueHeadAction({ ...base, behavior: 'queue', switchedToGuide: true })).toBe(
+      'none'
+    );
+    expect(guideQueueHeadAction({ ...base, switchedToGuide: true, hasQueueHead: false })).toBe(
+      'none'
+    );
   });
 });

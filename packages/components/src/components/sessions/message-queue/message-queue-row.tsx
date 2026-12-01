@@ -290,11 +290,8 @@ function RowActions(props: MessageQueueRowProps) {
     <div className="flex shrink-0 items-center gap-0.5">
       {isFirst && showSteerAction ? (
         <TextAction
-          text={t('sessions.messageQueue.guideAction', 'Steer')}
-          ariaLabel={t(
-            'sessions.messageQueue.guide',
-            'Steer the active response with this message'
-          )}
+          text={t('sessions.messageQueue.sendNow', '立即发送')}
+          ariaLabel={t('sessions.messageQueue.sendNow', '立即发送')}
           onClick={() => {
             void onSteer(item);
           }}

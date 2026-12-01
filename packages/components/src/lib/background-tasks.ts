@@ -42,6 +42,8 @@ export type BackgroundTask = {
   /** History entry that spawned the task — the "jump back" target. */
   historyId: string;
   toolCallId?: string;
+  /** Child session this task runs in, when Claude ACP task metadata names one. */
+  sessionId?: string;
   source: 'lifecycle' | 'tool_call';
 };
 
@@ -65,8 +67,37 @@ type ToolCallRef = {
   title?: string;
   toolName?: string;
   rawInput: Record<string, unknown>;
+  rawOutput?: Record<string, unknown>;
+  meta?: Record<string, unknown>;
   entry: BackgroundTaskHistoryEntry;
 };
+
+const CHILD_SESSION_KEYS = ['sessionId', 'childSessionId', 'session_id', 'child_session_id'] as const;
+
+/** Read a child-session id from a Claude ACP task payload or its `_meta.lody.task` mirror. */
+export function readChildSessionId(value: unknown): string | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  for (const key of CHILD_SESSION_KEYS) {
+    const found = asString(record[key]);
+    if (found) return found;
+  }
+  const task = asRecord(asRecord(asRecord(record._meta)?.lody)?.task);
+  if (!task) return undefined;
+  for (const key of CHILD_SESSION_KEYS) {
+    const found = asString(task[key]);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function readToolChildSessionId(tool: ToolCallRef): string | undefined {
+  return (
+    readChildSessionId(tool.rawInput) ??
+    readChildSessionId({ _meta: tool.meta }) ??
+    readChildSessionId(tool.rawOutput)
+  );
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -162,7 +193,7 @@ export function collectBackgroundTasks(
   const toolCalls = new Map<string, ToolCallRef>();
   const lifecycle = new Map<
     string,
-    { task: SubagentTaskPayload; entry: BackgroundTaskHistoryEntry }
+    { task: SubagentTaskPayload; entry: BackgroundTaskHistoryEntry; sessionId?: string }
   >();
 
   for (const entry of history) {
@@ -179,15 +210,19 @@ export function collectBackgroundTasks(
           title: asString(item.title),
           toolName: asString(item.toolName),
           rawInput: asRecord(item.rawInput) ?? {},
+          rawOutput: asRecord(item.rawOutput),
+          meta: asRecord(item._meta),
           entry,
         });
       } else if (item.type === 'subagent_task') {
         const task = parseLifecycleItem(item);
         if (!task) continue;
         const prev = lifecycle.get(task.taskId);
+        const sessionId = readChildSessionId(item) ?? prev?.sessionId;
         lifecycle.set(task.taskId, {
           task: prev ? { ...prev.task, ...task } : task,
           entry: prev?.entry ?? entry,
+          ...(sessionId !== undefined ? { sessionId } : {}),
         });
       }
     }
@@ -196,10 +231,11 @@ export function collectBackgroundTasks(
   const tasks: BackgroundTask[] = [];
   const linkedToolCallIds = new Set<string>();
 
-  for (const { task, entry } of lifecycle.values()) {
+  for (const { task, entry, sessionId: lifecycleSessionId } of lifecycle.values()) {
     if (task.toolUseId) linkedToolCallIds.add(task.toolUseId);
     if (task.skipTranscript) continue;
     const tool = task.toolUseId ? toolCalls.get(task.toolUseId) : undefined;
+    const sessionId = lifecycleSessionId ?? (tool ? readToolChildSessionId(tool) : undefined);
     const command = tool ? asString(tool.rawInput.command) : undefined;
     const prompt = tool ? asString(tool.rawInput.prompt) : undefined;
     const kind: BackgroundTaskKind =
@@ -253,6 +289,7 @@ export function collectBackgroundTasks(
       ...(task.lastToolName !== undefined ? { lastToolName: task.lastToolName } : {}),
       historyId: anchor.id,
       ...(task.toolUseId !== undefined ? { toolCallId: task.toolUseId } : {}),
+      ...(sessionId !== undefined ? { sessionId } : {}),
       source: 'lifecycle',
     });
   }
@@ -269,6 +306,7 @@ export function collectBackgroundTasks(
     const prompt = asString(tool.rawInput.prompt);
     const description = asString(tool.rawInput.description);
     const actor = asString(tool.rawInput.subagent_type);
+    const sessionId = readToolChildSessionId(tool);
     const status = deriveToolCallStatus(kind, tool.status, isTurnLive(tool.entry));
     const startedAtMs = entryStartMs(tool.entry);
     const endedAtMs =
@@ -292,6 +330,7 @@ export function collectBackgroundTasks(
       ...(endedAtMs !== undefined ? { endedAtMs } : {}),
       historyId: tool.entry.id,
       toolCallId: tool.toolCallId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
       source: 'tool_call',
     });
   }
