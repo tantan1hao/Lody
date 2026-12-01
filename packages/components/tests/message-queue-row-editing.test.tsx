@@ -66,7 +66,7 @@ describe('queued message editing commits', () => {
 
   // The save promise stays pending until the test releases it, so the row is
   // observable in its mid-write state instead of racing a microtask.
-  const renderQueue = async (options?: { holdSave?: boolean }) => {
+  const renderQueue = async (options?: { holdSave?: boolean; showSteerAction?: boolean }) => {
     const items = [makeItem()];
     await act(async () => {
       root?.render(
@@ -87,6 +87,7 @@ describe('queued message editing commits', () => {
             });
           },
           onSteer: () => undefined,
+          showSteerAction: options?.showSteerAction,
         })
       );
     });
@@ -183,6 +184,15 @@ describe('queued message editing commits', () => {
 
     expect(saved).toEqual([{ cid: 'cid-0', task: 'Confirmed by button' }]);
     expect(cancelled).toEqual([]);
+  });
+
+  it('shows 立即发送 on the queue head even when no assistant turn is in flight', async () => {
+    const view = await renderQueue({ showSteerAction: true });
+    const sendNow = [...view.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('立即发送')
+    );
+    expect(sendNow).toBeTruthy();
+    expect(sendNow?.getAttribute('aria-label')).toBe('立即发送');
   });
 
   it('reverts instead of writing when the text is unchanged', async () => {

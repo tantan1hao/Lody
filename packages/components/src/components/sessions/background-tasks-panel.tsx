@@ -33,11 +33,14 @@ import { ScrollArea } from '@/ui/scroll-area';
 export function BackgroundTasksPanel({
   sessionId,
   onJumpToHistory,
+  onOpenSession,
   className,
 }: {
   sessionId: SessionId;
   /** Called after the jump request fires (mobile closes its drawer here). */
   onJumpToHistory?: (historyId: string) => void;
+  /** Open the child session named by the task's Claude ACP metadata. */
+  onOpenSession?: (sessionId: string) => void;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -57,6 +60,14 @@ export function BackgroundTasksPanel({
   const jump = (historyId: string) => {
     requestScrollToHistory({ sessionId, historyId });
     onJumpToHistory?.(historyId);
+  };
+
+  const openTask = (task: BackgroundTask) => {
+    if (task.sessionId && onOpenSession) {
+      onOpenSession(task.sessionId);
+      return;
+    }
+    setSelectedId(task.id);
   };
 
   if (selected) {
@@ -86,12 +97,7 @@ export function BackgroundTasksPanel({
             })}
           >
             {running.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                nowMs={nowMs}
-                onOpen={() => setSelectedId(task.id)}
-              />
+              <TaskRow key={task.id} task={task} nowMs={nowMs} onOpen={() => openTask(task)} />
             ))}
           </TaskGroup>
         ) : null}
@@ -102,12 +108,7 @@ export function BackgroundTasksPanel({
             })}
           >
             {finished.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                nowMs={nowMs}
-                onOpen={() => setSelectedId(task.id)}
-              />
+              <TaskRow key={task.id} task={task} nowMs={nowMs} onOpen={() => openTask(task)} />
             ))}
           </TaskGroup>
         ) : null}

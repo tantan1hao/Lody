@@ -3498,6 +3498,17 @@ const SessionDetail = ({
     },
     [handleSessionTabSelect, router, sessionId, workspaceSlug]
   );
+  const handleOpenBackgroundTaskSession = useCallback(
+    (childSessionId: string) => {
+      if (childSessions.some((child) => child.id === childSessionId)) {
+        handleSessionTabSelect(childSessionId);
+        if (isMobile) setMobileBackgroundTasksOpen(false);
+        return;
+      }
+      handleNavigateSession({ sessionId: childSessionId as SessionId });
+    },
+    [childSessions, handleNavigateSession, handleSessionTabSelect, isMobile]
+  );
 
   // When a viewer tab is selected, activate the viewer surface for the current session.
   const handleViewerTabSelect = useCallback(
@@ -5479,6 +5490,7 @@ const SessionDetail = ({
                     <BackgroundTasksPanel
                       sessionId={activeSession.id}
                       onJumpToHistory={() => setMobileBackgroundTasksOpen(false)}
+                      onOpenSession={handleOpenBackgroundTaskSession}
                     />
                   ) : null}
                 </div>
@@ -5640,7 +5652,10 @@ const SessionDetail = ({
     activeSidebarTab === 'jiangong' ? (
       <JiangongPanel currentSessionId={activeSession.id} />
     ) : activeSidebarTab === 'background-tasks' ? (
-      <BackgroundTasksPanel sessionId={activeSession.id} />
+      <BackgroundTasksPanel
+        sessionId={activeSession.id}
+        onOpenSession={handleOpenBackgroundTaskSession}
+      />
     ) : activeSidebarTab === 'files' ? (
       <FileTreeView
         session={activeSession}
