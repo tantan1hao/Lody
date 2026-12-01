@@ -7,6 +7,7 @@ import { mobileSyncPhaseAtom } from '../../atoms/mobile-sync-indicator';
 import { useMobileStartupMainBrain } from '../../hooks/use-mobile-startup-main-brain';
 import { useMobileSyncPhaseDriver } from '../../hooks/use-mobile-sync-phase-driver';
 import { MobileConnectionStatus } from './mobile-connection-status';
+import { watchMobileGlassMode } from './mobile-glass';
 import { ErrorBoundary } from '../error-boundary';
 import { LoroAppSidebar } from '../loro-app-sidebar';
 import { MobileSidebarDrawer } from './mobile-sidebar-drawer';
@@ -78,14 +79,10 @@ export function MobileWorkspaceLayout({
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    if (mobileGlassPowerSave) {
-      document.documentElement.dataset.mobileGlass = 'off';
-    } else {
-      delete document.documentElement.dataset.mobileGlass;
-    }
-    return () => {
-      delete document.documentElement.dataset.mobileGlass;
-    };
+    return watchMobileGlassMode({
+      root: document.documentElement,
+      powerSaveEnabled: mobileGlassPowerSave,
+    });
   }, [mobileGlassPowerSave]);
   const connectionUiState = useAtomValue(lodyConnectionUiStateAtom);
   const syncPhase = useAtomValue(mobileSyncPhaseAtom);

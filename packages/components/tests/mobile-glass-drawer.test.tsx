@@ -10,6 +10,10 @@ import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { MobileSidebarDrawer } from '../src/components/mobile/mobile-sidebar-drawer';
+import {
+  resolveMobileGlassMode,
+  watchMobileGlassMode,
+} from '../src/components/mobile/mobile-glass';
 import { useIsMobile } from '../src/hooks/use-mobile';
 import { initI18n } from '../src/i18n';
 
@@ -23,12 +27,14 @@ let browser: Browser;
 type GlassPageOptions = {
   dark?: boolean;
   mobileGlass?: 'on' | 'off';
+  setGlassAttribute?: boolean;
   reducedTransparency?: boolean;
 };
 
 async function openGlassPage({
   dark = false,
   mobileGlass = 'on',
+  setGlassAttribute = true,
   reducedTransparency = false,
 }: GlassPageOptions = {}): Promise<Page> {
   const page = await browser.newPage({ colorScheme: dark ? 'dark' : 'light' });
@@ -42,11 +48,16 @@ async function openGlassPage({
   const card = dark ? '0 0% 15%' : '0 0% 100%';
   const background = dark ? '0 0% 10%' : '0 0% 98%';
   const foreground = dark ? '0 0% 96%' : '0 0% 10%';
+  const glassMode = resolveMobileGlassMode({
+    powerSaveEnabled: mobileGlass === 'off',
+    supportsBackdropFilter: true,
+    prefersReducedTransparency: reducedTransparency,
+  });
   await page.setContent(
     '<style>' +
       mobileTailwindCss +
       '</style><main class="mobile-home-app' +
-      '"><div class="mobile-tabbar-glass">Tabbar</div><div class="mobile-glass-input-surface">Input</div><div class="mobile-glass-card">Card</div><div class="mobile-sidebar-drawer-panel">Panel</div><div class="mobile-sidebar-drawer-backdrop">Backdrop</div></main><style>:root { --card: ' +
+      '"><div class="mobile-home-glass">Home glass</div><div class="mobile-home-group-heading">Group heading</div><div class="mobile-tabbar-glass">Tabbar</div><div class="mobile-glass-input-surface">Input</div><div class="mobile-glass-card">Card</div><div class="mobile-sidebar-drawer-panel">Panel</div><div class="mobile-sidebar-drawer-backdrop">Backdrop</div></main><style>:root { --card: ' +
       card +
       '; --background: ' +
       background +
@@ -56,8 +67,10 @@ async function openGlassPage({
   );
   await page.locator('html').evaluate((element, value) => {
     element.classList.toggle('dark', value.dark);
-    element.dataset.mobileGlass = value.value;
-  }, { dark, value: mobileGlass });
+    if (value.setGlassAttribute) {
+      element.dataset.glass = value.mode;
+    }
+  }, { dark, mode: glassMode, setGlassAttribute });
   return page;
 }
 
@@ -89,6 +102,8 @@ async function readGlassStyles(page: Page) {
       card: read('.mobile-glass-card'),
       panel: read('.mobile-sidebar-drawer-panel'),
       backdrop: read('.mobile-sidebar-drawer-backdrop'),
+      homeGlass: read('.mobile-home-glass'),
+      groupHeading: read('.mobile-home-group-heading'),
     };
   });
 }
@@ -269,6 +284,24 @@ describe('mobile glass drawer', () => {
   });
 
   it('uses root glass variables for the mobile surfaces and their fallback paths', async () => {
+    const defaultPage = await openGlassPage({ setGlassAttribute: false });
+    const defaultStyles = await readGlassStyles(defaultPage);
+    expect(defaultStyles.variables).toEqual({
+      alpha: '',
+      inputAlpha: '',
+      cardAlpha: '',
+      panelAlpha: '',
+      backdropAlpha: '',
+      blur: '',
+      saturation: '',
+    });
+    expect(defaultStyles.tabbar).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
+    expect(defaultStyles.input).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
+    expect(defaultStyles.card).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
+    expect(defaultStyles.panel).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
+    expect(defaultStyles.backdrop).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
+    await defaultPage.close();
+
     const glassPage = await openGlassPage();
     const glass = await readGlassStyles(glassPage);
     expect(glass.variables).toEqual({
@@ -300,42 +333,122 @@ describe('mobile glass drawer', () => {
       background: 'rgba(17, 19, 24, 0.3)',
       filter: 'saturate(1.3) blur(18px)',
     });
+    expect(glass.homeGlass).toEqual({
+      background: 'rgba(250, 250, 250, 0.9)',
+      filter: 'saturate(1.8) blur(20px)',
+    });
+    expect(glass.groupHeading).toEqual({
+      background: 'rgba(250, 250, 250, 0.9)',
+      filter: 'saturate(1.8) blur(20px)',
+    });
     await glassPage.close();
 
     const powerSavePage = await openGlassPage({ dark: true, mobileGlass: 'off' });
     const powerSave = await readGlassStyles(powerSavePage);
-    expect(powerSave.variables.blur).toBe('0px');
-    expect(powerSave.variables.alpha).toBe('1');
-    expect(powerSave.variables.inputAlpha).toBe('1');
-    expect(powerSave.variables.cardAlpha).toBe('1');
-    expect(powerSave.variables.panelAlpha).toBe('1');
-    expect(powerSave.variables.backdropAlpha).toBe('1');
+    expect(powerSave.variables).toEqual({
+      alpha: '',
+      inputAlpha: '',
+      cardAlpha: '',
+      panelAlpha: '',
+      backdropAlpha: '',
+      blur: '',
+      saturation: '',
+    });
     expect(powerSave.tabbar).toEqual({
       background: 'rgb(38, 38, 38)',
-      filter: 'saturate(1) blur(0px)',
+      filter: 'none',
     });
     expect(powerSave.input).toEqual({
       background: 'rgb(38, 38, 38)',
-      filter: 'saturate(1) blur(0px)',
+      filter: 'none',
     });
     expect(powerSave.card).toEqual({ background: 'rgb(38, 38, 38)', filter: 'none' });
     expect(powerSave.panel).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
-    expect(powerSave.backdrop).toEqual({
-      background: 'rgb(17, 19, 24)',
-      filter: 'saturate(1) blur(0px)',
-    });
+    expect(powerSave.backdrop).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
+    expect(powerSave.homeGlass).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
+    expect(powerSave.groupHeading).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
     await powerSavePage.close();
 
     const reducedPage = await openGlassPage({ reducedTransparency: true });
     const reduced = await readGlassStyles(reducedPage);
-    expect(reduced.variables.blur).toBe('0px');
-    expect(reduced.variables.alpha).toBe('1');
-    expect(reduced.tabbar.filter).toBe('saturate(1) blur(0px)');
-    expect(reduced.input.filter).toBe('saturate(1) blur(0px)');
-    expect(reduced.card.filter).toBe('none');
-    expect(reduced.panel.filter).toBe('none');
-    expect(reduced.backdrop.filter).toBe('saturate(1) blur(0px)');
+    expect(reduced.variables).toEqual({
+      alpha: '',
+      inputAlpha: '',
+      cardAlpha: '',
+      panelAlpha: '',
+      backdropAlpha: '',
+      blur: '',
+      saturation: '',
+    });
+    expect(reduced.tabbar).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
+    expect(reduced.input).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
+    expect(reduced.card).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
+    expect(reduced.panel).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
+    expect(reduced.backdrop).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
+    expect(reduced.homeGlass).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
+    expect(reduced.groupHeading).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
     await reducedPage.close();
+  });
+
+  it('turns glass off when power save, support, or transparency preferences disallow it', () => {
+    expect(
+      resolveMobileGlassMode({
+        powerSaveEnabled: false,
+        supportsBackdropFilter: true,
+        prefersReducedTransparency: false,
+      })
+    ).toBe('on');
+    expect(
+      resolveMobileGlassMode({
+        powerSaveEnabled: true,
+        supportsBackdropFilter: true,
+        prefersReducedTransparency: false,
+      })
+    ).toBe('off');
+    expect(
+      resolveMobileGlassMode({
+        powerSaveEnabled: false,
+        supportsBackdropFilter: false,
+        prefersReducedTransparency: false,
+      })
+    ).toBe('off');
+    expect(
+      resolveMobileGlassMode({
+        powerSaveEnabled: false,
+        supportsBackdropFilter: true,
+        prefersReducedTransparency: true,
+      })
+    ).toBe('off');
+  });
+
+  it('updates the root mode when reduced-transparency changes', () => {
+    let listener: (() => void) | undefined;
+    let removedListener: (() => void) | undefined;
+    const media = {
+      matches: false,
+      addEventListener: (_type: string, nextListener: () => void) => {
+        listener = nextListener;
+      },
+      removeEventListener: (_type: string, nextListener: () => void) => {
+        removedListener = nextListener;
+      },
+    };
+
+    const cleanup = watchMobileGlassMode({
+      root: document.documentElement,
+      powerSaveEnabled: false,
+      matchMedia: () => media,
+      supportsBackdropFilter: () => true,
+    });
+    expect(document.documentElement.dataset.glass).toBe('on');
+
+    media.matches = true;
+    listener?.();
+    expect(document.documentElement.dataset.glass).toBe('off');
+
+    cleanup();
+    expect(removedListener).toBe(listener);
+    expect(document.documentElement.dataset.glass).toBe('off');
   });
 
   it('does not render mobile chrome at the desktop breakpoint', () => {
