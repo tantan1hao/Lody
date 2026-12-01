@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'react-dom';
@@ -17,7 +17,7 @@ import { useIsMobile } from '../src/hooks/use-mobile';
 import { initI18n } from '../src/i18n';
 
 const mobileTailwindCss = readFileSync(
-  fileURLToPath(new URL('../src/tailwind/index.css', import.meta.url)),
+  resolve(process.cwd(), 'src/tailwind/index.css'),
   'utf8'
 );
 
@@ -122,6 +122,7 @@ describe('mobile glass drawer', () => {
   let originalScrollTo: typeof window.scrollTo;
 
   beforeEach(async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     await initI18n('en');
     installViewport(390);
     installDesktopIdentity();
@@ -177,6 +178,7 @@ describe('mobile glass drawer', () => {
     window.scrollTo = scrollTo as typeof window.scrollTo;
     setScrollY(184);
     document.body.style.overflow = 'auto';
+    document.body.style.touchAction = 'auto';
 
     const view = render(<DrawerHarness />);
     const trigger = view.querySelector<HTMLButtonElement>('[data-testid="drawer-trigger"]')!;
@@ -197,7 +199,7 @@ describe('mobile glass drawer', () => {
 
     expect(document.activeElement).toBe(trigger);
     expect(document.body.style.overflow).toBe('auto');
-    expect(document.body.style.touchAction).toBe('');
+    expect(document.body.style.touchAction).toBe('auto');
     expect(scrollTo).toHaveBeenCalledWith(0, 184);
     expect(window.scrollY).toBe(184);
   });
