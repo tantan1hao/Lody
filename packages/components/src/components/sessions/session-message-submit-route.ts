@@ -1,3 +1,5 @@
+import { queueText, queueTranslations } from '@/i18n/message-queue';
+
 export type SessionMessageSubmitRoute =
   | { type: 'direct_dispatch' }
   | { type: 'guide' }
@@ -11,6 +13,7 @@ export type SessionMessageSubmitRoute =
       reason:
         | 'forced'
         | 'prompt_busy'
+        | 'steer_unsupported'
         | 'unfinished_assistant_turn'
         | 'transport_down'
         | 'room_send_in_flight';
@@ -22,7 +25,7 @@ export type SessionMessageSubmitRouteInput = {
   isPromptBusy: boolean;
   hasUnfinishedAssistantTurn: boolean;
   queuedMessageBehavior: 'queue' | 'guide';
-  /** Authoritative ACP `acknowledgedSteer`. Guide is a no-op without it. */
+  /** False when an authoritative capability entry rules out steering. */
   canSteer?: boolean;
   isRoom?: boolean;
   transportDown?: boolean;
@@ -63,12 +66,13 @@ export function resolveSessionMessageSubmitRoute({
     return { type: 'queue', reason: 'room_send_in_flight' };
   }
   if (!forceQueue && !isRoom && isPromptBusy && queuedMessageBehavior === 'guide') {
+    if (!canSteer) {
+      return { type: 'queue', reason: 'steer_unsupported' };
+    }
     if (!hasUnfinishedAssistantTurn) {
       return { type: 'await_assistant_turn' };
     }
-    if (canSteer) {
-      return { type: 'guide' };
-    }
+    return { type: 'guide' };
   }
   if (forceQueue) {
     return { type: 'queue', reason: 'forced' };
@@ -88,6 +92,9 @@ export function guideQueueAnnouncement(
   queuedMessageBehavior: 'queue' | 'guide'
 ): string | null {
   if (queuedMessageBehavior !== 'guide') return null;
+  if (route.type === 'queue' && route.reason === 'steer_unsupported') {
+    return queueTranslations.zh_CN[queueText.steerUnsupportedQueued];
+  }
   if (route.type === 'await_assistant_turn') {
     return '当前回复还没开始，这条先排队。回复一出现就按引导发出。';
   }

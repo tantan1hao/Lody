@@ -7,6 +7,7 @@ import { useAtom } from 'jotai';
 import { languageAtom } from '../atoms/settings';
 import type { SupportedLanguage } from '@lody/shared';
 import { withOneSignal } from '@/lib/onesignal';
+import { queueTranslations } from './message-queue';
 
 import en from '../../../../locales/en.json';
 import lang_en from '../../../../locales/modules/lang/en.json';
@@ -15,11 +16,11 @@ import zhCN from '../../../../locales/zh_CN.json';
 
 export const resources = {
   en: {
-    translation: en,
+    translation: { ...en, ...queueTranslations.en },
     lang: lang_en,
   },
   zh_CN: {
-    translation: zhCN,
+    translation: { ...zhCN, ...queueTranslations.zh_CN },
     lang: lang_zhCN,
   },
 };

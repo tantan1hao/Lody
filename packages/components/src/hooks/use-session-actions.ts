@@ -374,7 +374,11 @@ export type SessionActions = {
     sessionId: SessionId,
     expectedTurnId: string,
     userTurnId: string,
-    options?: { machineId?: MachineId | null }
+    options?: {
+      machineId?: MachineId | null;
+      onUnsupported?: (configMismatch: boolean) => void;
+      onUnconfirmed?: () => void;
+    }
   ) => Promise<boolean>;
   touchSessionActivity: (sessionId: SessionId) => Promise<void>;
   updateSessionStatus: (sessionId: SessionId, status: SessionStatus) => Promise<void>;
@@ -923,7 +927,11 @@ export function useSessionActions(): SessionActions {
       sessionId: SessionId,
       expectedTurnId: string,
       userTurnId: string,
-      options?: { machineId?: MachineId | null }
+      options?: {
+      machineId?: MachineId | null;
+      onUnsupported?: (configMismatch: boolean) => void;
+      onUnconfirmed?: () => void;
+    }
     ): Promise<boolean> => {
       if (!runtime) {
         throw new Error('Runtime not ready');
@@ -984,20 +992,19 @@ export function useSessionActions(): SessionActions {
         });
         // A duplicate response must not reset a turn that another request has
         // already promoted, started, or completed.
-        if (!promoted) {
-          return false;
+        if (promoted) {
+          await requestSessionDispatch(sessionId, userTurnId, {
+            inputConfig,
+            machineId,
+          });
+          log('session steer promoted to ordinary dispatch for %s/%s', sessionId, userTurnId);
         }
-        await requestSessionDispatch(sessionId, userTurnId, {
-          inputConfig,
-          machineId,
-        });
-        log(
-          'session steer promoted to ordinary dispatch for %s/%s after target turn ended',
-          sessionId,
-          userTurnId
-        );
+        if (response.disposition === 'unsupported') {
+          options?.onUnsupported?.(Boolean(response.error));
+        }
         return false;
       }
+      options?.onUnconfirmed?.();
       log(
         'session steer not applied for %s/%s: %s',
         sessionId,
