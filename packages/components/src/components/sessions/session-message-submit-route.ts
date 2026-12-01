@@ -1,3 +1,4 @@
+import type { MachineId } from '@lody/shared';
 import { queueText, queueTranslations } from '@/i18n/message-queue';
 
 export type SessionMessageSubmitRoute =
@@ -31,6 +32,28 @@ export type SessionMessageSubmitRouteInput = {
   transportDown?: boolean;
   roomUserSendInFlight?: boolean;
 };
+
+export function resolveGuideTargetTurnId(input: {
+  activeAssistantTurnId: string | undefined;
+  history: readonly { id: string; role: string }[];
+  ownerMachineId: MachineId | null | undefined;
+  runningMachineId: MachineId | undefined;
+  processingUserMsgId: string | undefined;
+}): string | undefined {
+  if (input.activeAssistantTurnId) return input.activeAssistantTurnId;
+  if (
+    !input.ownerMachineId ||
+    input.runningMachineId !== input.ownerMachineId ||
+    !input.processingUserMsgId
+  ) {
+    return undefined;
+  }
+  // The daemon uses this ID even while the history gate defers the assistant entry.
+  const turnId = `assistant:${input.processingUserMsgId}`;
+  return input.history.some((entry) => entry.id === turnId && entry.role === 'assistant')
+    ? undefined
+    : turnId;
+}
 
 /**
  * Resolve one authoritative send route from live and durable conversation state.

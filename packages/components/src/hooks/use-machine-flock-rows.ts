@@ -551,13 +551,17 @@ function readMachineFlockRowsSnapshot(
  * A failed remote sync is not an error by default: the local rows were still
  * refreshed, and callers that resync after an already-acknowledged mutation
  * (settings, onboarding) must not report their own success as a failure. Pass
- * `requireRemoteSync` when the caller retries on a stale read.
+ * `requireRemoteSync` when the caller retries on a stale read. Callers that
+ * need the result before React publishes it can request a snapshot with `readOptions`.
  */
 export async function resyncMachineFlockRows(
   runtime: Pick<WorkspaceRuntime, 'repo' | 'workspaceId'> | null | undefined,
   machineId: MachineId | string | null | undefined,
-  options: { requireRemoteSync?: boolean } = {}
-): Promise<void> {
+  options: {
+    requireRemoteSync?: boolean;
+    readOptions?: ReadMachineFlockRowsOptions;
+  } = {}
+): Promise<MachineFlockRowMap | undefined> {
   const normalizedMachineId = normalizeMachineId(machineId);
   if (!runtime || !normalizedMachineId) return;
   const cacheKey = getMachineFlockRowsCacheKey(runtime.workspaceId, normalizedMachineId);
@@ -574,6 +578,9 @@ export async function resyncMachineFlockRows(
   if (options.requireRemoteSync && !syncResult.syncedRemote) {
     throw new Error(`Failed to sync Machine Flock rows for ${normalizedMachineId}`);
   }
+  return options.readOptions
+    ? readMachineFlockRowsSnapshot(handle, options.readOptions, 'resync')
+    : undefined;
 }
 
 export function useMachineFlockRows(
