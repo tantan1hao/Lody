@@ -9,6 +9,7 @@ export type WfTakeoverDeps = {
   steer: (card: string, text: string) => Promise<WfSteerReply>;
   /** The previous behaviour: stop the card, then resume it with this text. */
   fallback: (card: string, text: string) => Promise<boolean>;
+  /** Only called once the stop+resume command actually left the client. */
   onFallback?: (message: string) => void;
 };
 
@@ -27,6 +28,48 @@ export type WfTakeoverOutcome =
 
 export const WF_STEER_FALLBACK_NOTICE = '没能插话，已停下续跑';
 
+export type WfTakeoverChannel = {
+  steer: (card: string, text: string) => Promise<WfSteerReply>;
+  /** Issues the stop+resume redirect; resolves true only once it is on the wire. */
+  redirect: (card: string, text: string) => Promise<boolean>;
+  notify: (level: 'success' | 'warning' | 'error', message: string) => void;
+};
+
+/**
+ * The whole chat-entry send route for a wf-managed session, kept free of React
+ * so it can be driven directly: steer first, then stop+resume, then report.
+ */
+export async function sendWfSessionMessage(
+  channel: WfTakeoverChannel,
+  request: WfTakeoverRequest & { hasNonText: boolean }
+): Promise<boolean> {
+  const { card, text, running, hasNonText } = request;
+  if (!text.trim()) {
+    channel.notify('error', '这是 wf 的会话，只能把文字交给 wf；图片和文件请发给项目经理');
+    return false;
+  }
+  if (hasNonText) {
+    channel.notify('warning', '图片和文件没转过去：wf 续跑只收文字');
+  }
+  const outcome = await takeoverWfSession(
+    {
+      steer: channel.steer,
+      fallback: channel.redirect,
+      onFallback: (message) => channel.notify('warning', message),
+    },
+    { card, text, running }
+  );
+  if (outcome.kind === 'steered') {
+    channel.notify('success', '已插进在跑的会话');
+    return true;
+  }
+  if (outcome.kind === 'empty') {
+    channel.notify('error', '这是 wf 的会话，只能把文字交给 wf；图片和文件请发给项目经理');
+    return false;
+  }
+  return outcome.sent;
+}
+
 /**
  * Hand a message to a wf card: try to steer it into the running session first,
  * and only stop + resume when that is not possible.
@@ -44,9 +87,11 @@ export async function takeoverWfSession(
     if (reply.ok) {
       return { kind: 'steered' };
     }
-    deps.onFallback?.(WF_STEER_FALLBACK_NOTICE);
   }
   const sent = await deps.fallback(card, text);
+  if (sent) {
+    deps.onFallback?.(WF_STEER_FALLBACK_NOTICE);
+  }
   return { kind: 'fallback', sent };
 }
 

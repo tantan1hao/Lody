@@ -22,6 +22,12 @@ export type WfSteerOptions = {
 export function runWfSteer(options: WfSteerOptions): Promise<WfSteerResult> {
   const { binary, card, text, timeoutMs = 20000 } = options
   return new Promise((resolve) => {
+    let settled = false
+    const finish = (result: WfSteerResult) => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
     const child = execFile(
       binary,
       ['steer', card, '--msg', '-'],
@@ -29,13 +35,19 @@ export function runWfSteer(options: WfSteerOptions): Promise<WfSteerResult> {
       (error, _stdout, stderr) => {
         const exitCode = error === null ? 0 : typeof error.code === 'number' ? error.code : null
         if (exitCode === 0) {
-          resolve({ ok: true, exitCode })
+          finish({ ok: true, exitCode })
           return
         }
         const message = String(stderr || (error instanceof Error ? error.message : '')).trim()
-        resolve({ ok: false, exitCode, error: message })
+        finish({ ok: false, exitCode, error: message })
       }
     )
-    child.stdin?.end(text)
+    const stdin = child.stdin
+    if (stdin) {
+      // wf may refuse before draining stdin (exit 3), which turns the pending
+      // write into EPIPE. The exit code is the answer; the write is best effort.
+      stdin.on('error', () => {})
+      stdin.end(text)
+    }
   })
 }

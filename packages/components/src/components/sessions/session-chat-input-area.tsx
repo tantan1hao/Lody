@@ -1995,6 +1995,8 @@ export const SessionChatInputArea = memo(
       [pastedTextDrafts, session.id, updatePastedTextDraftsForSession]
     );
 
+    const isWfChatSession =
+      Boolean(session.wf?.card) && !String(session.id).startsWith('wf-card-');
     const sendMessage = useCallback(
       async (source: 'keyboard' | 'button' = 'button') => {
         if (freeTurnLimitNotice && freeTurnLimitNotice.current >= freeTurnLimitNotice.limit) {
@@ -2049,7 +2051,9 @@ export const SessionChatInputArea = memo(
           mentions: mentionRangesRef.current,
           pastedTextDrafts,
         });
-        const trimmedPrompt = expandedPrompt.text.trim();
+        // A wf session hands the draft to wf verbatim: leading and trailing
+        // whitespace is part of what the user typed.
+        const trimmedPrompt = isWfChatSession ? expandedPrompt.text : expandedPrompt.text.trim();
         // The trim moves every character left; re-anchor before the offsets ship.
         const trimmedSpans = reanchorMessageTextSpansForTrim(
           expandedPrompt.text,
@@ -2242,8 +2246,6 @@ export const SessionChatInputArea = memo(
       commentReferences.length > 0 ||
       visualAnnotationReferences.length > 0 ||
       wfCardReferences.length > 0;
-    const isWfChatSession =
-      Boolean(session.wf?.card) && !String(session.id).startsWith('wf-card-');
     const wfSendLabel = isWfChatSession ? '直接插话' : null;
     const showStopButton = canStopAgent && !hasDraft && !isArchived && !isWfChatSession;
     const isSendActionDisabled =

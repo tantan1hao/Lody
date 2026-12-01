@@ -78,7 +78,11 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from '@tanstack/react-router';
 import { toast } from 'sonner';
 import { useSendCommand } from '@/components/jiangong/wf-command';
-import { steerViaElectronIpc, takeoverWfSession } from './wf-steer-takeover';
+import {
+  sendWfSessionMessage,
+  steerViaElectronIpc,
+  type WfTakeoverChannel,
+} from './wf-steer-takeover';
 import type {
   LocalProjectId,
   MessageContent,
@@ -1890,6 +1894,27 @@ export type DispatchInputBlocksOptions = {
   modelIdOverride?: string | null;
   configOptionValuesOverride?: Record<string, AcpConfigOptionValue>;
 };
+
+/**
+ * The chat entry route for a wf-managed session: hand the draft to wf, which
+ * steers it into the running session and only stops + resumes when it cannot.
+ */
+export async function dispatchWfManagedInput(args: {
+  wfManaged: WfCardMeta;
+  inputBlocks: SessionInputBlock[];
+  channel: WfTakeoverChannel;
+}): Promise<boolean> {
+  const { wfManaged, inputBlocks, channel } = args;
+  // wf gets the draft exactly as typed; only the emptiness check trims.
+  const text = inputBlocks.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n');
+  const running = wfManaged.status === 'running';
+  return await sendWfSessionMessage(channel, {
+    card: wfManaged.card,
+    text,
+    running,
+    hasNonText: inputBlocks.some((b) => b.type !== 'text'),
+  });
+}
 
 function buildEditedMessageQueueItem(
   item: MessageQueueItem,
@@ -3980,40 +4005,20 @@ export const SessionChatInterface = memo(
           return false;
         }
         if (wfManaged) {
-          const text = normalized
-            .flatMap((b) => (b.type === 'text' ? [b.text] : []))
-            .join('\n')
-            .trim();
-          if (!text) {
-            toast.error('这是 wf 的会话，只能把文字交给 wf；图片和文件请发给项目经理');
-            return false;
-          }
-          if (normalized.some((b) => b.type !== 'text')) {
-            toast.warning('图片和文件没转过去：wf 续跑只收文字');
-          }
-          const running = wfManaged.status === 'running';
-          const sent = await takeoverWfSession(
-            {
+          return await dispatchWfManagedInput({
+            wfManaged,
+            inputBlocks,
+            channel: {
               steer: steerViaElectronIpc,
-              fallback: (card, message) =>
+              redirect: (card, message) =>
                 sendWfCommand(
                   session.machineId,
-                  running ? '没能插话，停下续跑' : '交给 wf 接着做',
+                  wfManaged.status === 'running' ? '没能插话，停下续跑' : '交给 wf 接着做',
                   { action: 'redirect', card, text: message, from: 'chat' }
                 ),
-              onFallback: (message) => toast.warning(message),
+              notify: (level, message) => toast[level](message),
             },
-            { card: wfManaged.card, text, running }
-          );
-          if (sent.kind === 'steered') {
-            toast.success('已插进在跑的会话');
-            return true;
-          }
-          if (sent.kind === 'empty') {
-            toast.error('这是 wf 的会话，只能把文字交给 wf；图片和文件请发给项目经理');
-            return false;
-          }
-          return sent.sent;
+          });
         }
 
         const turnModeId =
