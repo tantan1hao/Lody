@@ -9,6 +9,8 @@ import {
   type NativeSessionKind,
 } from './wf-native-session-live';
 
+export type { NativeSessionKind };
+
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const MAX_WALK_DEPTH = 8;
 
