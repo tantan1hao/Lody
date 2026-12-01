@@ -1,4 +1,5 @@
 import EventEmitter from 'eventemitter3';
+import os from 'os';
 import { ACPSessionId, getServerNow, MachineId, SessionId } from '@lody/shared';
 import type { CreateAgentConfig, ISession, SessionMonitorRuntimeInfo } from './session-manager';
 import {
@@ -47,7 +48,11 @@ import {
 } from './session-sandbox';
 import { formatErrorMessage } from '@/utils/format-error';
 import { truncateLogText } from '@/utils/log-format';
-import { isAntigravityAgentType, parseAntigravityStderrUsage } from '@/agent/acp-usage-update';
+import {
+  isAntigravityAgentType,
+  parseAntigravityStderrUsage,
+  readAntigravityLocalSessionUsage,
+} from '@/agent/acp-usage-update';
 import { createStdinWritableStream, createStdoutReadableStream } from '@/utils/stream';
 import { resolveSessionGitIdentity } from './git-identity';
 import {
@@ -582,6 +587,27 @@ export class Session extends EventEmitter<SessionEvents> implements ISession {
         typeof this.config.configOptionValues?.model === 'string'
           ? this.config.configOptionValues.model
           : undefined;
+      let antigravityUsageFromStderr = false;
+      let antigravityLocalUsageId: string | null = null;
+      const publishAntigravityContextUsage = (conversationId?: string | null): void => {
+        if (!isAntigravityAgentType(callbacks.agentType)) return;
+        const model = {
+          agentType: callbacks.agentType,
+          modelId: liveModelId,
+        };
+        const fromStderr = parseAntigravityStderrUsage(stderrTail, model);
+        if (fromStderr) {
+          antigravityUsageFromStderr = true;
+          callbacks.onContextWindowUsageUpdate?.(fromStderr);
+          return;
+        }
+        if (antigravityUsageFromStderr) return;
+        const id = conversationId?.trim() || this.acpSessionId || callbacks.resumeSessionId;
+        if (!id || id === antigravityLocalUsageId) return;
+        antigravityLocalUsageId = id;
+        const fromDisk = readAntigravityLocalSessionUsage(os.homedir(), id, model);
+        if (fromDisk) callbacks.onContextWindowUsageUpdate?.(fromDisk);
+      };
       agentProcess.stderr?.setEncoding('utf8');
       agentProcess.stderr?.on('data', (chunk: string) => {
         if (chunk) {
@@ -595,13 +621,7 @@ export class Session extends EventEmitter<SessionEvents> implements ISession {
           this.logger.debug(
             `[${this.sessionId}] ACP agent stderr (${chunk.length} chars): ${preview}`
           );
-          if (isAntigravityAgentType(callbacks.agentType)) {
-            const usage = parseAntigravityStderrUsage(stderrTail, {
-              agentType: callbacks.agentType,
-              modelId: liveModelId,
-            });
-            if (usage) callbacks.onContextWindowUsageUpdate?.(usage);
-          }
+          publishAntigravityContextUsage(this.acpSessionId ?? callbacks.resumeSessionId);
         }
       });
 
@@ -691,6 +711,7 @@ export class Session extends EventEmitter<SessionEvents> implements ISession {
         `[${this.sessionId}] createAcpClient returned (acpSessionId=${acpSessionId})`
       );
       this.acpSessionId = acpSessionId;
+      publishAntigravityContextUsage(acpSessionId);
       this.agentClient = client;
       this.acpCapabilities = acpCapabilities;
       liveModelId = client.currentModel?.modelId ?? liveModelId;
