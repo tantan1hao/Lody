@@ -266,6 +266,7 @@ import {
   isBenignExternalHistoryRefreshError,
   shouldRefreshExternalHistoryOnOpen,
 } from '@/lib/external-history-refresh';
+import { nativeSessionKindFor } from '@/components/sessions/wf-native-session-live';
 import { useSessionSharing } from '@/hooks/use-session-sharing';
 import {
   getSessionSharingDescription,
@@ -1504,6 +1505,9 @@ const SessionDetail = ({
 
   useEffect(() => {
     if (!activeSession || !currentWorkspaceId || !user?.id) return;
+    const nativeAcpId =
+      activeSession.acpSessionId ?? activeSession.externalHistory?.sourceAcpSessionId;
+    if (isElectronRenderer() && nativeSessionKindFor(activeSession) && nativeAcpId) return;
     const externalHistory = activeSession.externalHistory;
     if (!shouldRefreshExternalHistoryOnOpen(externalHistory)) {
       return;

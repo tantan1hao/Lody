@@ -46,6 +46,8 @@ import {
 import { Button } from '@/ui/button';
 import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
 import { getIpcServices } from '@/lib/electron-ipc-client';
+import { WfNativeSessionLiveList } from './wf-native-session-live-list';
+import { useWfNativeSessionLive } from './wf-native-session-live-view';
 import { isMac } from '@/lib/commands/platform';
 import { matchesKeyboardEvent, parseBinding } from '@/lib/commands/key-matcher';
 import { isSessionContextCompacting } from '@/lib/session-context-compaction';
@@ -2658,6 +2660,19 @@ export const SessionChatInterface = memo(
       () => (sessionDoc?.history as SessionHistory[] | undefined) ?? [],
       [sessionDoc?.history]
     );
+    const nativeLiveHistoryText = useMemo(() => {
+      try {
+        return JSON.stringify(sessionHistory);
+      } catch {
+        return '';
+      }
+    }, [sessionHistory]);
+    const nativeLiveEntries = useWfNativeSessionLive({
+      session,
+      workspaceId: workspaceId ?? null,
+      historyText: nativeLiveHistoryText,
+      enabled: isVisible !== false,
+    });
     const [lastCompletedAssistantTarget, setLastCompletedAssistantTarget] = useState<{
       sessionId: SessionId;
       messageId: string | null;
@@ -6025,7 +6040,8 @@ export const SessionChatInterface = memo(
               <SessionSearchProvider value={searchContextValue}>
                 <SessionPinContext.Provider value={pinContextValue}>
                   {/* Message area */}
-                  <div ref={messageAreaRef} className="relative flex-1 min-h-0">
+                  <div ref={messageAreaRef} className="relative flex min-h-0 flex-1 flex-col">
+                    <div className="relative min-h-0 flex-1">
                     {isSearchOpen ? (
                       <SessionSearchBar
                         query={searchQuery}
@@ -6120,6 +6136,8 @@ export const SessionChatInterface = memo(
                         />
                       </MessageSendStatusContext.Provider>
                     </ErrorBoundary>
+                    </div>
+                    <WfNativeSessionLiveList entries={nativeLiveEntries} />
                   </div>
 
                   {/* Floating permission request - shown when session is waiting for permission */}
