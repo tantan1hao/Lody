@@ -1,7 +1,10 @@
+import fs from 'node:fs';
 import {
   GEMINI_DEFAULT_CONTEXT_WINDOW,
   isAntigravityAgentType,
-  resolveModelContextWindow,
+  parseLocalSessionUsageText,
+  readLocalAntigravitySessionUsage,
+  type LocalSessionUsageModel,
 } from '@lody/shared';
 
 export type ParsedAcpContextWindowUsage = {
@@ -82,59 +85,38 @@ export function parseSessionUsageContextWindow(
   return modelId ? { size, used, modelId } : { size, used };
 }
 
-function extractBalancedJsonObject(text: string, start: number): unknown | null {
-  if (text[start] !== '{') return null;
-  let depth = 0;
-  let inString = false;
-  let escape = false;
-  for (let i = start; i < text.length; i++) {
-    const char = text[i];
-    if (inString) {
-      if (escape) escape = false;
-      else if (char === '\\') escape = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') inString = true;
-    else if (char === '{') depth += 1;
-    else if (char === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        try {
-          return JSON.parse(text.slice(start, i + 1)) as unknown;
-        } catch {
-          return null;
-        }
-      }
-    }
-  }
-  return null;
-}
-
 /** Antigravity's ACP adapter logs internal WS `usageUpdate` on stderr and does not emit ACP `usage_update`. */
 export function parseAntigravityStderrUsage(
   chunk: string,
-  model?: { agentType?: string | null; modelId?: string | null; modelLabel?: string | null }
+  model?: LocalSessionUsageModel
 ): ParsedAcpContextWindowUsage | null {
-  const marker = '"usageUpdate"';
-  const markerAt = chunk.lastIndexOf(marker);
-  if (markerAt < 0) return null;
-  const start = chunk.lastIndexOf('{', markerAt);
-  if (start < 0) return null;
-  const payload = extractBalancedJsonObject(chunk, start);
-  if (!isRecord(payload) || !isRecord(payload.usageUpdate)) return null;
-  const total = payload.usageUpdate.total;
-  const firstAgent = Array.isArray(payload.usageUpdate.agents)
-    ? payload.usageUpdate.agents[0]
-    : null;
-  const agentUsage = isRecord(firstAgent) ? firstAgent.usage : null;
-  const size =
-    resolveModelContextWindow({
+  return parseLocalSessionUsageText(chunk, {
+    agentType: model?.agentType ?? 'antigravity-acp',
+    modelId: model?.modelId,
+    modelLabel: model?.modelLabel,
+  });
+}
+
+/** Read-only fallback when stderr has no `usageUpdate`. `homeDir` is the user home, not a fixed path. */
+export function readAntigravityLocalSessionUsage(
+  homeDir: string,
+  conversationId: string,
+  model?: LocalSessionUsageModel
+): ParsedAcpContextWindowUsage | null {
+  return readLocalAntigravitySessionUsage({
+    homeDir,
+    conversationId,
+    model: {
       agentType: model?.agentType ?? 'antigravity-acp',
       modelId: model?.modelId,
       modelLabel: model?.modelLabel,
-    }) ?? GEMINI_DEFAULT_CONTEXT_WINDOW;
-  const parsed = readUsedSize(total, size) ?? readUsedSize(agentUsage, size);
-  if (!parsed) return null;
-  return model?.modelId ? { ...parsed, modelId: model.modelId } : parsed;
+    },
+    readFile: (filePath) => {
+      try {
+        return fs.readFileSync(filePath);
+      } catch {
+        return null;
+      }
+    },
+  });
 }

@@ -71,8 +71,7 @@ export const SessionUsagePopover = memo(function SessionUsagePopover({
   const rateLimit = resolveAgentRateLimitForModel({ rateLimits, agentType, modelId });
   const rateLimitWindows = rateLimit
     ? getAgentRateLimitWindows(rateLimit.limits).sort((left, right) => {
-        const durationDiff =
-          (right.windowDurationSeconds ?? 0) - (left.windowDurationSeconds ?? 0);
+        const durationDiff = (right.windowDurationSeconds ?? 0) - (left.windowDurationSeconds ?? 0);
         if (durationDiff !== 0) return durationDiff;
         const scopedDiff = (left.label ? 1 : 0) - (right.label ? 1 : 0);
         if (scopedDiff !== 0) return scopedDiff;
@@ -181,13 +180,20 @@ export const SessionUsagePopover = memo(function SessionUsagePopover({
               detail={`${formatCompactNumber(context.usedTokens, intlLocale)} / ${formatCompactNumber(
                 context.contextWindow,
                 intlLocale
-              )}`}
+              )} · ${Math.round(context.remainingPercentage)}%`}
             />
-          ) : null}
+          ) : (
+            <div className="space-y-1">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                {t('sessions.usage.context', 'Context')}
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {t('sessions.usage.contextUnavailable', '暂无')}
+              </div>
+            </div>
+          )}
 
-          {(context || isContextCompacting) && hasRateLimitDetails ? (
-            <Separator className="my-2.5 bg-border/60" />
-          ) : null}
+          {hasRateLimitDetails ? <Separator className="my-2.5 bg-border/60" /> : null}
 
           {hasRateLimitDetails ? (
             <div className="space-y-2.5">
