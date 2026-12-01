@@ -69,9 +69,11 @@ import {
   subscribeWfCardDrag,
 } from '@/lib/wf-card-drag';
 import { useSessionMcpSelection } from '@/hooks/use-session-mcp-selection';
+import { useLatestRef } from '@/hooks/use-latest-ref';
 import {
   buildEditedMessageQueueItem,
   MessageQueueDisplay,
+  refreshQueueSteerCapability,
   shouldRequestNativeQueueSteer,
 } from './message-queue';
 import {
@@ -231,6 +233,7 @@ import {
 import {
   guideQueueAnnouncement,
   guideQueueHeadAction,
+  resolveGuideTargetTurnId,
   resolveSessionMessageSubmitRoute,
 } from './session-message-submit-route';
 import { buildFixCiErrorsPrompt, buildResolvePrConflictsPrompt } from './session-pr-prompts';
@@ -3501,6 +3504,19 @@ export const SessionChatInterface = memo(
       isSessionWorking,
       isGoalActive,
     });
+    const guideTargetTurnId = resolveGuideTargetTurnId({
+      activeAssistantTurnId,
+      history: sessionHistory,
+      ownerMachineId: session.machineId,
+      runningMachineId:
+        !isLocalSession && session.sessionKind !== 'room' && liveSessionStatus?.type === 'running'
+          ? liveSessionPresence?.machineId
+          : undefined,
+      processingUserMsgId: session.processingUserMsgId,
+    });
+    const isGuidePromptBusy =
+      isAgentBusy || (guideTargetTurnId != null && guideTargetTurnId !== activeAssistantTurnId);
+
     const canStopAgent =
       (isSessionActive && activeAssistantTurnId != null) || (isGoalActive && canPauseGoal);
     const latestCompletedProposedPlan = useMemo(
@@ -3955,6 +3971,57 @@ export const SessionChatInterface = memo(
       [configOptionValues, enqueueInputBlocks]
     );
 
+    const guideSubmissionContext = useMemo(
+      () => ({
+        runtime,
+        sessionId: session.id,
+        machineId: session.machineId,
+        agentConfigId: session.agentConfigId,
+        guideTargetTurnId,
+        isGuidePromptBusy,
+        isArchivedSession,
+        isExternalHistoryRefreshing,
+      }),
+      [
+        runtime,
+        session.id,
+        session.machineId,
+        session.agentConfigId,
+        guideTargetTurnId,
+        isGuidePromptBusy,
+        isArchivedSession,
+        isExternalHistoryRefreshing,
+      ]
+    );
+    const guideSubmissionContextRef = useLatestRef(guideSubmissionContext);
+
+    const resolveQueueSteerCapability = useCallback(async (): Promise<boolean | undefined> => {
+      if (canRequestQueueSteer || isLocalSession) return canRequestQueueSteer;
+      if (
+        !runtime ||
+        !session.agentConfigId ||
+        !session.machineId ||
+        !browserOnline ||
+        sessionMachineOnlineStatus === 'offline'
+      ) {
+        return undefined;
+      }
+      try {
+        return await refreshQueueSteerCapability(runtime, session.machineId, session.agentConfigId);
+      } catch (error) {
+        console.warn('Failed to read steer capability from the session owner', error);
+        return undefined;
+      }
+    }, [
+      browserOnline,
+      canRequestQueueSteer,
+      isLocalSession,
+      runtime,
+      session.agentConfigId,
+      session.machineId,
+      sessionMachineOnlineStatus,
+    ]);
+
     const dispatchInputBlocks = useCallback(
       async (
         inputBlocks: SessionInputBlock[],
@@ -3989,18 +4056,6 @@ export const SessionChatInterface = memo(
           options?.modelIdOverride !== undefined ? options.modelIdOverride : selectedModelId;
         const turnConfigOptionValues = options?.configOptionValuesOverride ?? configOptionValues;
         const forceDirect = options?.forceDirect === true;
-        const submitRoute = resolveSessionMessageSubmitRoute({
-          forceDirect,
-          forceQueue: options?.forceQueue === true,
-          isPromptBusy: isAgentBusy,
-          hasUnfinishedAssistantTurn: activeAssistantTurnId != null,
-          queuedMessageBehavior,
-          canSteer: canRequestQueueSteer,
-          isRoom: session.sessionKind === 'room',
-          transportDown:
-            !browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline',
-          roomUserSendInFlight: session.sessionKind === 'room' && isAgentBusy,
-        });
         const startedAtMs = getPerformanceNowMs();
         const inputSummary = summarizeInputBlocksForAnalytics(normalized);
         if (isArchivedSession) {
@@ -4019,12 +4074,37 @@ export const SessionChatInterface = memo(
           });
           return false;
         }
+        const guideMode = queuedMessageBehavior === 'guide' && session.sessionKind !== 'room';
+        const isPromptBusy = guideMode ? isGuidePromptBusy : isAgentBusy;
+        const needsGuide = guideMode && !forceDirect && !options?.forceQueue && isPromptBusy;
+        const canSteer = needsGuide ? await resolveQueueSteerCapability() : canRequestQueueSteer;
+        if (needsGuide && guideSubmissionContextRef.current !== guideSubmissionContext) {
+          toast.message(t(queueText.guideTargetChanged));
+          return false;
+        }
+        if (canSteer === undefined) {
+          toast.message(t(queueText.ownerSteerCapabilityPending));
+          return false;
+        }
+        const submitRoute = resolveSessionMessageSubmitRoute({
+          forceDirect,
+          forceQueue: options?.forceQueue === true,
+          isPromptBusy,
+          hasUnfinishedAssistantTurn:
+            (guideMode ? guideTargetTurnId : activeAssistantTurnId) != null,
+          queuedMessageBehavior,
+          canSteer,
+          isRoom: session.sessionKind === 'room',
+          transportDown:
+            !browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline',
+          roomUserSendInFlight: session.sessionKind === 'room' && isAgentBusy,
+        });
         captureSessionEvent('session/message_submit_requested', {
           ...inputSummary,
           force_queue: Boolean(options?.forceQueue),
           force_direct: forceDirect,
           submit_route: submitRoute.type,
-          is_agent_busy: isAgentBusy,
+          is_agent_busy: isPromptBusy,
           mode_id: turnModeId ?? null,
           model_id: turnModelId ?? null,
           config_option_count: Object.keys(turnConfigOptionValues).length,
@@ -4058,10 +4138,10 @@ export const SessionChatInterface = memo(
           return accepted;
         }
 
-        if (submitRoute.type === 'guide' && activeAssistantTurnId) {
+        if (submitRoute.type === 'guide' && guideTargetTurnId) {
           const accepted = await enqueueInputBlocks(normalized, {
             createHistory: true,
-            guideExpectedTurnId: activeAssistantTurnId,
+            guideExpectedTurnId: guideTargetTurnId,
             modeIdOverride: turnModeId,
             modelIdOverride: turnModelId,
             configOptionValuesOverride: turnConfigOptionValues,
@@ -4113,20 +4193,26 @@ export const SessionChatInterface = memo(
         configOptionValues,
         directDispatchInputBlocks,
         activeAssistantTurnId,
+        guideSubmissionContext,
+        guideSubmissionContextRef,
+        guideTargetTurnId,
         enqueueInputBlocks,
         isExternalHistoryRefreshing,
         isArchivedSession,
         isAgentBusy,
+        isGuidePromptBusy,
         notifyUnsupportedSteer,
         queueInputBlocks,
         queuedMessageBehavior,
         canRequestQueueSteer,
+        resolveQueueSteerCapability,
         selectedModeId,
         selectedModelId,
         session.sessionKind,
         browserOnline,
         isMachineRemoved,
         sessionMachineOnlineStatus,
+        t,
       ]
     );
 
@@ -5252,7 +5338,7 @@ export const SessionChatInterface = memo(
 
     const handleNativeSteerQueuedMessage = useCallback(
       async (item: MessageQueueItem) => {
-        if (isExternalHistoryRefreshing || !activeAssistantTurnId) {
+        if (isExternalHistoryRefreshing || !guideTargetTurnId) {
           return;
         }
         if (steeringQueueItemIdsRef.current.has(item.$cid)) {
@@ -5262,17 +5348,17 @@ export const SessionChatInterface = memo(
         try {
           const prepared = await prepareQueuedMessage(item, 'pending_apply');
           if (!prepared) return;
-          const applied = await guideHistoryEntry(prepared.userTurnId, activeAssistantTurnId);
+          const applied = await guideHistoryEntry(prepared.userTurnId, guideTargetTurnId);
           captureSessionEvent('session/queue_guide_result', {
             queue_item_id: item.$cid,
-            active_assistant_turn_id: activeAssistantTurnId,
+            active_assistant_turn_id: guideTargetTurnId,
             applied,
           });
         } catch (error) {
           console.error('Failed to guide with queued message', error);
           captureSessionEvent('session/queue_guide_failed', {
             queue_item_id: item.$cid,
-            active_assistant_turn_id: activeAssistantTurnId,
+            active_assistant_turn_id: guideTargetTurnId,
             error_name: error instanceof Error ? error.name : typeof error,
             error_message: getErrorMessage(error),
           });
@@ -5284,7 +5370,7 @@ export const SessionChatInterface = memo(
         }
       },
       [
-        activeAssistantTurnId,
+        guideTargetTurnId,
         captureSessionEvent,
         guideHistoryEntry,
         isExternalHistoryRefreshing,
@@ -5295,17 +5381,31 @@ export const SessionChatInterface = memo(
 
     const handleSteerQueuedMessage = useCallback(
       async (item: MessageQueueItem) => {
-        if (canRequestQueueSteer && activeAssistantTurnId) {
-          await handleNativeSteerQueuedMessage(item);
-          return;
+        if (guideTargetTurnId) {
+          const canSteer = await resolveQueueSteerCapability();
+          if (guideSubmissionContextRef.current !== guideSubmissionContext) {
+            toast.message(t(queueText.guideTargetChanged));
+            return;
+          }
+          if (canSteer === undefined) {
+            toast.message(t(queueText.ownerSteerCapabilityPending));
+            return;
+          }
+          if (canSteer) {
+            await handleNativeSteerQueuedMessage(item);
+            return;
+          }
         }
         await handleInterruptAndSend(item);
       },
       [
-        activeAssistantTurnId,
+        guideSubmissionContext,
+        guideSubmissionContextRef,
+        guideTargetTurnId,
         handleInterruptAndSend,
         handleNativeSteerQueuedMessage,
-        canRequestQueueSteer,
+        resolveQueueSteerCapability,
+        t,
       ]
     );
 
@@ -5318,17 +5418,17 @@ export const SessionChatInterface = memo(
       const previous = guideQueueTriggerRef.current;
       guideQueueTriggerRef.current = {
         behavior: queuedMessageBehavior,
-        turnId: activeAssistantTurnId ?? null,
+        turnId: guideTargetTurnId ?? null,
       };
       if (!previous || !canRequestQueueSteer) return;
       const head = messageQueue[0];
       const action = guideQueueHeadAction({
         behavior: queuedMessageBehavior,
         switchedToGuide: previous.behavior !== 'guide' && queuedMessageBehavior === 'guide',
-        assistantTurnAppeared: previous.turnId == null && activeAssistantTurnId != null,
+        assistantTurnAppeared: previous.turnId == null && guideTargetTurnId != null,
         hasQueueHead: head != null,
-        isPromptBusy: isAgentBusy,
-        hasAssistantTurn: activeAssistantTurnId != null,
+        isPromptBusy: isGuidePromptBusy,
+        hasAssistantTurn: guideTargetTurnId != null,
       });
       if (action === 'wait') {
         const announcement = guideQueueAnnouncement({ type: 'await_assistant_turn' }, 'guide');
@@ -5339,8 +5439,8 @@ export const SessionChatInterface = memo(
         action !== 'process' ||
         !head ||
         head.isEditing ||
-        !isAgentBusy ||
-        !activeAssistantTurnId ||
+        !isGuidePromptBusy ||
+        !guideTargetTurnId ||
         guideHeadInFlightRef.current === head.$cid
       )
         return;
@@ -5351,10 +5451,10 @@ export const SessionChatInterface = memo(
         }
       });
     }, [
-      activeAssistantTurnId,
+      guideTargetTurnId,
       canRequestQueueSteer,
       handleNativeSteerQueuedMessage,
-      isAgentBusy,
+      isGuidePromptBusy,
       messageQueue,
       queuedMessageBehavior,
     ]);
@@ -6299,9 +6399,10 @@ export const SessionChatInterface = memo(
                             onEditCancel={handleCancelQueueItemEdit}
                             onEditSave={handleSaveQueueItemEdit}
                             onSteer={handleSteerQueuedMessage}
-                            nativeSteer={canRequestQueueSteer && activeAssistantTurnId != null}
+                            nativeSteer={canRequestQueueSteer && guideTargetTurnId != null}
                             showSteerAction={queueHeadSendNowVisible({
-                              isSessionActive,
+                              isSessionActive:
+                                isSessionActive || (isGuidePromptBusy && guideTargetTurnId != null),
                               isExternalHistoryRefreshing,
                             })}
                           />
