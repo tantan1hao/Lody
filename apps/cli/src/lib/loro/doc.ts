@@ -88,6 +88,7 @@ import {
   MachineFlockSyncCoordinator,
   type FrozenAppendSelfHealEscalation,
 } from './machine-flock-sync-coordinator';
+import { createFrozenAppendDiagNotifier } from './frozen-append-diag-bridge';
 import type { ModelInfo } from '@lody/shared';
 import { redactProxyUrl, sanitizeUrlForLogging } from '@/utils/log-sanitize';
 import { getProxyForUrl } from 'proxy-from-env';
@@ -158,6 +159,9 @@ const createLocalLoroDataPlaneServer = (
 let streamsDiagnosticsInstalled = false;
 let streamsDiagLogger: Logger | null = null;
 
+/** Routes raw streams-crdt frozen-append diagnostics to the owning workspace. */
+const frozenAppendDiagNotifier = createFrozenAppendDiagNotifier();
+
 function installStreamsDiagnostics(logger: Logger): void {
   // Always update the logger so the most-recently-created workspace's logger
   // is used for diagnostic output.
@@ -173,6 +177,7 @@ function installStreamsDiagnostics(logger: Logger): void {
     if (typeof args[0] === 'string' && args[0].startsWith('[streams-crdt]')) {
       const detail = args.length > 1 ? ` ${JSON.stringify(args[1])}` : '';
       streamsDiagLogger?.debug(`[loro-streams-diag] ${args[0]}${detail}`);
+      frozenAppendDiagNotifier.notify(args[1]);
       return;
     }
     if (typeof args[0] === 'string' && args[0].startsWith('[loro-repo]')) {
@@ -515,6 +520,7 @@ export class LoroDocumentManager {
       workspaceId: this.workspaceId,
       logger: this.logger,
     });
+    frozenAppendDiagNotifier.register(this.workspaceId, this.machineFlockSync);
     // Parked-work release, not a rescan: a dirty Machine Flock doc arms no
     // retry timer of its own when there is no transport, so this signal is its
     // ONLY wake-up. It must stay on the unthrottled online edge.
@@ -1579,6 +1585,7 @@ export class LoroDocumentManager {
     this.detachMachineFlockMetaRoomSyncedListener?.();
     this.detachMachineFlockMetaRoomSyncedListener = null;
     await this.machineFlockSync.cleanUp();
+    frozenAppendDiagNotifier.unregister(this.workspaceId, this.machineFlockSync);
     await this.connectionRecovery.cleanUp();
     // Await and destroy any in-flight session doc inits so they don't
     // re-register themselves after cleanup has run.

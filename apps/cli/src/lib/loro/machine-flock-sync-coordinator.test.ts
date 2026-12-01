@@ -77,3 +77,80 @@ describe('MachineFlockSyncCoordinator sync confirmation', () => {
     await coordinator.cleanUp();
   });
 });
+
+describe('MachineFlockSyncCoordinator frozen-append diagnostic notification', () => {
+  const makeCoordinatorWithRebuild = (rebuildRoomSession: () => Promise<void>) => {
+    const binding = {
+      transportId: 'streams',
+      status: 'joined' as const,
+      onStatusChange: vi.fn(() => vi.fn()),
+      firstSyncedWithRemote: Promise.resolve(),
+      waitUntilSynced: vi.fn(async () => {}),
+      rejoin: vi.fn(async () => {}),
+    };
+    const openFlockDoc = vi.fn(async () => ({
+      flock: { scan: vi.fn(() => []), subscribe: vi.fn(() => vi.fn()) },
+      syncOnce: vi.fn(async () => ({
+        ok: true,
+        transports: [{ transportId: 'streams', ok: true, failures: [] }],
+      })),
+      joinRoom: vi.fn(async () => ({
+        unsubscribe: vi.fn(),
+        firstSyncedWithRemote: Promise.resolve(),
+        waitUntilSynced: vi.fn(async () => {}),
+        transportIds: () => ['streams'],
+        subscription: () => binding,
+        subscriptions: () => [binding],
+        status: 'joined' as const,
+        onStatusChange: vi.fn(() => vi.fn()),
+        rejoin: vi.fn(async () => {}),
+      })),
+    }));
+    const coordinator = new MachineFlockSyncCoordinator({
+      repo: { openFlockDoc } as unknown as LoroRepo,
+      workspaceId: 'workspace-1' as WorkspaceId,
+      logger: noopLogger as never,
+      retryBaseDelayMs: 10_000,
+      retryMaxDelayMs: 20_000,
+      random: () => 0.5,
+      rebuildRoomSession,
+    });
+    return coordinator;
+  };
+
+  const WEDGE_DOC = 'workspace-1:mf:machine-1';
+  const WEDGE_DETAIL = 'direct local append must be finalized before pending append';
+
+  it('rebuilds the doc room session when the diagnostic channel reports the wedge', async () => {
+    const rebuildRoomSession = vi.fn(async () => {});
+    const coordinator = makeCoordinatorWithRebuild(rebuildRoomSession);
+
+    await coordinator.notifyFrozenAppendDetected(WEDGE_DOC, WEDGE_DETAIL);
+
+    expect(rebuildRoomSession).toHaveBeenCalledWith(WEDGE_DOC);
+    expect(coordinator.getSelfHealStats().detected).toBe(1);
+    expect(coordinator.getSelfHealStats().rebuilds).toBe(1);
+    await coordinator.cleanUp();
+  });
+
+  it('ignores doc ids from a foreign workspace', async () => {
+    const rebuildRoomSession = vi.fn(async () => {});
+    const coordinator = makeCoordinatorWithRebuild(rebuildRoomSession);
+
+    await coordinator.notifyFrozenAppendDetected('other:mf:machine-1', WEDGE_DETAIL);
+
+    expect(rebuildRoomSession).not.toHaveBeenCalled();
+    await coordinator.cleanUp();
+  });
+
+  it('spaces repeat detections with the rebuild backoff', async () => {
+    const rebuildRoomSession = vi.fn(async () => {});
+    const coordinator = makeCoordinatorWithRebuild(rebuildRoomSession);
+
+    await coordinator.notifyFrozenAppendDetected(WEDGE_DOC, WEDGE_DETAIL);
+    await coordinator.notifyFrozenAppendDetected(WEDGE_DOC, WEDGE_DETAIL);
+
+    expect(rebuildRoomSession).toHaveBeenCalledTimes(1);
+    await coordinator.cleanUp();
+  });
+});

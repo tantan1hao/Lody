@@ -139,6 +139,24 @@ export class MachineFlockSyncCoordinator {
     return { ...this.healStats };
   }
 
+  /**
+   * Out-of-band frozen-append detection (see frozen-append-diag-bridge.ts).
+   * The raw wedge sentence never reaches the syncOnce() error path here —
+   * LoroRepo sanitizes it to internal_error first — so doc.ts forwards the
+   * matching diagnostic payload here. The docId must belong to this
+   * workspace; anything else is foreign noise and is ignored.
+   */
+  async notifyFrozenAppendDetected(docId: string, detail: string): Promise<void> {
+    if (this.cleanedUp) return;
+    const prefix = this.workspaceId + ':mf:';
+    if (!docId.startsWith(prefix)) return;
+    const machineId = docId.slice(prefix.length) as MachineId;
+    if (machineId.length === 0) return;
+    const state = this.getState(machineId);
+    state.dirty = true;
+    await this.handleFrozenAppendFailure(state, 'diag-frozen-append', detail);
+  }
+
   ensureJoined(machineId: MachineId, options: { reason?: string } = {}): Promise<void> {
     const state = this.getState(machineId);
     return this.ensureStateJoined(state, options.reason ?? 'ensure-joined');
@@ -385,7 +403,8 @@ export class MachineFlockSyncCoordinator {
         this.retryBaseDelayMs ??
         readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_BASE_DELAY_MS', 1_000),
       maxDelayMs:
-        this.retryMaxDelayMs ?? readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
+        this.retryMaxDelayMs ??
+        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
       random: this.random,
     });
   }
