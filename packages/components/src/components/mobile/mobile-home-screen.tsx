@@ -853,7 +853,7 @@ function GhOwnerAvatar({ url, handle }: { url?: string | null; handle: string })
 /* Rounded card surface that wraps the flat row list on each tab. */
 function MobileHomeListShell({ children }: { children: ReactNode }) {
   return (
-    <ul className="mx-3 overflow-hidden rounded-2xl border border-border/40 bg-card">{children}</ul>
+    <ul className="mobile-glass-card mx-3 overflow-hidden rounded-2xl border">{children}</ul>
   );
 }
 
@@ -973,7 +973,7 @@ function RecentItemsRow<TItem extends { id: string }>({
             type="button"
             onClick={() => onSelect(item)}
             className={cn(
-              'inline-flex w-[10rem] shrink-0 items-center gap-2 rounded-2xl bg-card px-3 py-2 text-left text-foreground',
+              'mobile-glass-card inline-flex w-[10rem] shrink-0 items-center gap-2 rounded-2xl px-3 py-2 text-left text-foreground',
               'shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-16px_rgba(0,0,0,0.12)]',
               'transition-transform active:scale-[0.97]'
             )}
@@ -2374,7 +2374,7 @@ function MobileHomeOnboarding({
 
 function TabEmptyState({ label, action }: { label: ReactNode; action?: ReactNode }) {
   return (
-    <div className="mx-3 mt-3 rounded-2xl border border-border/40 bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+    <div className="mobile-glass-card mx-3 mt-3 rounded-2xl border px-4 py-6 text-center text-sm text-muted-foreground">
       <div>{label}</div>
       {action ? <div className="mt-3 flex justify-center">{action}</div> : null}
     </div>

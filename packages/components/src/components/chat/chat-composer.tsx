@@ -616,11 +616,13 @@ export function ChatComposer({
   const landingContainerClassName = cn(
     // ChatGPT-style composer: borderless raised card, 28px corners, soft bloom.
     'flex flex-col gap-4 rounded-composer border border-transparent bg-card px-4 pt-4 pb-3 shadow-card transition-shadow',
+    isMobile && 'mobile-glass-input-surface',
     mentionSurfaceClassName
   );
 
   const sessionContainerClassName = cn(
     'flex flex-col gap-1 rounded-composer border border-transparent bg-card px-3 py-2 shadow-card transition-colors duration-150',
+    isMobile && 'mobile-glass-input-surface',
     mentionSurfaceClassName
   );
 

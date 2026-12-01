@@ -663,10 +663,9 @@ pre,
   }
 
   /* Bottom dock pill surface (Chat / Projects). Solid elevated card —
-     frosted / semi-transparent experiments were dropped (no useful
-     blur over white canvas). Crisp rim + soft outer lift only. */
+     frosted material stays limited to the mobile dock. */
   .mobile-tabbar-glass {
-    background: hsl(var(--card)) !important;
+    background: hsl(var(--card) / 0.82) !important;
     border: 1px solid hsl(var(--foreground) / 0.06);
     box-shadow:
       0 0 0 0.5px hsl(var(--foreground) / 0.04),
@@ -675,12 +674,87 @@ pre,
 
   .dark .mobile-tabbar-glass,
   .mobile-home-app.dark .mobile-tabbar-glass {
-    background: hsl(var(--card)) !important;
+    background: hsl(var(--card) / 0.72) !important;
     border-color: hsl(0 0% 100% / 0.16);
     box-shadow:
       0 0 0 0.5px hsl(0 0% 100% / 0.08),
       0 8px 24px -6px rgba(0, 0, 0, 0.5),
       0 20px 48px -16px rgba(0, 0, 0, 0.45) !important;
+  }
+
+  .mobile-glass-card {
+    background: hsl(var(--card) / 0.86);
+    border-color: hsl(var(--foreground) / 0.08);
+    box-shadow:
+      0 0 0 0.5px hsl(var(--foreground) / 0.04),
+      0 8px 24px -16px rgba(0, 0, 0, 0.18);
+  }
+
+  .mobile-sidebar-drawer-panel {
+    background: hsl(var(--background) / 0.92);
+    border-color: hsl(var(--foreground) / 0.1);
+  }
+
+  .mobile-sidebar-drawer-backdrop {
+    background: hsl(220 18% 8% / 0.3);
+  }
+
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    .mobile-tabbar-glass,
+    .mobile-glass-input-surface,
+    .mobile-sidebar-drawer-backdrop {
+      -webkit-backdrop-filter: saturate(130%) blur(18px);
+      backdrop-filter: saturate(130%) blur(18px);
+    }
+
+    .mobile-glass-input-surface {
+      background: hsl(var(--card) / 0.68) !important;
+      border-color: hsl(var(--foreground) / 0.1) !important;
+    }
+  }
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    .mobile-tabbar-glass,
+    .mobile-glass-input-surface {
+      background: hsl(var(--card)) !important;
+    }
+
+    .mobile-sidebar-drawer-backdrop {
+      background: hsl(220 18% 8% / 0.58);
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .mobile-tabbar-glass,
+    .mobile-glass-input-surface,
+    .mobile-sidebar-drawer-panel {
+      background: hsl(var(--card)) !important;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .mobile-sidebar-drawer-backdrop {
+      background: hsl(220 18% 8% / 0.58);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+
+  html[data-mobile-glass='off'],
+  [data-mobile-glass='off'] {
+    .mobile-tabbar-glass,
+    .mobile-glass-input-surface,
+    .mobile-sidebar-drawer-panel {
+      background: hsl(var(--card)) !important;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .mobile-sidebar-drawer-backdrop {
+      background: hsl(220 18% 8% / 0.58);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 
   .mobile-home-tabbar {
