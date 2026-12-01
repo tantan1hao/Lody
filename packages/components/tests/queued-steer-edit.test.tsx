@@ -4,7 +4,14 @@ import { act, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
+  ACP_CAPABILITY_CACHE_VERSION,
   buildPendingUserHistoryEntry,
+  getMachineFlockDocId,
+  machineFlockKeys,
+  writeMachineFlockRowToFlock,
+  type AgentConfigId,
+  type MachineId,
+  type WorkspaceId,
   getSessionRoomId,
   sessionDocSchema,
   type MessageQueueItem,
@@ -16,10 +23,12 @@ import type { SessionDocStore } from '../src/atoms/runtime';
 import {
   buildEditedMessageQueueItem,
   MessageQueueDisplay,
+  refreshQueueSteerCapability,
   shouldRequestNativeQueueSteer,
 } from '../src/components/sessions/message-queue';
 import {
   guideQueueAnnouncement,
+  resolveGuideTargetTurnId,
   resolveSessionMessageSubmitRoute,
 } from '../src/components/sessions/session-message-submit-route';
 import { initI18n } from '../src/i18n';
@@ -69,6 +78,85 @@ it('routes a supported busy composer submission to Guide and explains an unsuppo
   });
   expect(unsupported.type).toBe('queue');
   expect(guideQueueAnnouncement(unsupported, 'guide')).toBe('该会话不支持引导，已排队');
+});
+
+it('guides a remote-owned turn using the synchronized owner capability before the renderer rerenders', async () => {
+  const repo = await LoroRepo.create({});
+  const ownerRepo = await LoroRepo.create({});
+  disposeQueue = async () => {
+    await Promise.all([repo.destroy(), ownerRepo.destroy()]);
+  };
+  const workspaceId = 'workspace-test' as WorkspaceId;
+  const rendererMachineId = 'renderer-machine' as MachineId;
+  const ownerMachineId = 'owner-machine' as MachineId;
+  const agentConfigId = 'claude-config' as AgentConfigId;
+  for (const [machineRepo, machineId, acknowledgedSteer] of [
+    [repo, rendererMachineId, false],
+    [ownerRepo, ownerMachineId, true],
+  ] as const) {
+    const { flock } = await machineRepo.openFlockDoc(getMachineFlockDocId(workspaceId, machineId));
+    writeMachineFlockRowToFlock(flock, {
+      key: machineFlockKeys.acpCapability(agentConfigId),
+      value: {
+        cliType: 'builtin',
+        agentType: 'claude',
+        cacheVersion: ACP_CAPABILITY_CACHE_VERSION,
+        provenance: 'runtime',
+        sourceVersion: 'test-adapter',
+        modes: [],
+        models: [],
+        sessionFork: false,
+        acknowledgedSteer,
+        fetchedAt: 1,
+      },
+    });
+  }
+
+  const runtime = { repo, workspaceId };
+  expect(await refreshQueueSteerCapability(runtime, rendererMachineId, agentConfigId)).toBe(false);
+  expect(await refreshQueueSteerCapability(runtime, ownerMachineId, agentConfigId)).toBeUndefined();
+
+  const docId = getMachineFlockDocId(workspaceId, ownerMachineId);
+  const ownerDoc = await ownerRepo.openFlockDoc(docId);
+  const replicaDoc = await repo.openFlockDoc(docId);
+  replicaDoc.flock.importJson(ownerDoc.flock.exportJson());
+
+  const route = resolveSessionMessageSubmitRoute({
+    ...activeGuide,
+    canSteer: await refreshQueueSteerCapability(runtime, ownerMachineId, agentConfigId),
+  });
+
+  expect(route).toEqual({ type: 'guide' });
+});
+
+it('can address a live owner turn while its assistant history is still gated', () => {
+  const history = [{ id: 'assistant:previous', role: 'assistant', finished: true }] as const;
+  const ownerMachineId = 'owner-machine' as MachineId;
+  const input = {
+    history,
+    ownerMachineId,
+    runningMachineId: ownerMachineId,
+    processingUserMsgId: 'current',
+    activeAssistantTurnId: undefined,
+  };
+  const targetTurnId = resolveGuideTargetTurnId(input);
+  const route = resolveSessionMessageSubmitRoute({
+    ...activeGuide,
+    canSteer: activeHarnessCanSteer,
+    hasUnfinishedAssistantTurn: targetTurnId != null,
+  });
+
+  expect(route).toEqual({ type: 'guide' });
+  expect(targetTurnId).toBe('assistant:current');
+  expect(
+    resolveGuideTargetTurnId({ ...input, runningMachineId: 'renderer-machine' as MachineId })
+  ).toBeUndefined();
+  expect(
+    resolveGuideTargetTurnId({
+      ...input,
+      history: [{ id: 'assistant:current', role: 'assistant' }],
+    })
+  ).toBeUndefined();
 });
 
 async function renderQueue() {

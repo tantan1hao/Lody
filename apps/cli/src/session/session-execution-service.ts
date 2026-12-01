@@ -3554,7 +3554,7 @@ export class SessionExecutionService {
           return restoredSession;
         });
 
-        return yield* restoreAttempt.pipe(
+        const restoredSession = yield* restoreAttempt.pipe(
           Effect.catchAll((error) =>
             Effect.gen(function* () {
               yield* ctx.abortIfCancelled();
@@ -3641,6 +3641,17 @@ export class SessionExecutionService {
             })
           )
         );
+        if (
+          storedLaunchConfig.source === 'agent-config' &&
+          !acpSessionConfig.customAcp &&
+          !acpSessionConfig.runtimeOverrides
+        ) {
+          self.scheduleSessionCapabilityUpdate(restoredSession, {
+            ...restoreConfig,
+            agentConfigId: meta?.agentConfigId,
+          });
+        }
+        return restoredSession;
       });
 
     const runReadySessionTurn = (
@@ -4478,7 +4489,7 @@ export class SessionExecutionService {
             { terminateOnCancel: true }
           );
           bindSession(session);
-          self.scheduleCreatedSessionCapabilityUpdate(session, sessionConfig);
+          self.scheduleSessionCapabilityUpdate(session, sessionConfig);
           yield* abortIfCancelled({ terminateSession: true });
           // First-turn attachments are materialized under the session workspace.
           // Start this as soon as createSession has registered the workspace, but
@@ -4855,7 +4866,7 @@ export class SessionExecutionService {
     };
   }
 
-  private scheduleCreatedSessionCapabilityUpdate(session: ISession, config: SessionConfig): void {
+  private scheduleSessionCapabilityUpdate(session: ISession, config: SessionConfig): void {
     const capabilities = session.getAcpCapabilities?.();
     const agentConfigId = config.agentConfigId;
     if (!capabilities || !agentConfigId) {
@@ -4897,7 +4908,7 @@ export class SessionExecutionService {
       );
     })().catch((error: unknown) => {
       this.deps.logger.debug(
-        `[${session.sessionId}] Failed to update ACP capabilities from created session: ${formatErrorMessage(
+        `[${session.sessionId}] Failed to update ACP capabilities from initialized session: ${formatErrorMessage(
           error
         )}`
       );
