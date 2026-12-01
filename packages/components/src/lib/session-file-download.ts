@@ -20,7 +20,9 @@ type FileFetchArgs = {
   source?: 'official' | 'machine';
 };
 
-export type SessionFileGetLoader = (request: SessionFileGetRequest) => Promise<SessionFileGetResponse>;
+export type SessionFileGetLoader = (
+  request: SessionFileGetRequest
+) => Promise<SessionFileGetResponse>;
 
 let sessionFileGetLoader: SessionFileGetLoader | null = null;
 
@@ -103,6 +105,39 @@ const fetchSessionFileChunksFromMachine = async (args: {
     offset = nextOffset;
   }
   return { bytes: concatBytes(chunks), mimeType, fileName, sizeBytes, eof };
+};
+
+export type SessionFileMachineTextResult = {
+  /** Decoded UTF-8 text of the file bytes. */
+  text: string;
+  sizeBytes: number;
+  /** True when the fetch hit maxTotalBytes before end-of-file. */
+  truncated: boolean;
+};
+
+/**
+ * Read a session file as UTF-8 text over the Machine RPC loader. Returns null
+ * when no loader is registered or the machine fetch fails; callers degrade to
+ * their own "unavailable" presentation rather than throwing.
+ */
+export const fetchSessionFileTextFromMachine = async (args: {
+  sessionId: SessionId;
+  fileId: string;
+  maxTotalBytes?: number;
+}): Promise<SessionFileMachineTextResult | null> => {
+  if (!sessionFileGetLoader) {
+    return null;
+  }
+  try {
+    const result = await fetchSessionFileChunksFromMachine(args);
+    return {
+      text: new TextDecoder().decode(result.bytes),
+      sizeBytes: result.sizeBytes,
+      truncated: !result.eof,
+    };
+  } catch {
+    return null;
+  }
 };
 
 const triggerBrowserDownload = (blob: Blob, fileName: string): void => {

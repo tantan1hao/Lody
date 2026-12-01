@@ -21,6 +21,11 @@ import {
   type BackgroundTask,
   type BackgroundTaskHistoryEntry,
 } from '@/lib/background-tasks';
+import {
+  claudeSubagentTranscriptFileId,
+  fetchClaudeSubagentTranscript,
+  type SubagentTranscriptEntry,
+} from '@/lib/subagent-transcript';
 import { cn } from '@/lib/utils';
 import { Button } from '@/ui/button';
 import { ScrollArea } from '@/ui/scroll-area';
@@ -73,6 +78,7 @@ export function BackgroundTasksPanel({
   if (selected) {
     return (
       <BackgroundTaskDetail
+        sessionId={sessionId}
         task={selected}
         nowMs={nowMs}
         onBack={() => setSelectedId(null)}
@@ -223,13 +229,135 @@ function DetailField({ label, children }: { label: string; children: ReactNode }
   );
 }
 
+/** Poll cadence for a running subagent's transcript, in ms. */
+const SUBAGENT_TRANSCRIPT_POLL_MS = 3_000;
+
+function SubagentTranscriptSection({
+  sessionId,
+  fileId,
+  running,
+}: {
+  sessionId: SessionId;
+  fileId: string;
+  running: boolean;
+}) {
+  const { t } = useTranslation();
+  const [entries, setEntries] = useState<SubagentTranscriptEntry[] | null>(null);
+  const [available, setAvailable] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const result = await fetchClaudeSubagentTranscript({ sessionId, fileId });
+      if (cancelled) {
+        return;
+      }
+      setAvailable(result.status === 'ready');
+      if (result.status === 'ready') {
+        setEntries(result.entries);
+        setTruncated(result.truncated);
+      }
+    };
+    void load();
+    if (!running) {
+      return;
+    }
+    const timer = window.setInterval(() => void load(), SUBAGENT_TRANSCRIPT_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [sessionId, fileId, running]);
+
+  return (
+    <DetailField label={t('sessions.backgroundTasks.field.transcript', 'Conversation')}>
+      {!available ? (
+        <div className="text-xs text-muted-foreground">
+          {t(
+            'sessions.backgroundTasks.transcriptUnavailable',
+            'The subagent conversation is not available on this machine yet.'
+          )}
+        </div>
+      ) : entries && entries.length === 0 ? (
+        <div className="text-xs text-muted-foreground">
+          {t(
+            'sessions.backgroundTasks.transcriptPending',
+            'Waiting for the subagent’s first output…'
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2" data-testid="subagent-transcript">
+          {entries?.map((entry, index) => (
+            <SubagentTranscriptRow key={index} entry={entry} />
+          ))}
+          {truncated ? (
+            <div className="text-[11px] text-muted-foreground">
+              {t('sessions.backgroundTasks.transcriptTruncated', 'Older turns were truncated.')}
+            </div>
+          ) : null}
+        </div>
+      )}
+    </DetailField>
+  );
+}
+
+function SubagentTranscriptRow({ entry }: { entry: SubagentTranscriptEntry }) {
+  const { t } = useTranslation();
+  if (entry.kind === 'tool_call') {
+    return (
+      <div
+        className="rounded-md bg-muted/50 p-2 font-mono text-xs"
+        data-testid="subagent-transcript-tool"
+      >
+        <span className="font-semibold">{entry.toolName}</span>
+        {entry.inputPreview ? (
+          <pre className="mt-1 whitespace-pre-wrap break-words">{entry.inputPreview}</pre>
+        ) : null}
+      </div>
+    );
+  }
+  if (entry.kind === 'tool_result') {
+    return (
+      <div
+        className="whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 text-xs text-muted-foreground"
+        data-testid="subagent-transcript-tool-result"
+      >
+        {entry.text}
+      </div>
+    );
+  }
+  const label =
+    entry.kind === 'user'
+      ? t('sessions.backgroundTasks.transcript.user', 'User')
+      : entry.kind === 'assistant'
+        ? t('sessions.backgroundTasks.transcript.assistant', 'Assistant')
+        : t('sessions.backgroundTasks.transcript.thinking', 'Thinking');
+  return (
+    <div className="flex flex-col gap-0.5">
+      <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+      <div
+        className={
+          entry.kind === 'thought'
+            ? 'whitespace-pre-wrap break-words text-xs italic text-muted-foreground'
+            : 'whitespace-pre-wrap break-words text-[13px]'
+        }
+      >
+        {entry.text}
+      </div>
+    </div>
+  );
+}
+
 function BackgroundTaskDetail({
+  sessionId,
   task,
   nowMs,
   onBack,
   onJump,
   className,
 }: {
+  sessionId: SessionId;
   task: BackgroundTask;
   nowMs: number;
   onBack: () => void;
@@ -248,6 +376,7 @@ function BackgroundTaskDetail({
   if (task.usage?.totalTokens !== undefined) usageParts.push(`${task.usage.totalTokens} tokens`);
   if (task.usage?.toolUses !== undefined) usageParts.push(`${task.usage.toolUses} tools`);
   const body = task.command ?? task.prompt;
+  const transcriptFileId = task.kind === 'subagent' ? claudeSubagentTranscriptFileId(task) : null;
 
   return (
     <div
@@ -310,6 +439,13 @@ function BackgroundTaskDetail({
               </span>
             </DetailField>
           </div>
+          {transcriptFileId ? (
+            <SubagentTranscriptSection
+              sessionId={sessionId}
+              fileId={transcriptFileId}
+              running={task.status === 'running'}
+            />
+          ) : null}
           {body ? (
             <DetailField
               label={

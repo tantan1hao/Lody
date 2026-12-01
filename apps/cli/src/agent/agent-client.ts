@@ -70,6 +70,7 @@ import {
   type LegacySessionModelState,
 } from './acp-capability-normalization';
 import { convertClaudeTaskLifecycleNotification } from './claude-task-lifecycle';
+import { archiveClaudeSubagentTranscript } from './claude-subagent-transcript-archive';
 import { convertKimiTaskLifecycleNotification } from './kimi-task-lifecycle';
 import {
   buildSteerRequestMeta,
@@ -298,6 +299,9 @@ function withAbort<T>(promise: Promise<T>, abortPromise?: Promise<never>): Promi
 }
 
 type SessionModelUsage = NonNullable<SessionUsageUpdate['modelUsage']>[string];
+
+/** Minimum spacing between transcript archives of one running subagent task. */
+const CLAUDE_SUBAGENT_ARCHIVE_MIN_INTERVAL_MS = 2_500;
 
 const toModelUsageFromUsage = (usage: SessionUsageUpdate['usage']): SessionModelUsage => {
   const rawCostUSD = (usage as { costUSD?: unknown }).costUSD;
@@ -665,6 +669,8 @@ export class AgentClient implements acp.Client {
    */
   private imageGenerationToolCallIds = new Set<string>();
   private activeCodexRetry: { sessionId: string; toolCallId: string } | null = null;
+  /** Rate limiter for subagent transcript archiving, by Claude task id. */
+  private readonly claudeSubagentTranscriptArchiveAt = new Map<string, number>();
   private lastInboundActivityMs = Date.now();
 
   constructor(private options: AgentClientOptions) {
@@ -1526,6 +1532,59 @@ export class AgentClient implements acp.Client {
     }
 
     this.options.onUpdateMessage(result.notification);
+    this.scheduleClaudeSubagentTranscriptArchive(params);
+  }
+
+  /**
+   * Mirror the subagent's own transcript into the session file blob store so
+   * the background-task panel can show the full conversation. Rate-limited per
+   * task: the terminal event always refreshes, intermediate events refresh at
+   * most every few seconds while the panel polls.
+   */
+  private scheduleClaudeSubagentTranscriptArchive(params: Record<string, unknown>): void {
+    const workspaceId = this.options.workspaceId;
+    if (!workspaceId) {
+      return;
+    }
+    const message =
+      params.message && typeof params.message === 'object'
+        ? (params.message as Record<string, unknown>)
+        : undefined;
+    const asText = (value: unknown): string | undefined =>
+      typeof value === 'string' && value.length > 0 ? value : undefined;
+    const taskId = asText(message?.task_id);
+    const toolUseId = asText(message?.tool_use_id);
+    const subtype = asText(message?.subtype);
+    if (!taskId || !toolUseId || !subtype) {
+      return;
+    }
+    const terminal = subtype === 'task_notification';
+    const now = Date.now();
+    const last = this.claudeSubagentTranscriptArchiveAt.get(taskId);
+    if (!terminal && last !== undefined && now - last < CLAUDE_SUBAGENT_ARCHIVE_MIN_INTERVAL_MS) {
+      return;
+    }
+    this.claudeSubagentTranscriptArchiveAt.set(taskId, now);
+    const acpSessionId = asText(params.acpSessionId) ?? asText(message?.session_id);
+    void archiveClaudeSubagentTranscript({
+      acpSessionId,
+      messageSessionId: asText(message?.session_id),
+      toolUseId,
+      workspaceId,
+      sessionId: this.options.sessionId,
+    })
+      .then((result) => {
+        if (!result.copied) {
+          this.logger.debug(
+            `[${this.options.sessionId}] Claude subagent transcript not archived (task=${taskId} reason=${result.reason ?? 'unknown'})`
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        this.logger.debug(
+          `[${this.options.sessionId}] Claude subagent transcript archive failed (task=${taskId}): ${formatErrorMessage(error)}`
+        );
+      });
   }
 
   private tryHandleKimiTaskLifecycleExtension(
