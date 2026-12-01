@@ -57,6 +57,7 @@ vi.mock('../src/hooks/use-code-collab-session-file-provider', () => ({
 }));
 
 import { SessionChatInputArea } from '../src/components/sessions/session-chat-input-area';
+import { dispatchWfManagedInput } from '../src/components/sessions/session-chat-interface';
 import { takeoverWfSession, type WfSteerReply } from '../src/components/sessions/wf-steer-takeover';
 import { runWfSteer } from '../../../apps/electron/src/main/wf-steer';
 import { TestCloudPlatformProvider } from './test-platform';
@@ -200,6 +201,74 @@ describe('takeover steer button', () => {
       expect(result.kind).toBe('empty');
       expect(deps.steer).not.toHaveBeenCalled();
       expect(deps.fallback).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('wf send route', () => {
+  const channel = (reply: WfSteerReply) => {
+    const steer = vi.fn(async () => reply);
+    const redirect = vi.fn(async () => true);
+    const notify = vi.fn();
+    return { steer, redirect, notify };
+  };
+
+  const running = { card: 'lody-1201-02', status: 'running' } as const;
+
+  it('steers the running card through the chat send route without stopping it', async () => {
+    const deps = channel({ ok: true, exitCode: 0 });
+    const draft = '  第一行\n第二行  ';
+    const accepted = await dispatchWfManagedInput({
+      wfManaged: running as never,
+      inputBlocks: [{ type: 'text', text: draft }],
+      channel: deps,
+    });
+
+    expect(accepted).toBe(true);
+    expect(deps.steer).toHaveBeenCalledWith('lody-1201-02', draft);
+    expect(deps.redirect).not.toHaveBeenCalled();
+    expect(deps.notify).toHaveBeenCalledWith('success', '已插进在跑的会话');
+    expect(deps.notify).not.toHaveBeenCalledWith('warning', '没能插话，已停下续跑');
+  });
+
+  it('falls back to stop+resume on exit code 3 and says so once the command is sent', async () => {
+    const deps = channel({ ok: false, exitCode: 3 });
+    const accepted = await dispatchWfManagedInput({
+      wfManaged: running as never,
+      inputBlocks: [{ type: 'text', text: '把按钮改成直接插话' }],
+      channel: deps,
+    });
+
+    expect(accepted).toBe(true);
+    expect(deps.steer).toHaveBeenCalledTimes(1);
+    expect(deps.redirect).toHaveBeenCalledWith('lody-1201-02', '把按钮改成直接插话');
+    expect(deps.notify).toHaveBeenCalledWith('warning', '没能插话，已停下续跑');
+  });
+
+  it('stays silent about a completed fallback when the redirect never left Lody', async () => {
+    const deps = channel({ ok: false, exitCode: 3 });
+    deps.redirect.mockImplementation(async () => false);
+    const accepted = await dispatchWfManagedInput({
+      wfManaged: running as never,
+      inputBlocks: [{ type: 'text', text: '测试一句' }],
+      channel: deps,
+    });
+
+    expect(accepted).toBe(false);
+    expect(deps.notify).not.toHaveBeenCalledWith('warning', '没能插话，已停下续跑');
+  });
+
+  it('sends nothing for whitespace-only input through the chat send route', async () => {
+    for (const draft of ['', '   ', '\n\t ']) {
+      const deps = channel({ ok: true, exitCode: 0 });
+      const accepted = await dispatchWfManagedInput({
+        wfManaged: running as never,
+        inputBlocks: [{ type: 'text', text: draft }],
+        channel: deps,
+      });
+      expect(accepted).toBe(false);
+      expect(deps.steer).not.toHaveBeenCalled();
+      expect(deps.redirect).not.toHaveBeenCalled();
     }
   });
 });
