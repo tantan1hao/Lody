@@ -107,9 +107,14 @@ export class StreamsSessionRebuildUnsupportedError extends Error {
  */
 export const ACTIVE_ROOM_RESTART_ERROR_TEXT = 'Cannot restart an active Streams room session';
 
-/** Bounded drain window before giving the rebuild back to the heal backoff. */
-const ACTIVE_ROOM_RESTART_ATTEMPTS = 5;
-const ACTIVE_ROOM_RESTART_RETRY_DELAY_MS = 100;
+/**
+ * Bounded drain window before giving the rebuild back to the heal backoff.
+ * The refusals are caused by in-flight one-shot syncs of the same doc, and
+ * those can run up to their caller's full timeout (the Machine Flock sync
+ * wrapper uses 8s) before the underlying operation settles, so the window
+ * must span several of those deadlines rather than a few ticks.
+ */
+const ACTIVE_ROOM_RESTART_RETRY_DELAYS_MS = [100, 200, 400, 800, 1600, 3200, 6400] as const;
 
 async function restartRoomSessionsWithDrain(
   restartRoomSessions: (
@@ -117,19 +122,17 @@ async function restartRoomSessionsWithDrain(
   ) => Promise<void>,
   flockDocId: string
 ): Promise<void> {
-  for (let attempt = 1; ; attempt += 1) {
+  const delays: readonly number[] = ACTIVE_ROOM_RESTART_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt += 1) {
     try {
       await restartRoomSessions([{ kind: 'flock', flockDocId }]);
       return;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (
-        attempt >= ACTIVE_ROOM_RESTART_ATTEMPTS ||
-        !message.includes(ACTIVE_ROOM_RESTART_ERROR_TEXT)
-      ) {
+      if (attempt >= delays.length || !message.includes(ACTIVE_ROOM_RESTART_ERROR_TEXT)) {
         throw error;
       }
-      await new Promise((resolve) => setTimeout(resolve, ACTIVE_ROOM_RESTART_RETRY_DELAY_MS));
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
     }
   }
 }
