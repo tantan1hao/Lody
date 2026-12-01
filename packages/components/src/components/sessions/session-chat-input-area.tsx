@@ -2244,7 +2244,7 @@ export const SessionChatInputArea = memo(
       wfCardReferences.length > 0;
     const isWfChatSession =
       Boolean(session.wf?.card) && !String(session.id).startsWith('wf-card-');
-    const wfSendLabel = isWfChatSession ? '停下按我的话改' : null;
+    const wfSendLabel = isWfChatSession ? '直接插话' : null;
     const showStopButton = canStopAgent && !hasDraft && !isArchived && !isWfChatSession;
     const isSendActionDisabled =
       submissionPending ||

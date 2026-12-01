@@ -138,17 +138,17 @@ describe('wf session intervene', () => {
     });
   };
 
-  it('hides the queue/guide switch and labels the send button 停下按我的话改', async () => {
+  it('hides the queue/guide switch and labels the send button 直接插话', async () => {
     await renderComposer(session({ wf: { card: 'lody-1201-02', status: 'running' } }));
     expect(container?.querySelector('[role="radiogroup"]')).toBeNull();
-    const send = container?.querySelector('button[aria-label="停下按我的话改"]');
-    expect(send?.textContent).toContain('停下按我的话改');
+    const send = container?.querySelector('button[aria-label="直接插话"]');
+    expect(send?.textContent).toContain('直接插话');
   });
 
   it('keeps the queue/guide switch on a session wf does not own', async () => {
     await renderComposer(session());
     expect(container?.querySelector('[role="radiogroup"]')).not.toBeNull();
-    expect(container?.querySelector('button[aria-label="停下按我的话改"]')).toBeNull();
+    expect(container?.querySelector('button[aria-label="直接插话"]')).toBeNull();
   });
 
   it('does not call sessionControl.wfTakeover from source or the loaded chat module', async () => {

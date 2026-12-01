@@ -78,6 +78,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from '@tanstack/react-router';
 import { toast } from 'sonner';
 import { useSendCommand } from '@/components/jiangong/wf-command';
+import { steerViaElectronIpc, takeoverWfSession } from './wf-steer-takeover';
 import type {
   LocalProjectId,
   MessageContent,
@@ -330,7 +331,7 @@ import { resolveSessionHtmlAttachmentAction } from './session-html-attachment-ac
 function wfNoticeText(wf: WfCardMeta): string {
   const how =
     wf.status === 'running'
-      ? '这张卡 wf 正在跑。你在这里说的话不直接发给模型：wf 先停稳，再带着你的原话接着做（半分钟内生效）。'
+      ? '这张卡 wf 正在跑。你在这里说的话会先试着直接插进在跑的会话；插不进才停下续跑（半分钟内生效）。'
       : '这是 wf 的卡。你在这里说的话交给 wf：带着你的原话接着做，做完照常验收、回传项目经理。';
   const where =
     wf.role === '写手'
@@ -2279,7 +2280,7 @@ export const SessionChatInterface = memo(
     >(new Map());
     const isArchivedSession = session.isArchived === true;
     // P1-7：wf 管的会话（监工同步程序写了 meta.wf）里说的话不直接发给模型——后台 wf 可能正在用同一个会话，
-    // 而且同步程序会用 wf 的记录整段替换这个会话。改成交给 wf：在跑的先停稳，再带着长官原话续跑。
+    // 而且同步程序会用 wf 的记录整段替换这个会话。改成交给 wf：在跑的先试 wf steer 插话，插不进才停稳续跑。
     const wfManaged = session.wf?.card && !String(session.id).startsWith('wf-card-') ? session.wf : null;
     const sendWfCommand = useSendCommand();
     const inputAreaSession = useMemo(
@@ -3990,11 +3991,29 @@ export const SessionChatInterface = memo(
           if (normalized.some((b) => b.type !== 'text')) {
             toast.warning('图片和文件没转过去：wf 续跑只收文字');
           }
-          return await sendWfCommand(
-            session.machineId,
-            wfManaged.status === 'running' ? '停下按你的话改' : '交给 wf 接着做',
-            { action: 'redirect', card: wfManaged.card, text, from: 'chat' }
+          const running = wfManaged.status === 'running';
+          const sent = await takeoverWfSession(
+            {
+              steer: steerViaElectronIpc,
+              fallback: (card, message) =>
+                sendWfCommand(
+                  session.machineId,
+                  running ? '没能插话，停下续跑' : '交给 wf 接着做',
+                  { action: 'redirect', card, text: message, from: 'chat' }
+                ),
+              onFallback: (message) => toast.warning(message),
+            },
+            { card: wfManaged.card, text, running }
           );
+          if (sent.kind === 'steered') {
+            toast.success('已插进在跑的会话');
+            return true;
+          }
+          if (sent.kind === 'empty') {
+            toast.error('这是 wf 的会话，只能把文字交给 wf；图片和文件请发给项目经理');
+            return false;
+          }
+          return sent.sent;
         }
 
         const turnModeId =

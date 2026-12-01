@@ -13,6 +13,7 @@ import {
   readNativeSessionLive,
   type NativeSessionKind
 } from '../../../../../../packages/components/src/components/sessions/wf-native-session-live-file'
+import { runWfSteer } from '../../wf-steer'
 
 const execFileAsync = promisify(execFile)
 const WF_CARD_ID_RE = /^[A-Za-z0-9._-]+$/
@@ -118,6 +119,20 @@ export class SessionControlIpc extends IpcService {
         }
       }
     )
+  }
+
+  @IpcMethod()
+  async wfSteer(payload: { card?: string; text?: string }) {
+    const card = typeof payload?.card === 'string' ? payload.card.trim() : ''
+    if (!card || !WF_CARD_ID_RE.test(card)) {
+      return { ok: false as const, exitCode: null, error: 'invalid_card' }
+    }
+    const text = typeof payload?.text === 'string' ? payload.text : ''
+    if (!text.trim()) {
+      return { ok: false as const, exitCode: null, error: 'empty_text' }
+    }
+    const home = os.homedir()
+    return await runWfSteer({ binary: path.join(home, 'wf', 'bin', 'wf'), card, text })
   }
 
   @IpcMethod()
