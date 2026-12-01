@@ -35,38 +35,41 @@ class FakeRepoTransportError extends Error {
 }
 
 describe('isFrozenLocalAppendSyncError', () => {
-  it('matches the raw streams-crdt guard message and the sanitized repo failure', () => {
+  it('matches only the raw streams-crdt guard message', () => {
     expect(isFrozenLocalAppendSyncError(new Error(RAW))).toBe(true);
     expect(
       isFrozenLocalAppendSyncError(
         new Error('direct local append must be finalized before pending append')
       )
     ).toBe(true);
-    expect(isFrozenLocalAppendSyncError(new FakeRepoTransportError(SANITIZED, 'internal'))).toBe(
-      true
-    );
     expect(isFrozenLocalAppendSyncError(new Error('wrapper', { cause: new Error(RAW) }))).toBe(
       true
     );
+    expect(isFrozenLocalAppendSyncError(new FakeRepoTransportError(SANITIZED, 'internal'))).toBe(
+      false
+    );
   });
 
-  it('matches failures carried inside a sync report', () => {
-    expect(
-      reportHasFrozenLocalAppendFailure({
-        ok: false,
-        transports: [
-          {
-            transportId: 'streams',
-            ok: false,
-            failures: [{ kind: 'flock-doc', id: 'd', error: new Error(SANITIZED) }],
-          },
-        ],
-      })
-    ).toBe(true);
+  it('matches a sync report only when a failure carries the frozen-append sentence', () => {
+    const report = (message: string) => ({
+      ok: false,
+      transports: [
+        {
+          transportId: 'streams',
+          ok: false,
+          failures: [{ kind: 'flock-doc', id: 'd', error: new Error(message) }],
+        },
+      ],
+    });
+    expect(reportHasFrozenLocalAppendFailure(report(RAW))).toBe(true);
+    expect(reportHasFrozenLocalAppendFailure(report(SANITIZED))).toBe(false);
   });
 
   it('ignores retriable and unrelated failures', () => {
     expect(isFrozenLocalAppendSyncError(new Error('Streams sync failed'))).toBe(false);
+    expect(isFrozenLocalAppendSyncError(new Error('Streams join failed: internal_error'))).toBe(
+      false
+    );
     expect(isFrozenLocalAppendSyncError(new Error('Streams sync failed: network_error'))).toBe(
       false
     );
@@ -226,7 +229,7 @@ describe('MachineFlockSyncCoordinator frozen-append self-heal', () => {
     const { coordinator, logger, rebuild, joinRoom, unsubscribe } = makeCoordinator({
       syncOnce: async () => {
         calls += 1;
-        if (calls === 1) throw new FakeRepoTransportError(SANITIZED, 'internal');
+        if (calls === 1) throw new Error(RAW);
         return okReport;
       },
     });
@@ -271,7 +274,7 @@ describe('MachineFlockSyncCoordinator frozen-append self-heal', () => {
     const onSelfHealExhausted = vi.fn();
     const { coordinator, logger, rebuild } = makeCoordinator({
       syncOnce: async () => {
-        throw new FakeRepoTransportError(SANITIZED, 'internal');
+        throw new Error(RAW);
       },
       onSelfHealExhausted,
     });
@@ -303,7 +306,7 @@ describe('MachineFlockSyncCoordinator frozen-append self-heal', () => {
     const onSelfHealExhausted = vi.fn();
     const { coordinator, rebuild } = makeCoordinator({
       syncOnce: async () => {
-        throw new FakeRepoTransportError(SANITIZED, 'internal');
+        throw new Error(RAW);
       },
       rebuild: async () => {
         throw new Error('room restart requires idle session');
@@ -323,7 +326,7 @@ describe('MachineFlockSyncCoordinator frozen-append self-heal', () => {
     const onSelfHealExhausted = vi.fn();
     const young = makeCoordinator({
       syncOnce: async () => {
-        throw new FakeRepoTransportError(SANITIZED, 'internal');
+        throw new Error(RAW);
       },
       onSelfHealExhausted,
       uptimeMs: 1_000,
@@ -339,7 +342,7 @@ describe('MachineFlockSyncCoordinator frozen-append self-heal', () => {
 
     const unsupervised = makeCoordinator({
       syncOnce: async () => {
-        throw new FakeRepoTransportError(SANITIZED, 'internal');
+        throw new Error(RAW);
       },
     });
     unsupervised.coordinator.markDirty(machineId, { scheduleRetry: false });
@@ -358,7 +361,7 @@ describe('MachineFlockSyncCoordinator frozen-append self-heal', () => {
       // fail, fail (verification fails once), ok, then wedge again later.
       syncOnce: async () => {
         calls += 1;
-        if (calls <= 2) throw new FakeRepoTransportError(SANITIZED, 'internal');
+        if (calls <= 2) throw new Error(RAW);
         return okReport;
       },
       onSelfHealExhausted,

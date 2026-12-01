@@ -9,10 +9,12 @@ import type { LoroRepo } from 'loro-repo';
  * A network failure mid-append leaves `frozenLocalAppend` set. Only
  * `finalizeDirectLocalAppendIfNeeded` clears it, and only for "direct"
  * appends, so a parked "pending" append makes every later sync/join throw the
- * same internal_error forever. The repo surfaces it sanitized as
- * `Streams sync failed: internal_error`. Rejoining reuses the same
+ * same internal_error forever. loro-repo then sanitizes that fault, and many
+ * unrelated faults, to `Streams sync failed: internal_error` or
+ * `Streams join failed: internal_error`. Rejoining reuses the same
  * `StreamsCrdt` (the room session outlives our subscription), so nothing
- * short of a process restart cleared it.
+ * short of a process restart cleared a real wedge. The sanitized string is
+ * not that wedge: only the sentence above identifies it.
  *
  * The heal destroys the room's StreamsCrdt session and lets the repo build a
  * fresh one over the SAME replica. The persisted remote cursor and the CRDT
@@ -24,7 +26,6 @@ import type { LoroRepo } from 'loro-repo';
 export const FROZEN_APPEND_SELF_HEAL_LOG_TAG = '[selfheal-frozen-append]';
 
 const FROZEN_APPEND_MESSAGE = 'local append must be finalized before';
-const SANITIZED_INTERNAL_SYNC_FAILURE = /Streams (sync|join) failed: internal_error\b/;
 
 function collectErrorMessages(error: unknown, depth = 0): string[] {
   if (depth > 4 || error === null || error === undefined) {
@@ -54,15 +55,12 @@ function collectErrorMessages(error: unknown, depth = 0): string[] {
 }
 
 /**
- * True for the frozen-append wedge: the raw streams-crdt message when it
- * survives, or the repo's sanitized `internal_error` sync/join failure that
- * the wedge (and only non-retriable internal faults) produce.
+ * True only when some error in the chain still carries the frozen-append
+ * sentence. A sanitized internal_error without that sentence is a different
+ * fault and must not rebuild the session.
  */
 export function isFrozenLocalAppendSyncError(error: unknown): boolean {
-  return collectErrorMessages(error).some(
-    (message) =>
-      message.includes(FROZEN_APPEND_MESSAGE) || SANITIZED_INTERNAL_SYNC_FAILURE.test(message)
-  );
+  return collectErrorMessages(error).some((message) => message.includes(FROZEN_APPEND_MESSAGE));
 }
 
 /** Same check for a `RepoSyncReport` that resolved with failures. */
