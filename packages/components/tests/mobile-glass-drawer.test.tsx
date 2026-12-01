@@ -3,16 +3,13 @@
 import React, { useState } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { chromium, type Browser, type Page } from '@playwright/test';
 import { act } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { MobileSidebarDrawer } from '../src/components/mobile/mobile-sidebar-drawer';
-import {
-  MobileWorkspaceTabBar,
-  type MobileBottomTabBarTabSpec,
-} from '../src/components/mobile/mobile-workspace-tabbar';
 import { useIsMobile } from '../src/hooks/use-mobile';
 import { initI18n } from '../src/i18n';
 
@@ -20,6 +17,81 @@ const mobileTailwindCss = readFileSync(
   resolve(process.cwd(), 'src/tailwind/index.css'),
   'utf8'
 );
+
+let browser: Browser;
+
+type GlassPageOptions = {
+  dark?: boolean;
+  mobileGlass?: 'on' | 'off';
+  reducedTransparency?: boolean;
+};
+
+async function openGlassPage({
+  dark = false,
+  mobileGlass = 'on',
+  reducedTransparency = false,
+}: GlassPageOptions = {}): Promise<Page> {
+  const page = await browser.newPage({ colorScheme: dark ? 'dark' : 'light' });
+  if (reducedTransparency) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }],
+    });
+  }
+
+  const card = dark ? '0 0% 15%' : '0 0% 100%';
+  const background = dark ? '0 0% 10%' : '0 0% 98%';
+  const foreground = dark ? '0 0% 96%' : '0 0% 10%';
+  await page.setContent(
+    '<style>' +
+      mobileTailwindCss +
+      '</style><main class="mobile-home-app' +
+      '"><div class="mobile-tabbar-glass">Tabbar</div><div class="mobile-glass-input-surface">Input</div><div class="mobile-glass-card">Card</div><div class="mobile-sidebar-drawer-panel">Panel</div><div class="mobile-sidebar-drawer-backdrop">Backdrop</div></main><style>:root { --card: ' +
+      card +
+      '; --background: ' +
+      background +
+      '; --foreground: ' +
+      foreground +
+      '; }</style>'
+  );
+  await page.locator('html').evaluate((element, value) => {
+    element.classList.toggle('dark', value.dark);
+    element.dataset.mobileGlass = value.value;
+  }, { dark, value: mobileGlass });
+  return page;
+}
+
+async function readGlassStyles(page: Page) {
+  return page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    const read = (selector: string) => {
+      const element = document.querySelector<HTMLElement>(selector);
+      if (!element) throw new Error('Missing ' + selector);
+      const style = getComputedStyle(element);
+      return {
+        background: style.backgroundColor,
+        filter: style.backdropFilter,
+      };
+    };
+
+    return {
+      variables: {
+        alpha: root.getPropertyValue('--glass-alpha').trim(),
+        inputAlpha: root.getPropertyValue('--glass-input-alpha').trim(),
+        cardAlpha: root.getPropertyValue('--glass-card-alpha').trim(),
+        panelAlpha: root.getPropertyValue('--glass-panel-alpha').trim(),
+        backdropAlpha: root.getPropertyValue('--glass-backdrop-alpha').trim(),
+        blur: root.getPropertyValue('--glass-blur').trim(),
+        saturation: root.getPropertyValue('--glass-saturation').trim(),
+      },
+      tabbar: read('.mobile-tabbar-glass'),
+      input: read('.mobile-glass-input-surface'),
+      card: read('.mobile-glass-card'),
+      panel: read('.mobile-sidebar-drawer-panel'),
+      backdrop: read('.mobile-sidebar-drawer-backdrop'),
+    };
+  });
+}
 
 type MediaState = {
   mobile: boolean;
@@ -100,26 +172,18 @@ function ResponsiveDrawerProbe() {
   );
 }
 
-const glassTabs: ReadonlyArray<MobileBottomTabBarTabSpec<'chat' | 'projects'>> = [
-  { key: 'chat', ios: 'Chat', material: 'Chat', label: 'Chat' },
-  { key: 'projects', ios: 'Projects', material: 'Projects', label: 'Projects' },
-];
-
-function MobileGlassChromeProbe() {
-  return (
-    <MobileWorkspaceTabBar
-      tabs={glassTabs}
-      selectedTab="chat"
-      onTabSelect={() => undefined}
-      theme="ios"
-    />
-  );
-}
-
 describe('mobile glass drawer', () => {
   let root: Root | undefined;
   let container: HTMLDivElement | undefined;
   let originalScrollTo: typeof window.scrollTo;
+
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true, channel: 'chrome' });
+  });
+
+  afterAll(async () => {
+    await browser.close();
+  });
 
   beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -204,38 +268,74 @@ describe('mobile glass drawer', () => {
     expect(window.scrollY).toBe(184);
   });
 
-  it('does not add a backdrop filter to mobile chrome when transparency is reduced or unsupported', () => {
-    installMediaState({ mobile: true, reducedTransparency: true });
-    const view = render(
-      <>
-        <DrawerHarness initialOpen />
-        <MobileGlassChromeProbe />
-      </>
-    );
+  it('uses root glass variables for the mobile surfaces and their fallback paths', async () => {
+    const glassPage = await openGlassPage();
+    const glass = await readGlassStyles(glassPage);
+    expect(glass.variables).toEqual({
+      alpha: '0.82',
+      inputAlpha: '0.68',
+      cardAlpha: '0.86',
+      panelAlpha: '0.92',
+      backdropAlpha: '0.3',
+      blur: '18px',
+      saturation: '130%',
+    });
+    expect(glass.tabbar).toEqual({
+      background: 'rgba(255, 255, 255, 0.82)',
+      filter: 'saturate(1.3) blur(18px)',
+    });
+    expect(glass.input).toEqual({
+      background: 'rgba(255, 255, 255, 0.68)',
+      filter: 'saturate(1.3) blur(18px)',
+    });
+    expect(glass.card).toEqual({
+      background: 'rgba(255, 255, 255, 0.86)',
+      filter: 'none',
+    });
+    expect(glass.panel).toEqual({
+      background: 'rgba(250, 250, 250, 0.92)',
+      filter: 'none',
+    });
+    expect(glass.backdrop).toEqual({
+      background: 'rgba(17, 19, 24, 0.3)',
+      filter: 'saturate(1.3) blur(18px)',
+    });
+    await glassPage.close();
 
-    expect(view.querySelector('.mobile-tabbar-glass')).not.toBeNull();
-    expect(view.querySelector('[role="dialog"] > aside')).not.toBeNull();
-    expect(mobileTailwindCss).toContain(
-      '@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px)))'
-    );
-    expect(mobileTailwindCss).toContain(
-      '@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px)))'
-    );
-    expect(mobileTailwindCss).toMatch(
-      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*?\.mobile-sidebar-drawer-backdrop[\s\S]*?-webkit-backdrop-filter: none;[\s\S]*?backdrop-filter: none;/
-    );
-    expect(mobileTailwindCss).toMatch(
-      /html\[data-mobile-glass='off'\][\s\S]*?\.mobile-glass-input-surface[\s\S]*?-webkit-backdrop-filter: none;[\s\S]*?backdrop-filter: none;/
-    );
+    const powerSavePage = await openGlassPage({ dark: true, mobileGlass: 'off' });
+    const powerSave = await readGlassStyles(powerSavePage);
+    expect(powerSave.variables.blur).toBe('0px');
+    expect(powerSave.variables.alpha).toBe('1');
+    expect(powerSave.variables.inputAlpha).toBe('1');
+    expect(powerSave.variables.cardAlpha).toBe('1');
+    expect(powerSave.variables.panelAlpha).toBe('1');
+    expect(powerSave.variables.backdropAlpha).toBe('1');
+    expect(powerSave.tabbar).toEqual({
+      background: 'rgb(38, 38, 38)',
+      filter: 'saturate(1) blur(0px)',
+    });
+    expect(powerSave.input).toEqual({
+      background: 'rgb(38, 38, 38)',
+      filter: 'saturate(1) blur(0px)',
+    });
+    expect(powerSave.card).toEqual({ background: 'rgb(38, 38, 38)', filter: 'none' });
+    expect(powerSave.panel).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
+    expect(powerSave.backdrop).toEqual({
+      background: 'rgb(17, 19, 24)',
+      filter: 'saturate(1) blur(0px)',
+    });
+    await powerSavePage.close();
 
-    const mobileGlassCss = mobileTailwindCss.slice(
-      mobileTailwindCss.indexOf('/* Bottom dock pill surface'),
-      mobileTailwindCss.indexOf('.mobile-home-tabbar')
-    );
-    expect(mobileGlassCss).toContain('-webkit-backdrop-filter: saturate(130%) blur(18px)');
-    expect(mobileGlassCss).toContain('backdrop-filter: saturate(130%) blur(18px)');
-    expect(mobileGlassCss).toContain('-webkit-backdrop-filter: none');
-    expect(mobileGlassCss).toContain('backdrop-filter: none');
+    const reducedPage = await openGlassPage({ reducedTransparency: true });
+    const reduced = await readGlassStyles(reducedPage);
+    expect(reduced.variables.blur).toBe('0px');
+    expect(reduced.variables.alpha).toBe('1');
+    expect(reduced.tabbar.filter).toBe('saturate(1) blur(0px)');
+    expect(reduced.input.filter).toBe('saturate(1) blur(0px)');
+    expect(reduced.card.filter).toBe('none');
+    expect(reduced.panel.filter).toBe('none');
+    expect(reduced.backdrop.filter).toBe('saturate(1) blur(0px)');
+    await reducedPage.close();
   });
 
   it('does not render mobile chrome at the desktop breakpoint', () => {

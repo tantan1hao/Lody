@@ -475,6 +475,23 @@ pre,
 }
 
 @layer components {
+  /* Mobile glass is controlled from one root-level material contract. The
+     surfaces below only consume these values, so every fallback follows the
+     same cascade in light and dark themes. */
+  :root {
+    --glass-alpha: 0.82;
+    --glass-input-alpha: 0.68;
+    --glass-card-alpha: 0.86;
+    --glass-panel-alpha: 0.92;
+    --glass-backdrop-alpha: 0.3;
+    --glass-blur: 18px;
+    --glass-saturation: 130%;
+  }
+
+  html.dark {
+    --glass-alpha: 0.72;
+  }
+
   /* Mobile home (Konsta). Tints Konsta's iOS/Material chrome with project
      theme tokens. Two layout vars expose the sticky header height + the
      Konsta Tabbar height so the sticky machine bar can park beneath the
@@ -662,10 +679,10 @@ pre,
     min-width: 0;
   }
 
-  /* Bottom dock pill surface (Chat / Projects). Solid elevated card —
-     frosted material stays limited to the mobile dock. */
+  /* Bottom dock pill surface (Chat / Projects). Frosted material stays
+     limited to the mobile dock. */
   .mobile-tabbar-glass {
-    background: hsl(var(--card) / 0.82) !important;
+    background: hsl(var(--card) / var(--glass-alpha)) !important;
     border: 1px solid hsl(var(--foreground) / 0.06);
     box-shadow:
       0 0 0 0.5px hsl(var(--foreground) / 0.04),
@@ -674,7 +691,6 @@ pre,
 
   .dark .mobile-tabbar-glass,
   .mobile-home-app.dark .mobile-tabbar-glass {
-    background: hsl(var(--card) / 0.72) !important;
     border-color: hsl(0 0% 100% / 0.16);
     box-shadow:
       0 0 0 0.5px hsl(0 0% 100% / 0.08),
@@ -683,7 +699,7 @@ pre,
   }
 
   .mobile-glass-card {
-    background: hsl(var(--card) / 0.86);
+    background: hsl(var(--card) / var(--glass-card-alpha));
     border-color: hsl(var(--foreground) / 0.08);
     box-shadow:
       0 0 0 0.5px hsl(var(--foreground) / 0.04),
@@ -691,83 +707,64 @@ pre,
   }
 
   .mobile-sidebar-drawer-panel {
-    background: hsl(var(--background) / 0.92);
+    background: hsl(var(--background) / var(--glass-panel-alpha));
     border-color: hsl(var(--foreground) / 0.1);
   }
 
   .mobile-sidebar-drawer-backdrop {
-    background: hsl(220 18% 8% / 0.3);
+    background: hsl(220 18% 8% / var(--glass-backdrop-alpha));
+  }
+
+  .mobile-glass-input-surface {
+    background: hsl(var(--card) / var(--glass-input-alpha));
+    border-color: hsl(var(--foreground) / 0.1);
   }
 
   @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     .mobile-tabbar-glass,
     .mobile-glass-input-surface,
     .mobile-sidebar-drawer-backdrop {
-      -webkit-backdrop-filter: saturate(130%) blur(18px);
-      backdrop-filter: saturate(130%) blur(18px);
+      -webkit-backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
+      backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
     }
 
     .mobile-glass-input-surface {
-      background: hsl(var(--card) / 0.68) !important;
       border-color: hsl(var(--foreground) / 0.1) !important;
     }
   }
 
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-    .mobile-tabbar-glass,
-    .mobile-glass-input-surface,
-    .dark .mobile-tabbar-glass,
-    .mobile-home-app.dark .mobile-tabbar-glass {
-      background: hsl(var(--card)) !important;
-    }
-
-    .mobile-sidebar-drawer-backdrop {
-      background: hsl(220 18% 8% / 0.58);
+    :root {
+      --glass-alpha: 1;
+      --glass-input-alpha: 1;
+      --glass-card-alpha: 1;
+      --glass-panel-alpha: 1;
+      --glass-backdrop-alpha: 1;
+      --glass-blur: 0px;
+      --glass-saturation: 100%;
     }
   }
 
   @media (prefers-reduced-transparency: reduce) {
-    .mobile-tabbar-glass,
-    .mobile-glass-input-surface,
-    .mobile-sidebar-drawer-panel {
-      background: hsl(var(--card)) !important;
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
-
-    .mobile-sidebar-drawer-backdrop {
-      background: hsl(220 18% 8% / 0.58);
-      -webkit-backdrop-filter: none;
-      backdrop-filter: none;
-    }
-
-    .dark .mobile-tabbar-glass,
-    .mobile-home-app.dark .mobile-tabbar-glass {
-      background: hsl(var(--card)) !important;
+    :root {
+      --glass-alpha: 1;
+      --glass-input-alpha: 1;
+      --glass-card-alpha: 1;
+      --glass-panel-alpha: 1;
+      --glass-backdrop-alpha: 1;
+      --glass-blur: 0px;
+      --glass-saturation: 100%;
     }
   }
 
-  html[data-mobile-glass='off'] .mobile-tabbar-glass,
-  html[data-mobile-glass='off'] .mobile-glass-input-surface,
-  html[data-mobile-glass='off'] .mobile-sidebar-drawer-panel,
-  [data-mobile-glass='off'] .mobile-tabbar-glass,
-  [data-mobile-glass='off'] .mobile-glass-input-surface,
-  [data-mobile-glass='off'] .mobile-sidebar-drawer-panel {
-    background: hsl(var(--card)) !important;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  html[data-mobile-glass='off'] .mobile-home-app.dark .mobile-tabbar-glass,
-  [data-mobile-glass='off'] .mobile-home-app.dark .mobile-tabbar-glass {
-    background: hsl(var(--card)) !important;
-  }
-
-  html[data-mobile-glass='off'] .mobile-sidebar-drawer-backdrop,
-  [data-mobile-glass='off'] .mobile-sidebar-drawer-backdrop {
-    background: hsl(220 18% 8% / 0.58);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+  html[data-mobile-glass='off'] {
+    --glass-alpha: 1;
+    --glass-input-alpha: 1;
+    --glass-card-alpha: 1;
+    --glass-panel-alpha: 1;
+    --glass-backdrop-alpha: 1;
+    --glass-blur: 0px;
+    --glass-saturation: 100%;
   }
 
   .mobile-home-tabbar {
