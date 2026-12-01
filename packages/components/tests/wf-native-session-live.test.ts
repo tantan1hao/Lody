@@ -149,8 +149,15 @@ describe('wf native session live read', () => {
       grown.cursor.entries,
       JSON.stringify([{ text: '看一下这轮构建有没有过' }])
     );
-    expect(visible.some((entry) => entry.text === '看一下这轮构建有没有过')).toBe(false);
+    expect(visible.some((entry) => entry.text === '看一下这轮构建有没有过')).toBe(true);
     expect(visible.some((entry) => entry.text === '构建已经通过，可以收尾')).toBe(true);
+    const userEntry = grown.cursor.entries.find((entry) => entry.role === 'user');
+    const hiddenByPosition = visibleNativeLiveEntries(
+      grown.cursor.entries,
+      JSON.stringify([userEntry?.id])
+    );
+    expect(hiddenByPosition.some((entry) => entry.id === userEntry?.id)).toBe(false);
+    expect(hiddenByPosition.some((entry) => entry.text === '构建已经通过，可以收尾')).toBe(true);
 
     mount = document.createElement('div');
     document.body.appendChild(mount);
