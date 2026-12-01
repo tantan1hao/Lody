@@ -5169,7 +5169,7 @@ export const SessionChatInterface = memo(
           return;
         }
         const outcome = await interruptThenSendQueuedMessage({
-          activeAssistantTurnId,
+          activeAssistantTurnId: activeAssistantTurnId ?? null,
           cancelTurn: async (turnId) => {
             setInputActionState('ready');
             pendingUserInterruptRef.current = true;
@@ -5311,7 +5311,7 @@ export const SessionChatInterface = memo(
       const previous = guideQueueTriggerRef.current;
       guideQueueTriggerRef.current = {
         behavior: queuedMessageBehavior,
-        turnId: activeAssistantTurnId,
+        turnId: activeAssistantTurnId ?? null,
       };
       if (!previous) return;
       const head = messageQueue[0];
