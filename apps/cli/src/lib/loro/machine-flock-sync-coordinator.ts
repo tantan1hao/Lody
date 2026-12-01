@@ -37,6 +37,9 @@ type MachineFlockSyncState = {
   healAwaitingVerification: boolean;
   consecutiveHealFailures: number;
   healInFlight: Promise<void> | null;
+  // Same-doc rebuilds wait until this time. markDirty syncs immediately, so
+  // the retry timer alone does not stop a tight rebuild loop.
+  nextRebuildAtMs: number;
 };
 
 /** Process-lifetime self-heal counters, for log-based statistics. */
@@ -322,6 +325,11 @@ export class MachineFlockSyncCoordinator {
     detail: string
   ): Promise<void> {
     this.healStats.detected += 1;
+    const now = Date.now();
+    if (now < state.nextRebuildAtMs) {
+      this.scheduleRetry(state, `selfheal-backoff:${reason}`, false, state.nextRebuildAtMs - now);
+      return;
+    }
     if (state.healAwaitingVerification) {
       state.healAwaitingVerification = false;
       this.recordHealFailure(state, 'still-wedged-after-rebuild');
@@ -368,8 +376,26 @@ export class MachineFlockSyncCoordinator {
     if (state.consecutiveHealFailures >= FROZEN_APPEND_SELF_HEAL_MAX_CONSECUTIVE_FAILURES) {
       this.maybeEscalate(state);
     }
-    // Verify on the fresh session soon, independent of the old backoff.
-    this.scheduleRetry(state, `selfheal:${reason}`, true);
+    this.armHealBackoff(state, `selfheal:${reason}`);
+  }
+
+  private retryDelayMs(attempt: number): number {
+    return computeLoroReconnectDelayMs(attempt, {
+      baseDelayMs:
+        this.retryBaseDelayMs ??
+        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_BASE_DELAY_MS', 1_000),
+      maxDelayMs:
+        this.retryMaxDelayMs ?? readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
+      random: this.random,
+    });
+  }
+
+  /** Spaces the next rebuild of this doc. Does not zero the retry exponent. */
+  private armHealBackoff(state: MachineFlockSyncState, reason: string): void {
+    const delayMs = this.retryDelayMs(state.retryAttempt);
+    state.retryAttempt += 1;
+    state.nextRebuildAtMs = Date.now() + delayMs;
+    this.scheduleRetry(state, reason, false, delayMs);
   }
 
   private noteHealVerified(state: MachineFlockSyncState, reason: string): void {
@@ -379,6 +405,7 @@ export class MachineFlockSyncCoordinator {
     const wasVerifying = state.healAwaitingVerification;
     state.healAwaitingVerification = false;
     state.consecutiveHealFailures = 0;
+    state.nextRebuildAtMs = 0;
     if (wasVerifying) {
       this.healStats.succeeded += 1;
     }
@@ -536,7 +563,12 @@ export class MachineFlockSyncCoordinator {
     sub.unsubscribe();
   }
 
-  private scheduleRetry(state: MachineFlockSyncState, reason: string, resetBackoff: boolean): void {
+  private scheduleRetry(
+    state: MachineFlockSyncState,
+    reason: string,
+    resetBackoff: boolean,
+    delayOverrideMs?: number
+  ): void {
     if (this.cleanedUp || !state.dirty) {
       return;
     }
@@ -547,16 +579,10 @@ export class MachineFlockSyncCoordinator {
       return;
     }
 
-    const delayMs = computeLoroReconnectDelayMs(state.retryAttempt, {
-      baseDelayMs:
-        this.retryBaseDelayMs ??
-        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_BASE_DELAY_MS', 1_000),
-      maxDelayMs:
-        this.retryMaxDelayMs ??
-        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
-      random: this.random,
-    });
-    state.retryAttempt += 1;
+    const delayMs = delayOverrideMs ?? this.retryDelayMs(state.retryAttempt);
+    if (delayOverrideMs === undefined) {
+      state.retryAttempt += 1;
+    }
     state.retryTimer = setTimeout(() => {
       state.retryTimer = null;
       if (this.cleanedUp || !state.dirty) {
@@ -601,6 +627,7 @@ export class MachineFlockSyncCoordinator {
       healAwaitingVerification: false,
       consecutiveHealFailures: 0,
       healInFlight: null,
+      nextRebuildAtMs: 0,
     };
     this.states.set(machineId, state);
     return state;
