@@ -2242,7 +2242,10 @@ export const SessionChatInputArea = memo(
       commentReferences.length > 0 ||
       visualAnnotationReferences.length > 0 ||
       wfCardReferences.length > 0;
-    const showStopButton = canStopAgent && !hasDraft && !isArchived;
+    const isWfChatSession =
+      Boolean(session.wf?.card) && !String(session.id).startsWith('wf-card-');
+    const wfSendLabel = isWfChatSession ? '停下按我的话改' : null;
+    const showStopButton = canStopAgent && !hasDraft && !isArchived && !isWfChatSession;
     const isSendActionDisabled =
       submissionPending ||
       hasBlockingImages ||
@@ -2640,18 +2643,23 @@ export const SessionChatInputArea = memo(
         onClick={() => void sendMessage('button')}
         disabled={!hasSendableContent || isSendActionDisabled}
         aria-label={
-          isExternalHistoryRefreshing && externalHistorySyncLabel
-            ? externalHistorySyncLabel
-            : t('sessions.send')
+          wfSendLabel
+            ? wfSendLabel
+            : isExternalHistoryRefreshing && externalHistorySyncLabel
+              ? externalHistorySyncLabel
+              : t('sessions.send')
         }
         className={cn(
-          primaryActionSizeClassName,
+          wfSendLabel ? (isMobile ? 'h-8 w-auto px-3' : 'h-7 w-auto px-3') : primaryActionSizeClassName,
           'rounded-full shadow-xs transition-all',
-          'bg-foreground text-background hover:bg-foreground/90 hover:text-background active:translate-y-[1px]'
+          'bg-foreground text-background hover:bg-foreground/90 hover:text-background active:translate-y-[1px]',
+          wfSendLabel && 'text-xs font-medium'
         )}
       >
         {submissionPending || hasBlockingImages || isExternalHistoryRefreshing ? (
           <Loader2 className={isMobile ? 'h-5 w-5 animate-spin' : 'h-4 w-4 animate-spin'} />
+        ) : wfSendLabel ? (
+          wfSendLabel
         ) : (
           <ArrowUp className={isMobile ? 'h-5 w-5' : 'h-4 w-4'} />
         )}
@@ -2659,7 +2667,7 @@ export const SessionChatInputArea = memo(
     );
     const primaryActionNode = (
       <div className="flex items-center gap-1.5">
-        {isArchived || session.sessionKind === 'room' ? null : (
+        {isArchived || session.sessionKind === 'room' || isWfChatSession ? null : (
           <QueuedMessageBehaviorControl
             size="compact"
             value={canSteerActiveTurn ? queuedMessageBehavior : 'queue'}

@@ -68,6 +68,10 @@ import {
 } from '@/lib/wf-card-drag';
 import { useSessionMcpSelection } from '@/hooks/use-session-mcp-selection';
 import { MessageQueueDisplay, shouldRequestNativeQueueSteer } from './message-queue';
+import {
+  interruptThenSendQueuedMessage,
+  queueHeadSendNowVisible,
+} from './message-queue/interrupt-and-send';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from '@tanstack/react-router';
 import { toast } from 'sonner';
@@ -217,7 +221,11 @@ import {
   getPromptBridgeGoalCommands,
   isSessionPromptBusy,
 } from './session-goal-control';
-import { resolveSessionMessageSubmitRoute } from './session-message-submit-route';
+import {
+  guideQueueAnnouncement,
+  guideQueueHeadAction,
+  resolveSessionMessageSubmitRoute,
+} from './session-message-submit-route';
 import { buildFixCiErrorsPrompt, buildResolvePrConflictsPrompt } from './session-pr-prompts';
 import { resolveConflictsActionAtomFamily } from './session-pr-agent-action';
 import { setPreferredPrMergeMethod, usePreferredPrMergeMethod } from './pr-merge-method';
@@ -4010,51 +4018,6 @@ export const SessionChatInterface = memo(
           });
           return false;
         }
-        const activeWf = session.wf;
-        if (activeWf?.card && !forceDirect) {
-          const isWfActive =
-            activeWf.status === 'running' ||
-            activeWf.status === 'queued' ||
-            activeWf.status === 'waiting';
-          const desktopIpc = typeof window !== 'undefined' ? window.ipc : undefined;
-          if (desktopIpc?.invoke) {
-            if (isWfActive) {
-              try {
-                const res = (await desktopIpc.invoke('sessionControl.wfTakeover', {
-                  card: activeWf.card,
-                  sessionId: session.id,
-                })) as { ok?: boolean; error?: string } | null | undefined;
-                if (!res?.ok) {
-                  toast.error(
-                    `原生接管 ${activeWf.card} 失败（已拦截直发以防双写）：${res?.error ?? '未知错误'}`
-                  );
-                  return false;
-                }
-                toast.success(
-                  `已原生接管 ${activeWf.card}：后台 wf 已停稳，直接进入对话`,
-                  { duration: 4000 }
-                );
-              } catch (e) {
-                toast.error(
-                  `原生接管 ${activeWf.card} 失败（已拦截直发）：${e instanceof Error ? e.message : String(e)}`
-                );
-                return false;
-              }
-            } else {
-              void desktopIpc
-                .invoke('sessionControl.wfTakeover', {
-                  card: activeWf.card,
-                  sessionId: session.id,
-                })
-                .catch(() => {});
-            }
-          } else if (activeWf.status === 'running') {
-            toast.error(
-              `卡 ${activeWf.card} 正在后台运行，请先在监工页点「停」或在桌面版 Lody 中无缝接管`
-            );
-            return false;
-          }
-        }
         captureSessionEvent('session/message_submit_requested', {
           ...inputSummary,
           force_queue: Boolean(options?.forceQueue),
@@ -4065,19 +4028,24 @@ export const SessionChatInterface = memo(
           model_id: turnModelId ?? null,
           config_option_count: Object.keys(turnConfigOptionValues).length,
         });
-        if (submitRoute.type === 'queue') {
+        if (submitRoute.type === 'queue' || submitRoute.type === 'await_assistant_turn') {
           const accepted = await queueInputBlocks(normalized, {
             modeIdOverride: turnModeId,
             modelIdOverride: turnModelId,
             configOptionValuesOverride: turnConfigOptionValues,
           });
+          const announcement = guideQueueAnnouncement(submitRoute, queuedMessageBehavior);
+          if (accepted && announcement) {
+            toast.message(announcement);
+          }
           captureSessionEvent(
             accepted ? 'session/message_queued' : 'session/message_submit_failed',
             {
               ...inputSummary,
-              submit_route: 'queue',
+              submit_route: submitRoute.type,
               duration_ms: getDurationSinceMs(startedAtMs),
-              queue_reason: submitRoute.reason,
+              queue_reason:
+                submitRoute.type === 'queue' ? submitRoute.reason : 'awaiting_assistant_turn',
             }
           );
           return accepted;
@@ -4147,9 +4115,7 @@ export const SessionChatInterface = memo(
         shouldUseNativeQueueSteer,
         selectedModeId,
         selectedModelId,
-        session.id,
         session.sessionKind,
-        session.wf,
         browserOnline,
         isMachineRemoved,
         sessionMachineOnlineStatus,
@@ -5157,6 +5123,34 @@ export const SessionChatInterface = memo(
       workspaceId,
     ]);
 
+    const dispatchQueuedMessage = useCallback(
+      async (item: MessageQueueItem): Promise<boolean> => {
+        const inputBlocks = normalizeSessionInputBlocks(
+          item.acpSessionConfig?.inputBlocks,
+          item.acpSessionConfig?.prompt ?? item.task
+        );
+        if (inputBlocks.length === 0) return false;
+        const queuedConfig = item.acpSessionConfig?.configOptionValues;
+        const accepted = await enqueueInputBlocks(inputBlocks, {
+          createHistory: true,
+          requestDispatch: true,
+          ...(item.acpSessionConfig?.modeId !== undefined
+            ? { modeIdOverride: item.acpSessionConfig.modeId }
+            : {}),
+          ...(item.acpSessionConfig?.modelId !== undefined
+            ? { modelIdOverride: item.acpSessionConfig.modelId }
+            : {}),
+          ...(queuedConfig && typeof queuedConfig === 'object'
+            ? { configOptionValuesOverride: queuedConfig as Record<string, AcpConfigOptionValue> }
+            : {}),
+        });
+        if (!accepted) return false;
+        await removeMessageQueueItem(item.$cid);
+        return true;
+      },
+      [enqueueInputBlocks, removeMessageQueueItem]
+    );
+
     const handleInterruptAndSend = useCallback(
       async (item: MessageQueueItem) => {
         if (isExternalHistoryRefreshing) {
@@ -5166,39 +5160,55 @@ export const SessionChatInterface = memo(
           });
           return;
         }
-        if (!workspaceId || !activeAssistantTurnId) {
+        if (!workspaceId) {
           captureSessionEvent('session/queue_interrupt_blocked', {
-            reason: !workspaceId ? 'missing_workspace' : 'missing_active_turn',
+            reason: 'missing_workspace',
             queue_item_id: item.$cid,
           });
           toast.error(t('sessions.interruptFailed', 'Failed to interrupt current task'));
           return;
         }
-        setInputActionState('ready');
-        pendingUserInterruptRef.current = true;
-        try {
-          await requestSessionCancel(session.id, activeAssistantTurnId);
-          captureSessionEvent('session/queue_interrupt_succeeded', {
+        const outcome = await interruptThenSendQueuedMessage({
+          activeAssistantTurnId,
+          cancelTurn: async (turnId) => {
+            setInputActionState('ready');
+            pendingUserInterruptRef.current = true;
+            try {
+              await requestSessionCancel(session.id, turnId);
+              captureSessionEvent('session/queue_interrupt_succeeded', {
+                queue_item_id: item.$cid,
+                active_assistant_turn_id: turnId,
+              });
+            } catch (error) {
+              console.error('Failed to interrupt for queued message', error);
+              pendingUserInterruptRef.current = false;
+              captureSessionEvent('session/queue_interrupt_failed', {
+                queue_item_id: item.$cid,
+                active_assistant_turn_id: turnId,
+                error_name: error instanceof Error ? error.name : typeof error,
+                error_message: getErrorMessage(error),
+              });
+              toast.error(t('sessions.interruptFailed', 'Failed to interrupt current task'), {
+                description: getErrorMessage(error),
+              });
+              throw error;
+            }
+          },
+          dispatch: () => dispatchQueuedMessage(item),
+        });
+        if (outcome === 'dispatched' || outcome === 'cancelled_and_dispatched') {
+          captureSessionEvent('session/queue_interrupt_dispatched', {
             queue_item_id: item.$cid,
             active_assistant_turn_id: activeAssistantTurnId,
           });
-        } catch (error) {
-          console.error('Failed to interrupt for queued message', error);
-          pendingUserInterruptRef.current = false;
-          captureSessionEvent('session/queue_interrupt_failed', {
-            queue_item_id: item.$cid,
-            active_assistant_turn_id: activeAssistantTurnId,
-            error_name: error instanceof Error ? error.name : typeof error,
-            error_message: getErrorMessage(error),
-          });
-          toast.error(t('sessions.interruptFailed', 'Failed to interrupt current task'), {
-            description: getErrorMessage(error),
-          });
+        } else if (outcome === 'dispatch_failed') {
+          toast.error(t('sessions.sendError'));
         }
       },
       [
         activeAssistantTurnId,
         captureSessionEvent,
+        dispatchQueuedMessage,
         isExternalHistoryRefreshing,
         requestSessionCancel,
         session.id,
@@ -5278,14 +5288,60 @@ export const SessionChatInterface = memo(
 
     const handleSteerQueuedMessage = useCallback(
       async (item: MessageQueueItem) => {
-        if (shouldUseNativeQueueSteer) {
+        if (shouldUseNativeQueueSteer && activeAssistantTurnId) {
           await handleNativeSteerQueuedMessage(item);
           return;
         }
         await handleInterruptAndSend(item);
       },
-      [handleInterruptAndSend, handleNativeSteerQueuedMessage, shouldUseNativeQueueSteer]
+      [
+        activeAssistantTurnId,
+        handleInterruptAndSend,
+        handleNativeSteerQueuedMessage,
+        shouldUseNativeQueueSteer,
+      ]
     );
+
+    const guideQueueTriggerRef = useRef<{
+      behavior: 'queue' | 'guide';
+      turnId: string | null;
+    } | null>(null);
+    const guideHeadInFlightRef = useRef<string | null>(null);
+    useEffect(() => {
+      const previous = guideQueueTriggerRef.current;
+      guideQueueTriggerRef.current = {
+        behavior: queuedMessageBehavior,
+        turnId: activeAssistantTurnId,
+      };
+      if (!previous) return;
+      const head = messageQueue[0];
+      const action = guideQueueHeadAction({
+        behavior: queuedMessageBehavior,
+        switchedToGuide: previous.behavior !== 'guide' && queuedMessageBehavior === 'guide',
+        assistantTurnAppeared: previous.turnId == null && activeAssistantTurnId != null,
+        hasQueueHead: head != null,
+        isPromptBusy: isAgentBusy,
+        hasAssistantTurn: activeAssistantTurnId != null,
+      });
+      if (action === 'wait') {
+        const announcement = guideQueueAnnouncement({ type: 'await_assistant_turn' }, 'guide');
+        if (announcement) toast.message(announcement);
+        return;
+      }
+      if (action !== 'process' || !head || guideHeadInFlightRef.current === head.$cid) return;
+      guideHeadInFlightRef.current = head.$cid;
+      void handleSteerQueuedMessage(head).finally(() => {
+        if (guideHeadInFlightRef.current === head.$cid) {
+          guideHeadInFlightRef.current = null;
+        }
+      });
+    }, [
+      activeAssistantTurnId,
+      handleSteerQueuedMessage,
+      isAgentBusy,
+      messageQueue,
+      queuedMessageBehavior,
+    ]);
 
     const handleReorderQueueItem = useCallback(
       async (activeCid: string, overCid: string) => {
@@ -6223,12 +6279,11 @@ export const SessionChatInterface = memo(
                             onEditStart={handleStartQueueItemEdit}
                             onEditCancel={handleCancelQueueItemEdit}
                             onEditSave={handleSaveQueueItemEdit}
-                            onSteer={handleSteerQueuedMessage}
-                            showSteerAction={
-                              isSessionActive &&
-                              !!activeAssistantTurnId &&
-                              !isExternalHistoryRefreshing
-                            }
+                            onSteer={handleInterruptAndSend}
+                            showSteerAction={queueHeadSendNowVisible({
+                              isSessionActive,
+                              isExternalHistoryRefreshing,
+                            })}
                           />
                         ) : null
                       }
