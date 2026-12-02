@@ -1,5 +1,9 @@
 # Dependencies
 node_modules/
+# Local workspace dependency links stay outside the repository index.
+/node_modules
+/packages/components/node_modules
+/packages/shared/node_modules
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

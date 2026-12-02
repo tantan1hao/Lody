@@ -57,7 +57,7 @@ async function openGlassPage({
     '<style>' +
       mobileTailwindCss +
       '</style><main class="mobile-home-app' +
-      '"><div class="mobile-home-glass">Home glass</div><div class="mobile-home-group-heading">Group heading</div><div class="mobile-tabbar-glass">Tabbar</div><div class="mobile-glass-input-surface">Input</div><div class="mobile-glass-card">Card</div><div class="mobile-sidebar-drawer-panel">Panel</div><div class="mobile-sidebar-drawer-backdrop">Backdrop</div></main><style>:root { --card: ' +
+      '"><div class="mobile-home-glass">Home glass</div><div class="mobile-home-group-heading">Group heading</div><div class="mobile-tabbar-glass">Tabbar</div><div class="mobile-glass-input-surface">Input</div><div class="mobile-glass-card">Card</div><div class="mobile-sidebar-drawer-panel">Panel</div><div class="mobile-sidebar-drawer-blur-layer"></div><button class="mobile-sidebar-drawer-tint">Tint</button></main><style>:root { --card: ' +
       card +
       '; --background: ' +
       background +
@@ -86,6 +86,16 @@ async function readGlassStyles(page: Page) {
         filter: style.backdropFilter,
       };
     };
+    const readLayer = (selector: string) => {
+      const element = document.querySelector<HTMLElement>(selector);
+      if (!element) throw new Error('Missing ' + selector);
+      const style = getComputedStyle(element);
+      return {
+        background: style.backgroundColor,
+        filter: style.backdropFilter,
+        display: style.display,
+      };
+    };
 
     return {
       variables: {
@@ -93,17 +103,18 @@ async function readGlassStyles(page: Page) {
         inputAlpha: root.getPropertyValue('--glass-input-alpha').trim(),
         cardAlpha: root.getPropertyValue('--glass-card-alpha').trim(),
         panelAlpha: root.getPropertyValue('--glass-panel-alpha').trim(),
-        backdropAlpha: root.getPropertyValue('--glass-backdrop-alpha').trim(),
         blur: root.getPropertyValue('--glass-blur').trim(),
+        drawerBlur: root.getPropertyValue('--glass-drawer-blur').trim(),
         saturation: root.getPropertyValue('--glass-saturation').trim(),
       },
       tabbar: read('.mobile-tabbar-glass'),
       input: read('.mobile-glass-input-surface'),
       card: read('.mobile-glass-card'),
       panel: read('.mobile-sidebar-drawer-panel'),
-      backdrop: read('.mobile-sidebar-drawer-backdrop'),
       homeGlass: read('.mobile-home-glass'),
       groupHeading: read('.mobile-home-group-heading'),
+      blurLayer: readLayer('.mobile-sidebar-drawer-blur-layer'),
+      tint: read('.mobile-sidebar-drawer-tint'),
     };
   });
 }
@@ -242,6 +253,8 @@ describe('mobile glass drawer', () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.querySelector('[data-testid="drawer-content"]')).not.toBeNull();
     expect(document.activeElement).toBe(dialog?.querySelector('aside'));
+    expect(dialog?.querySelector('.mobile-sidebar-drawer-blur-layer')).not.toBeNull();
+    expect(dialog?.querySelector('.mobile-sidebar-drawer-tint')).not.toBeNull();
 
     const dismiss = dialog?.querySelector<HTMLButtonElement>('button[aria-label]');
     expect(dismiss).not.toBeNull();
@@ -250,6 +263,7 @@ describe('mobile glass drawer', () => {
 
     expect(view.querySelector('[role="dialog"]')).toBeNull();
     expect(view.querySelector('[data-testid="drawer-content"]')).not.toBeNull();
+    expect(view.querySelector('.mobile-sidebar-drawer-blur-layer')).toBeNull();
   });
 
   it('restores the opener focus and page scroll position after closing', () => {
@@ -291,15 +305,20 @@ describe('mobile glass drawer', () => {
       inputAlpha: '',
       cardAlpha: '',
       panelAlpha: '',
-      backdropAlpha: '',
       blur: '',
+      drawerBlur: '',
       saturation: '',
     });
     expect(defaultStyles.tabbar).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
     expect(defaultStyles.input).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
     expect(defaultStyles.card).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
     expect(defaultStyles.panel).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
-    expect(defaultStyles.backdrop).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
+    expect(defaultStyles.blurLayer).toEqual({
+      background: 'rgba(0, 0, 0, 0)',
+      filter: 'none',
+      display: 'none',
+    });
+    expect(defaultStyles.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     await defaultPage.close();
 
     const glassPage = await openGlassPage();
@@ -309,8 +328,8 @@ describe('mobile glass drawer', () => {
       inputAlpha: '0.68',
       cardAlpha: '0.86',
       panelAlpha: '0.92',
-      backdropAlpha: '0.3',
       blur: '18px',
+      drawerBlur: '12px',
       saturation: '130%',
     });
     expect(glass.tabbar).toEqual({
@@ -329,10 +348,12 @@ describe('mobile glass drawer', () => {
       background: 'rgba(250, 250, 250, 0.92)',
       filter: 'none',
     });
-    expect(glass.backdrop).toEqual({
-      background: 'rgba(17, 19, 24, 0.3)',
-      filter: 'saturate(1.3) blur(18px)',
+    expect(glass.blurLayer).toEqual({
+      background: 'rgba(0, 0, 0, 0)',
+      filter: 'blur(12px)',
+      display: 'block',
     });
+    expect(glass.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     expect(glass.homeGlass).toEqual({
       background: 'rgba(250, 250, 250, 0.9)',
       filter: 'saturate(1.8) blur(20px)',
@@ -350,8 +371,8 @@ describe('mobile glass drawer', () => {
       inputAlpha: '',
       cardAlpha: '',
       panelAlpha: '',
-      backdropAlpha: '',
       blur: '',
+      drawerBlur: '',
       saturation: '',
     });
     expect(powerSave.tabbar).toEqual({
@@ -364,7 +385,12 @@ describe('mobile glass drawer', () => {
     });
     expect(powerSave.card).toEqual({ background: 'rgb(38, 38, 38)', filter: 'none' });
     expect(powerSave.panel).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
-    expect(powerSave.backdrop).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
+    expect(powerSave.blurLayer).toEqual({
+      background: 'rgba(0, 0, 0, 0)',
+      filter: 'none',
+      display: 'none',
+    });
+    expect(powerSave.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     expect(powerSave.homeGlass).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
     expect(powerSave.groupHeading).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
     await powerSavePage.close();
@@ -376,15 +402,20 @@ describe('mobile glass drawer', () => {
       inputAlpha: '',
       cardAlpha: '',
       panelAlpha: '',
-      backdropAlpha: '',
       blur: '',
+      drawerBlur: '',
       saturation: '',
     });
     expect(reduced.tabbar).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
     expect(reduced.input).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
     expect(reduced.card).toEqual({ background: 'rgb(255, 255, 255)', filter: 'none' });
     expect(reduced.panel).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
-    expect(reduced.backdrop).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
+    expect(reduced.blurLayer).toEqual({
+      background: 'rgba(0, 0, 0, 0)',
+      filter: 'none',
+      display: 'none',
+    });
+    expect(reduced.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     expect(reduced.homeGlass).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
     expect(reduced.groupHeading).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
     await reducedPage.close();

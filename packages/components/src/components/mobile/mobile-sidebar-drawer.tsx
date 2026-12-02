@@ -229,7 +229,7 @@ export function MobileSidebarDrawer({
   );
 
   const drawerX = useMotionValue(open ? 0 : -width);
-  const overlayOpacity = useTransform(drawerX, [-width, 0], [0, 0.28]);
+  const overlayOpacity = useTransform(drawerX, [-width, 0], [0, 0.6]);
   const swipeStateRef = useRef<EdgeSwipeState | null>(null);
   const animationStopRef = useRef<(() => void) | null>(null);
   const animationTokenRef = useRef(0);
@@ -546,11 +546,17 @@ export function MobileSidebarDrawer({
         aria-label={isInteractive ? t('sidebar.navigationMenu', 'Navigation Menu') : undefined}
         aria-hidden={!isInteractive}
       >
+        {isInteractive && (
+          <div
+            aria-hidden="true"
+            className="mobile-sidebar-drawer-blur-layer pointer-events-none absolute inset-0"
+          />
+        )}
         <motion.button
           type="button"
           aria-label={t('sidebar.closeNavigationMenu', 'Close navigation menu')}
           className={cn(
-            'mobile-sidebar-drawer-backdrop absolute inset-0 transition-opacity',
+            'mobile-sidebar-drawer-tint absolute inset-0 transition-opacity',
             isInteractive ? 'pointer-events-auto' : 'pointer-events-none'
           )}
           style={{ opacity: overlayOpacity }}

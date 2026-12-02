@@ -508,8 +508,8 @@ pre,
     --glass-input-alpha: 0.68;
     --glass-card-alpha: 0.86;
     --glass-panel-alpha: 0.92;
-    --glass-backdrop-alpha: 0.3;
     --glass-blur: 18px;
+    --glass-drawer-blur: 12px;
     --glass-saturation: 130%;
   }
 
@@ -518,8 +518,8 @@ pre,
     --glass-input-alpha: 0.68;
     --glass-card-alpha: 0.86;
     --glass-panel-alpha: 0.92;
-    --glass-backdrop-alpha: 0.3;
     --glass-blur: 18px;
+    --glass-drawer-blur: 12px;
     --glass-saturation: 130%;
   }
 
@@ -704,7 +704,11 @@ pre,
     border-color: hsl(var(--foreground) / 0.1);
   }
 
-  .mobile-sidebar-drawer-backdrop {
+  .mobile-sidebar-drawer-blur-layer {
+    display: none;
+  }
+
+  .mobile-sidebar-drawer-tint {
     background: hsl(220 18% 8%);
   }
 
@@ -725,10 +729,10 @@ pre,
       backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
     }
 
-    html[data-glass='on'] .mobile-sidebar-drawer-backdrop {
-      background: hsl(220 18% 8% / var(--glass-backdrop-alpha));
-      -webkit-backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
-      backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
+    html[data-glass='on'] .mobile-sidebar-drawer-blur-layer {
+      display: block;
+      -webkit-backdrop-filter: blur(var(--glass-drawer-blur));
+      backdrop-filter: blur(var(--glass-drawer-blur));
     }
 
     html[data-glass='on'] .mobile-glass-input-surface {
