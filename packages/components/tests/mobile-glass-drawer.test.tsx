@@ -240,7 +240,7 @@ describe('mobile glass drawer', () => {
 
   afterAll(async () => {
     await browser.close();
-  });
+  }, 30_000);
 
   beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -377,7 +377,7 @@ describe('mobile glass drawer', () => {
       filter: 'none',
     });
     expect(glass.panel).toEqual({
-      background: 'rgba(250, 250, 250, 0.92)',
+      background: 'rgba(250, 250, 250, 0.62)',
       filter: 'none',
     });
     expect(glass.blurLayer).toEqual({
@@ -493,9 +493,94 @@ describe('mobile glass drawer', () => {
             ? 'rgb(26, 26, 26)'
             : 'rgb(250, 250, 250)'
           : options.dark
-            ? 'rgba(26, 26, 26, 0.92)'
-            : 'rgba(250, 250, 250, 0.92)'
+            ? 'rgba(26, 26, 26, 0.62)'
+            : 'rgba(250, 250, 250, 0.62)'
       );
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('keeps the drawer blur layer fully opaque while the tint carries the dimming', async () => {
+    const view = render(
+      <MobileSidebarDrawer open onOpenChange={() => undefined}>
+        <LoroSidebar
+          workspaceName="Synthetic workspace"
+          userEmail="fixture@example.invalid"
+          workspaces={[]}
+          currentWorkspaceId="fixture"
+        />
+      </MobileSidebarDrawer>
+    );
+    const page = await openGlassPage({ content: view.innerHTML });
+    try {
+      const inspect = () =>
+        page.evaluate(() => {
+          const blur = document.querySelector<HTMLElement>('.mobile-sidebar-drawer-blur-layer')!;
+          const tint = document.querySelector<HTMLElement>('.mobile-sidebar-drawer-tint')!;
+          return {
+            blurOpacity: getComputedStyle(blur).opacity,
+            blurDisplay: getComputedStyle(blur).display,
+            blurFilter: getComputedStyle(blur).backdropFilter,
+            blurInlineOpacity: blur.style.opacity,
+            tintOpacity: tint.style.opacity,
+          };
+        });
+
+      const base = await inspect();
+      expect(base.blurOpacity).toBe('1');
+      expect(base.blurDisplay).toBe('block');
+      expect(base.blurFilter).toBe('blur(12px)');
+      expect(base.blurInlineOpacity).toBe('');
+
+      // rv5 regression: an inline 0.28 on the blur layer made the old suite
+      // pass while the drawer stopped reading as glass. The blur layer owns
+      // full opacity; the tint layer carries the dimming.
+      await page.locator('.mobile-sidebar-drawer-blur-layer').evaluate((element) => {
+        (element as HTMLElement).style.opacity = '0.28';
+      });
+      const injected = await inspect();
+      expect(injected.blurInlineOpacity).toBe('0.28');
+      expect(injected.blurOpacity).toBe('1');
+      expect(injected.tintOpacity).not.toBe('0.28');
+
+      await page.locator('.mobile-sidebar-drawer-blur-layer').evaluate((element) => {
+        (element as HTMLElement).style.opacity = '';
+      });
+      expect((await inspect()).blurOpacity).toBe('1');
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('keeps the opaque page surface out of the mobile sheet so the page shows through', async () => {
+    const view = render(
+      <MobileSidebarDrawer open onOpenChange={() => undefined}>
+        <LoroSidebar
+          workspaceName="Synthetic workspace"
+          userEmail="fixture@example.invalid"
+          workspaces={[]}
+          currentWorkspaceId="fixture"
+        />
+      </MobileSidebarDrawer>
+    );
+    const page = await openGlassPage({ content: view.innerHTML });
+    try {
+      const layers = await page.evaluate(() => {
+        const panel = document.querySelector<HTMLElement>('.mobile-sidebar-drawer-panel')!;
+        // The LoroSidebar root is the transparent rail; its inner GlassSurface
+        // cards keep their own 80% chrome.
+        const sidebarRoots = [...panel.querySelectorAll<HTMLElement>('.bg-sidebar')];
+        return {
+          sidebarCount: sidebarRoots.length,
+          sidebarBackgrounds: sidebarRoots.map((node) => getComputedStyle(node).backgroundColor),
+          sheet: getComputedStyle(panel).backgroundColor,
+          filter: getComputedStyle(panel).backdropFilter,
+        };
+      });
+      expect(layers.sidebarCount).toBeGreaterThan(0);
+      expect(new Set(layers.sidebarBackgrounds)).toEqual(new Set(['rgba(0, 0, 0, 0)']));
+      expect(layers.sheet).toBe('rgba(250, 250, 250, 0.62)');
     } finally {
       await page.close();
     }

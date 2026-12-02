@@ -5,8 +5,15 @@ import { useStableNow } from '@/hooks/use-stable-now';
 import { flattenCards, useJiangong } from '../jiangong/jiangong-view';
 import { pickBrainTasks } from '../jiangong/brain-tasks';
 import { buildMobileHomeCards, MobileHomeCards } from './mobile-home-cards';
+import { pickRadarCards } from './mobile-radar-cards';
 
-export function MobileHomeDashboard({ onBoardOpen }: { onBoardOpen?: () => void }) {
+export function MobileHomeDashboard({
+  onBoardOpen,
+  onRadarOpen,
+}: {
+  onBoardOpen?: () => void;
+  onRadarOpen?: () => void;
+}) {
   const { t } = useTranslation();
   const { machines } = useVisibleMachineMetas({ includeMachineFlock: false });
   const { groups, openSession } = useJiangong();
@@ -23,31 +30,38 @@ export function MobileHomeDashboard({ onBoardOpen }: { onBoardOpen?: () => void 
           updatedAt: card.updatedAt,
         })),
       brainTasks: pickBrainTasks(machines.values())?.tasks ?? [],
-      radar: [],
+      radar: pickRadarCards(machines.values()),
       now,
       recentSince: now - 24 * 60 * 60 * 1000,
     });
   }, [groups, machines, now]);
   return (
-    <section className="mobile-action-overview px-5 pb-6 pt-7">
-      <p className="text-sm text-muted-foreground">
-        {t('mobile.action.eyebrow', 'Your workspace, at a glance')}
-      </p>
-      <h1 className="mb-6 mt-2 text-[30px] font-semibold tracking-tight">
+    <section className="mobile-action-overview relative px-5 pb-6 pt-4">
+      <div aria-hidden="true" className="mobile-action-aurora" />
+      <div className="relative">
+        <p className="mobile-action-greeting pt-2 text-[30px] font-semibold leading-tight tracking-tight">
         {t('mobile.action.greeting', 'Hello, Commander')}
-      </h1>
-      <MobileHomeCards
-        cards={cards}
-        onOpen={(card) => {
-          if (
-            card.kind === 'activity' &&
-            card.items.length === 1 &&
-            !card.items[0].id.startsWith('wf-card-')
-          ) {
-            openSession(card.items[0].id);
-          } else onBoardOpen?.();
-        }}
-      />
+        </p>
+        <p className="mobile-action-subtitle mb-6 mt-2 text-[15px] text-muted-foreground">
+          {t('mobile.action.subtitle', '今晚想聊点什么呢？')}
+        </p>
+        <MobileHomeCards
+          cards={cards}
+          onOpen={(card) => {
+            if (card.kind === 'radar') {
+              onRadarOpen?.();
+              return;
+            }
+            if (
+              card.kind === 'activity' &&
+              card.items.length === 1 &&
+              !card.items[0].id.startsWith('wf-card-')
+            ) {
+              openSession(card.items[0].id);
+            } else onBoardOpen?.();
+          }}
+        />
+      </div>
     </section>
   );
 }

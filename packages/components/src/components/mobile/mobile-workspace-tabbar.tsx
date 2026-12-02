@@ -240,7 +240,7 @@ export function MobileWorkspaceTabBar<TabKey extends string = string>({
                       : cn(
                           'h-full flex-1 gap-0.5 px-2 py-1 transition-colors',
                           isActive
-                            ? 'text-primary'
+                            ? 'text-[#1c1c1e] dark:text-[#f2f2f7]'
                             : 'text-muted-foreground active:text-foreground'
                         )
                   )}
@@ -257,7 +257,7 @@ export function MobileWorkspaceTabBar<TabKey extends string = string>({
                       layoutId={`${layoutId}-highlight`}
                       transition={COLLAPSE_TRANSITION}
                       aria-hidden="true"
-                      className="absolute inset-0 z-0 rounded-full bg-primary/20 dark:bg-primary/25"
+                      className="absolute inset-0 z-0 rounded-full bg-[rgba(120,120,128,0.16)] dark:bg-[rgba(255,255,255,0.14)]"
                     />
                   ) : null}
                   {/* Force a 24px icon slot so consumer SVGs can't collapse to

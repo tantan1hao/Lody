@@ -1,4 +1,3 @@
-import { BellRing, CircleCheck, Radar } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { BrainTask } from '../jiangong/brain-tasks';
 
@@ -54,24 +53,31 @@ export function MobileHomeCards({
     radar: t('mobile.action.radar', 'Valuable radar updates'),
     activity: t('mobile.action.activity', 'Running and recently finished'),
   };
-  const icons = { decisions: BellRing, radar: Radar, activity: CircleCheck };
   if (!cards.length)
     return (
-      <p className="px-2 py-8 text-sm text-muted-foreground">
+      <p className="mobile-action-empty px-1 py-10 text-center text-[15px] text-muted-foreground">
         {t('mobile.action.empty', 'Nothing needs your attention right now.')}
       </p>
     );
   return (
     <div className="flex flex-col gap-4">
       {cards.map((card) => {
-        const Icon = icons[card.kind];
+        const tone = card.kind === 'decisions' ? 'wait' : card.kind === 'radar' ? 'radar' : 'run';
         return (
           <article
             key={card.kind}
             data-mobile-action-card={card.kind}
+            data-mobile-card-tone={tone}
             className="mobile-glass-card mobile-action-card relative rounded-[28px] border p-5"
           >
-            <Icon aria-hidden className="absolute right-5 top-5 h-5 w-5 text-muted-foreground" />
+            <span
+              aria-hidden="true"
+              data-mobile-card-icon={card.kind}
+              data-mobile-card-art={card.kind}
+              className="mobile-card-art absolute right-5 top-5"
+            >
+              <CardArt kind={card.kind} />
+            </span>
             <h2 className="pr-9 text-[18px] font-semibold tracking-tight">{titles[card.kind]}</h2>
             <p className="mb-4 mt-3 line-clamp-3 min-h-12 text-[14px] leading-6 text-muted-foreground">
               {card.items
@@ -85,7 +91,8 @@ export function MobileHomeCards({
             </p>
             <button
               type="button"
-              className="mobile-action-button min-h-11 w-full rounded-full border text-sm font-medium"
+              data-mobile-card-action={card.kind === 'activity' ? 'open' : 'view'}
+              className="mobile-action-button min-h-11 w-full rounded-full border text-sm font-semibold"
               onClick={() => onOpen(card)}
             >
               {card.kind === 'activity'
@@ -96,5 +103,55 @@ export function MobileHomeCards({
         );
       })}
     </div>
+  );
+}
+
+/* 导航卡右上角用彩色立体小图标（参考图里的 3D emoji 风格），
+   不用单色线框。纯 CSS + 渐变画出，避免引入图片资源。 */
+const ART_GRADIENTS = {
+  decisions: ['#ffd60a', '#ff9f0a', '#ff6b35'],
+  radar: ['#64d2ff', '#0a84ff', '#5e5ce6'],
+  activity: ['#a8e063', '#34c759', '#30b0c7'],
+} as const;
+
+function CardArt({ kind }: { kind: 'decisions' | 'radar' | 'activity' }) {
+  const [light, mid, deep] = ART_GRADIENTS[kind];
+  const id = `mobile-card-art-${kind}`;
+  return (
+    <svg viewBox="0 0 40 40" className="size-9" focusable="false">
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0.6" y2="1">
+          <stop offset="0%" stopColor={light} />
+          <stop offset="55%" stopColor={mid} />
+          <stop offset="100%" stopColor={deep} />
+        </linearGradient>
+        <radialGradient id={`${id}-gloss`} cx="0.3" cy="0.2" r="0.55">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.85" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      {kind === 'decisions' ? (
+        <>
+          <path d="M20 4.5a15.5 15.5 0 1 1 0 31 15.5 15.5 0 0 1 0-31Z" fill={`url(#${id})`} />
+          <path d="M20 10.5v10l6.5 3.8" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M20 4.5a15.5 15.5 0 1 1 0 31 15.5 15.5 0 0 1 0-31Z" fill={`url(#${id}-gloss)`} />
+        </>
+      ) : kind === 'radar' ? (
+        <>
+          <circle cx="20" cy="20" r="15.5" fill={`url(#${id})`} />
+          <circle cx="20" cy="20" r="10" fill="none" stroke="#fff" strokeOpacity="0.65" strokeWidth="1.8" />
+          <circle cx="20" cy="20" r="5" fill="none" stroke="#fff" strokeOpacity="0.65" strokeWidth="1.8" />
+          <path d="M20 20 30 12" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
+          <circle cx="27.5" cy="14" r="2.6" fill="#fff" />
+          <circle cx="20" cy="20" r="15.5" fill={`url(#${id}-gloss)`} />
+        </>
+      ) : (
+        <>
+          <rect x="5" y="5" width="30" height="30" rx="9" fill={`url(#${id})`} />
+          <path d="M13 21.5 18 26.5 27.5 15" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+          <rect x="5" y="5" width="30" height="30" rx="9" fill={`url(#${id}-gloss)`} />
+        </>
+      )}
+    </svg>
   );
 }

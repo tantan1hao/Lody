@@ -83,4 +83,67 @@ describe('mobile home action cards', () => {
     await act(async () => root.unmount());
     host.remove();
   });
+
+  it('gives each card a title, a short body, a top-right icon and one full-width capsule button', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <MobileHomeCards
+          cards={buildMobileHomeCards({
+            wfCards: [
+              { id: 'one', title: 'Decide the release date', description: 'Two options remain', tone: 'wait', updatedAt: 0 },
+            ],
+            brainTasks: [],
+            radar: [],
+            now: 0,
+            recentSince: 0,
+          })}
+          onOpen={() => {}}
+        />
+      )
+    );
+    const article = host.querySelector('article')!;
+    expect(article.querySelector('h2')?.textContent).toBe('Decisions for you');
+    expect(article.querySelector('p')?.textContent).toContain('Decide the release date');
+    expect(article.querySelector('[data-mobile-card-icon]')).not.toBeNull();
+    const button = article.querySelector('button')!;
+    expect(button.textContent).toBe('Take a look');
+    expect(button.getAttribute('data-mobile-card-action')).toBe('view');
+    expect(article.getAttribute('data-mobile-card-tone')).toBe('wait');
+    const icon = article.querySelector('[data-mobile-card-icon]')!;
+    expect(icon.getAttribute('aria-hidden')).toBe('true');
+    expect(icon.getAttribute('data-mobile-card-art')).toBe('decisions');
+    // 问候语大、字重 600，正文不用彩色字：这些由标题/副标题的类名锁定。
+    const heading = article.querySelector('h2')!;
+    expect(heading.className).toContain('font-semibold');
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  it('labels the activity card action as open', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <MobileHomeCards
+          cards={buildMobileHomeCards({
+            wfCards: [{ id: 'run', title: 'Building', description: 'Running', tone: 'run', updatedAt: 0 }],
+            brainTasks: [],
+            radar: [],
+            now: 0,
+            recentSince: 0,
+          })}
+          onOpen={() => {}}
+        />
+      )
+    );
+    const button = host.querySelector('button')!;
+    expect(button.textContent).toBe('Open');
+    expect(button.getAttribute('data-mobile-card-action')).toBe('open');
+    await act(async () => root.unmount());
+    host.remove();
+  });
 });

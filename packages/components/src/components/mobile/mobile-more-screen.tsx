@@ -30,7 +30,7 @@ export function MobileMoreScreen({
   onPin: (id: string | null) => void;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-3 p-3">
+    <div className="grid grid-cols-2 gap-3">
       {entries.map((entry) => (
         <MobileMoreCard
           key={entry.id}
@@ -61,7 +61,7 @@ function MobileMoreCard({
   return (
     <div
       data-mobile-more-entry={entry.id}
-      className="mobile-glass-card relative min-w-0 rounded-3xl border"
+      className="mobile-glass-card mobile-more-card relative min-w-0 rounded-[28px] border"
     >
       <button
         type="button"
@@ -75,16 +75,23 @@ function MobileMoreCard({
           entry.onOpen();
         }}
         onContextMenu={(event) => event.preventDefault()}
-        className="flex min-h-40 w-full touch-pan-y select-none flex-col items-start gap-2 rounded-3xl p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-h-36 w-full touch-pan-y select-none flex-col items-start gap-2 rounded-[28px] p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span
-          aria-hidden="true"
-          className="flex size-11 items-center justify-center rounded-2xl bg-primary/10 text-primary"
-        >
-          {entry.icon}
+        <span className="w-full break-words pr-8 text-[17px] font-semibold text-[#1c1c1e]">
+          {entry.title}
         </span>
-        <span className="w-full break-words pr-8 font-semibold">{entry.title}</span>
-        <span className="break-words text-sm text-muted-foreground">{entry.description}</span>
+        <span className="w-full break-words pr-2 text-[13px] leading-5 text-muted-foreground">
+          {entry.description}
+        </span>
+        <span className="mt-auto flex items-center gap-1.5 pt-3 text-sm text-muted-foreground">
+          <span
+            aria-hidden="true"
+            data-mobile-more-art={entry.id}
+            className="mobile-more-art flex size-9 items-center justify-center"
+          >
+            {entry.icon}
+          </span>
+        </span>
       </button>
       <Dialog open={menuOpen} onOpenChange={setMenuOpen}>
         <DialogTrigger asChild>

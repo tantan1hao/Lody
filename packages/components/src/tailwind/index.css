@@ -702,6 +702,7 @@ pre,
   .mobile-sidebar-drawer-panel {
     background: hsl(var(--background));
     border-color: hsl(var(--foreground) / 0.1);
+    box-shadow: 24px 0 60px -30px rgba(0, 0, 0, 0.22);
   }
 
   @media (max-width: 767px) {
@@ -709,10 +710,29 @@ pre,
     .mobile-sidebar-drawer-panel > div > .bg-sidebar {
       background: transparent !important;
     }
+    /* Full-width mobile rail variant of the same root. */
+    .mobile-sidebar-drawer-panel .bg-sidebar.w-full {
+      background: transparent !important;
+    }
+    /* Where the app shell wraps the sidebar it paints a plain page background;
+       inside the drawer the panel is the only fill. */
+    .mobile-sidebar-drawer-panel .bg-background.flow-root {
+      background: transparent !important;
+    }
+    /* The inner sidebar sheet root paints an 80% solid fill over the panel
+       glass; keep only the panel tint. */
+    .mobile-sidebar-drawer-panel .bg-sidebar\\/80 {
+      background: transparent !important;
+    }
   }
 
   .mobile-sidebar-drawer-blur-layer {
     display: none;
+    /* The blur layer is the glass itself: it must stay fully opaque so the
+       blur is not scaled down to a faint wash. Dimming belongs to the tint
+       layer above it (rv5 regression: an injected 0.28 here made the drawer
+       read as solid). */
+    opacity: 1 !important;
   }
 
   .mobile-sidebar-drawer-tint {
@@ -751,8 +771,12 @@ pre,
       background: hsl(var(--card) / var(--glass-card-alpha));
     }
 
+    /* The drawer panel is real glass: the blur layer is the material and the
+       panel tint stays light enough that the page behind reads through. */
     html[data-glass='on'] .mobile-sidebar-drawer-panel {
-      background: hsl(var(--background) / var(--glass-panel-alpha));
+      background: hsl(var(--background) / 0.62);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
     }
   }
 
