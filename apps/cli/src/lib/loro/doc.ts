@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Mirror } from 'loro-mirror';
 import type { LoroList, LoroMap } from 'loro-crdt';
 import {
@@ -103,6 +104,7 @@ import {
 } from '@/lib/agent-config-machine-flock';
 import { installCliHttpGlobalDispatcher } from '@/utils/http-transport';
 import { createCliStreamsTransport } from './streams-transport';
+import { RemoteSyncOutbox } from '../remote-sync-outbox';
 
 const normalizeSessionHistoryEntry = (entry: SessionHistoryInput): SessionHistoryInput => ({
   ...entry,
@@ -280,6 +282,7 @@ export type LoroRepoPersistReason =
   | 'session-local-base-ref'
   /** One flush standing in for several remote sync events; see `scheduleRemoteSyncPersist`. */
   | 'remote-sync-coalesced'
+  | 'remote-sync-outbox'
   | 'session-fork-prepare'
   | 'session-fork-commit'
   | 'session-fork-rollback'
@@ -312,6 +315,7 @@ export class LoroDocumentManager {
   private remoteTransportOpQueue: Promise<unknown> = Promise.resolve();
   private readonly streamsTokens: CloudStreamsTokenPort | null;
   public readonly cloudBilling: CloudBillingPort | null;
+  public readonly remoteSyncOutbox: RemoteSyncOutbox | null;
 
   static async create(
     workspaceId: WorkspaceId,
@@ -473,6 +477,15 @@ export class LoroDocumentManager {
     this.remoteStreamsAttached = options.remoteStreamsAttached ?? false;
     this.streamsTokens = options.streamsTokens ?? null;
     this.cloudBilling = options.cloudBilling ?? null;
+    this.remoteSyncOutbox =
+      this.sqliteRepoStore && this.streamsTokens
+        ? new RemoteSyncOutbox(
+            path.join(this.sqliteRepoStore.baseDir, 'remote-sync-outbox.sqlite3'),
+            () => this.persistPendingChanges('remote-sync-outbox'),
+            (docId, signal) => this.replayPendingRemoteSync(docId, signal),
+            this.logger
+          )
+        : null;
     this.remoteStreamsGeneration = this.remoteStreamsAttached ? 1 : 0;
     this.presenceRuntime = options.presenceRuntime ?? null;
     this.machineMonitorRuntime = options.machineMonitorRuntime ?? null;
@@ -584,6 +597,7 @@ export class LoroDocumentManager {
         // With Streams attached, the adapter's own status is the workspace's
         // transport status (there is no other transport on the CLI repo).
         this.setTransportStatus(status);
+        this.remoteSyncOutbox?.setConnected(this.remoteStreamsAttached && status === 'connected');
       }
     );
 
@@ -605,6 +619,7 @@ export class LoroDocumentManager {
       });
       this.remoteStreamsAttached = true;
       this.remoteStreamsGeneration += 1;
+      this.remoteSyncOutbox?.setConnected(streamsTransport.adapter.getStatus() === 'connected');
       this.logger.info(`[${this.workspaceId}] Remote Streams transport attached`);
       // addTransport resolves even when individual rooms failed to attach at
       // the repo level (their bindings sit in 'error', and repo.reconnect does
@@ -663,6 +678,7 @@ export class LoroDocumentManager {
     }
     this.remoteStreamsAttached = false;
     this.remoteStreamsGeneration += 1;
+    this.remoteSyncOutbox?.setConnected(false);
     this.remoteStreamsStatusUnsubscribe?.();
     this.remoteStreamsStatusUnsubscribe = null;
     try {
@@ -894,6 +910,35 @@ export class LoroDocumentManager {
     if (!this.remoteStreamsAttached || this.remoteStreamsGeneration !== generation) {
       throw new Error(`Remote Streams transport changed during document sync (doc=${docId})`);
     }
+  }
+
+  private async replayPendingRemoteSync(docId: string, signal: AbortSignal): Promise<void> {
+    const syncOptions = {
+      requireTransports: ['streams'],
+      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    };
+    const meta = await this.repo.getDocMeta(docId);
+    if (meta?.meta && !isLoroRepoDocDeleted(meta)) {
+      await this.withLocalDocOwnership(docId, async () => {
+        try {
+          const body = await this.repo.sync({
+            ...syncOptions,
+            scope: 'doc',
+            docIds: [docId],
+            retainLoadedDocs: false,
+          });
+          if (body.outcome !== 'synced') throw new Error('Streams did not confirm the document');
+        } finally {
+          const sessionId = getSessionIdFromRoomId(docId);
+          // A renderer can resolve a replica while the repo evicts its transient copy.
+          if (!this.cleaningUp && sessionId && !this.sessions.has(sessionId)) {
+            this.localLoroDataPlaneServer?.invalidateDocRoom(docId);
+          }
+        }
+      });
+    }
+    const index = await this.repo.sync({ ...syncOptions, scope: 'meta' });
+    if (index.outcome !== 'synced') throw new Error('Streams did not confirm the workspace index');
   }
 
   /**
@@ -1579,6 +1624,7 @@ export class LoroDocumentManager {
     this.detachMachineFlockMetaRoomSyncedListener?.();
     this.detachMachineFlockMetaRoomSyncedListener = null;
     await this.machineFlockSync.cleanUp();
+    await this.remoteSyncOutbox?.close();
     await this.connectionRecovery.cleanUp();
     // Await and destroy any in-flight session doc inits so they don't
     // re-register themselves after cleanup has run.

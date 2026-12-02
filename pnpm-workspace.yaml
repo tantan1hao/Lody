@@ -78,6 +78,8 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
+  # The local Streams test server uses the workspace's prebuilt Node SQLite binding.
+  '@loro-dev/loro-cli@0.6.0>better-sqlite3': 13.0.3
   acp-extension-core: workspace:*
   electron-builder-squirrel-windows: ^26.15.3
   tsx@4.21.0>esbuild: 0.27.0

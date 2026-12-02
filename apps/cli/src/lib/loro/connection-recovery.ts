@@ -51,12 +51,8 @@ const DEFAULT_META_SYNCED_MIN_INTERVAL_MS = 30_000;
 /**
  * How long health must HOLD before the reconnect backoff is trusted again.
  *
- * The aggregate transport status covers every joined room, so a single stuck
- * room can flip it `disconnected -> connecting -> disconnected` about once a
- * second. Each transient healthy blip used to zero `reconnectAttempt`, so the
- * 1s->30s exponential backoff never engaged and the recovery loop ran at its
- * base delay indefinitely. Health that does not survive this window counts as
- * a failed recovery and backs off instead.
+ * A transient healthy transition must not reset `reconnectAttempt`. Health
+ * that does not survive this window counts as a failed recovery and backs off.
  */
 const DEFAULT_HEALTH_STABILITY_WINDOW_MS = 5_000;
 /** Keeps the backoff exponent (and its log lines) in a sane range. */
@@ -111,21 +107,16 @@ const isRecoverableMetaRoomStatus = isRecoverableStreamsRoomStatus;
 /**
  * What the CLI believes about the Streams plane, as a first-class state.
  *
- * `TransportConnectionStatus` is an AGGREGATE over every room this repo has
- * joined (`getConnectionStatusFromSessions()` in loro-repo's streams adapter):
- * `connected` only when EVERY room is connected, `connecting` when any room is
- * joining or reconnecting, `disconnected` when any room is disconnected or
- * errored. A workspace with thousands of session rooms joins rooms lazily and
- * keeps doing so forever, so the aggregate sits at `connecting` a large part of
- * the time while the transport is perfectly healthy. `joining-rooms` names that
- * state so it can never be mistaken for a stuck transport needing recovery.
+ * The Streams adapter reports the active meta room's reachability and falls
+ * back to aggregating room status when no meta room is active. Individual
+ * room failures are repaired by the watchdog's room sweep.
  */
 export type LoroStreamsHealth =
-  /** Meta room joined and every joined room connected. */
+  /** Workspace transport and meta room are ready. */
   | 'connected'
-  /** Meta room joined; at least one other room is mid-join. Not a failure. */
+  /** Meta binding is healthy while the transport reports connecting. */
   | 'joining-rooms'
-  /** Meta room degraded, or at least one room is disconnected/errored. */
+  /** Workspace transport or meta room is degraded. */
   | 'recovering';
 
 export class LoroConnectionRecoveryController {
@@ -222,12 +213,8 @@ export class LoroConnectionRecoveryController {
     const wasHealthy = this.isStreamsHealthy();
     this.transportStatus = status;
     const isHealthy = this.isStreamsHealthy();
-    // Edges are taken on HEALTH, not on the raw aggregate status. Lazy room
-    // joins flip the aggregate between `connected` and `connecting` constantly;
-    // treating that as a recovery episode used to start a new generation and
-    // re-emit `meta-room-synced` every few seconds, which re-ran every
-    // listener's O(rooms) recovery work and joined more rooms — a self-
-    // sustaining loop that burned daemon CPU.
+    // Workspace recovery events require a health transition. Changes to the
+    // fallback aggregate during room joins must not trigger a workspace rescan.
     if (wasHealthy && !isHealthy) {
       this.streamsRecoveryGeneration += 1;
       this.handleHealthFell('transport-disconnected');

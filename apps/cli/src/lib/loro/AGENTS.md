@@ -49,3 +49,9 @@ The dispatch watcher learned this the hard way — twice (reconnect-triggered
 bootstrap scans fanning out over every owned room). Its current contract,
 "session metadata is the activation index", is documented in
 `../../session/AGENTS.md` and applies to any new module that enumerates rooms.
+
+Register external history writes in the local remote sync outbox before
+mutating the document. If remote confirmation is missing, flush the history
+and index before unloading. The per-workspace outbox retries only queued rooms
+after a stable Streams connection, and clears an entry after Streams confirms
+the document and workspace index. An older replay cannot clear a newer entry.
