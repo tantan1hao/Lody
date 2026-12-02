@@ -2,23 +2,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  applyNativeSessionText,
-  emptyNativeLiveCursor,
-  type NativeLiveCursor,
-  type NativeLiveEntry,
-  type NativeSessionKind,
-} from './wf-native-session-live';
+  readWfJsonlGrowth,
+  readWfPointerPage,
+  type WfPointerPageOptions,
+  type WfSessionPointer,
+} from '../../../../../apps/cli/src/lib/wf-pointer-reader';
+import type { NativeLiveCursor, NativeLiveEntry } from './wf-native-session-live';
 
-export type { NativeSessionKind };
+export type NativeSessionKind = WfSessionPointer['provider'];
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const MAX_WALK_DEPTH = 8;
+// Legacy IPC conveys versions and JSONL byte offsets in the same integer slot.
+const DOCUMENT_OFFSET_BASE = 2 ** 52;
 
 export type NativeSessionFileRead = {
   cursor: NativeLiveCursor;
   added: NativeLiveEntry[];
   reset: boolean;
   missing: boolean;
+  nextCursor?: string | null;
 };
 
 export type NativeSessionLiveRead = NativeSessionFileRead & {
@@ -27,17 +30,20 @@ export type NativeSessionLiveRead = NativeSessionFileRead & {
   filePath: string | null;
 };
 
-export function defaultNativeSessionRoots(home: string): { codex: string; grok: string } {
+export function defaultNativeSessionRoots(home: string): Record<NativeSessionKind, string> {
   return {
     codex: path.join(home, '.codex', 'sessions'),
     grok: path.join(home, '.grok', 'sessions'),
+    cursor: path.join(home, '.cursor'),
   };
 }
 
 export function readNativeSessionFile(
   filePath: string,
   kind: NativeSessionKind,
-  cursor: NativeLiveCursor
+  cursor: NativeLiveCursor,
+  page?: WfPointerPageOptions,
+  status: WfSessionPointer['status'] = 'running'
 ): NativeSessionFileRead {
   let stat: fs.Stats;
   try {
@@ -48,38 +54,51 @@ export function readNativeSessionFile(
   if (!stat.isFile()) {
     return { cursor, added: [], reset: false, missing: true };
   }
-  if (stat.size < cursor.offset) {
-    const text = fs.readFileSync(filePath, 'utf8');
-    const fresh = emptyNativeLiveCursor();
-    const applied = applyNativeSessionText(fresh, text.endsWith('\n') ? text : `${text}\n`, kind);
+  const document = kind === 'cursor' || path.extname(filePath) === '.json';
+  const wal =
+    kind === 'cursor' && !page
+      ? fs.statSync(`${filePath}-wal`, { throwIfNoEntry: false })
+      : undefined;
+  const version =
+    DOCUMENT_OFFSET_BASE + Math.trunc(Math.max(stat.mtimeMs, wal?.mtimeMs ?? 0) * 1024);
+  if (!page && document && cursor.offset === version) {
+    return { cursor, added: [], reset: false, missing: false };
+  }
+  if (page || document) {
+    const result = readWfPointerPage({ provider: kind, nativePath: filePath, status }, page);
+    const entries = page ? result.entries : clipEntries(result.entries);
     return {
-      cursor: { offset: applied.consumedBytes, entries: applied.cursor.entries },
-      added: applied.added,
-      reset: true,
+      cursor: { offset: document ? version : result.offset, entries },
+      added: entries,
+      reset: !page && cursor.offset > 0,
       missing: false,
+      nextCursor: result.nextCursor,
     };
   }
   if (stat.size === cursor.offset) {
     return { cursor, added: [], reset: false, missing: false };
   }
-  const length = stat.size - cursor.offset;
-  const buf = Buffer.alloc(length);
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    fs.readSync(fd, buf, 0, length, cursor.offset);
-  } finally {
-    fs.closeSync(fd);
-  }
-  const applied = applyNativeSessionText(cursor, buf.toString('utf8'), kind);
+  // The legacy IPC only round-trips an offset. It needs the complete initial
+  // history until its caller can send an older-page cursor.
+  const reset = cursor.offset > stat.size || cursor.offset >= DOCUMENT_OFFSET_BASE;
+  const growth = readWfJsonlGrowth(
+    { provider: kind, nativePath: filePath, status },
+    reset ? 0 : cursor.offset
+  );
+  const added = clipEntries(growth.entries);
   return {
     cursor: {
-      offset: cursor.offset + applied.consumedBytes,
-      entries: applied.cursor.entries,
+      offset: growth.offset,
+      entries: reset ? added : cursor.entries.concat(added),
     },
-    added: applied.added,
-    reset: false,
+    added,
+    reset,
     missing: false,
   };
+}
+
+function clipEntries(entries: NativeLiveEntry[]) {
+  return entries.map((entry) => ({ ...entry, text: entry.text.slice(0, 4000) }));
 }
 
 export function findNativeSessionFile(input: {
@@ -88,7 +107,7 @@ export function findNativeSessionFile(input: {
   roots: readonly string[];
 }): string | null {
   if (!SESSION_ID_RE.test(input.sessionId)) return null;
-  let best: { filePath: string; mtimeMs: number } | null = null;
+  let best: NativeFileMatch | null = null;
   for (const root of input.roots) {
     let rootReal: string;
     try {
@@ -97,7 +116,7 @@ export function findNativeSessionFile(input: {
       continue;
     }
     const found = walkForSession(rootReal, rootReal, input.kind, input.sessionId, 0);
-    if (found && (!best || found.mtimeMs > best.mtimeMs)) best = found;
+    best = preferredMatch(best, found);
   }
   return best?.filePath ?? null;
 }
@@ -107,6 +126,7 @@ export async function readNativeSessionLive(input: {
   sessionId: string;
   roots: readonly string[];
   cursor: NativeLiveCursor;
+  page?: WfPointerPageOptions;
   cardStatus: string | null;
   waitMs?: number;
   waitForGrowth?: (filePath: string, timeoutMs: number) => Promise<boolean>;
@@ -123,10 +143,18 @@ export async function readNativeSessionLive(input: {
       filePath: null,
     };
   }
-  let read = readNativeSessionFile(filePath, input.kind, input.cursor);
-  if (read.added.length === 0 && !read.reset && !read.missing && input.waitForGrowth) {
+  const running = !input.cardStatus || ['running', 'queued', 'waiting'].includes(input.cardStatus);
+  const status = running ? 'running' : 'finished';
+  let read = readNativeSessionFile(filePath, input.kind, input.cursor, input.page, status);
+  if (
+    !input.page &&
+    read.added.length === 0 &&
+    !read.reset &&
+    !read.missing &&
+    input.waitForGrowth
+  ) {
     const grew = await input.waitForGrowth(filePath, input.waitMs ?? 8000);
-    if (grew) read = readNativeSessionFile(filePath, input.kind, input.cursor);
+    if (grew) read = readNativeSessionFile(filePath, input.kind, input.cursor, undefined, status);
   }
   return { ok: true, ...read, cardStatus: input.cardStatus, filePath };
 }
@@ -137,7 +165,7 @@ function walkForSession(
   kind: NativeSessionKind,
   sessionId: string,
   depth: number
-): { filePath: string; mtimeMs: number } | null {
+): NativeFileMatch | null {
   if (depth > MAX_WALK_DEPTH) return null;
   let dirReal: string;
   try {
@@ -152,12 +180,12 @@ function walkForSession(
   } catch {
     return null;
   }
-  let best: { filePath: string; mtimeMs: number } | null = null;
+  let best: NativeFileMatch | null = null;
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       const nested = walkForSession(rootReal, full, kind, sessionId, depth + 1);
-      if (nested && (!best || nested.mtimeMs > best.mtimeMs)) best = nested;
+      best = preferredMatch(best, nested);
       continue;
     }
     if (!entry.isFile() || !matchesSessionFile(kind, sessionId, full)) continue;
@@ -167,14 +195,40 @@ function walkForSession(
     } catch {
       continue;
     }
-    if (!best || stat.mtimeMs > best.mtimeMs) best = { filePath: full, mtimeMs: stat.mtimeMs };
+    const priority =
+      kind === 'grok'
+        ? Number(entry.name.endsWith('.jsonl'))
+        : kind === 'cursor'
+          ? Number(path.basename(path.dirname(path.dirname(dir))) === 'chats')
+          : 0;
+    best = preferredMatch(best, { filePath: full, mtimeMs: stat.mtimeMs, priority });
   }
   return best;
 }
 
+type NativeFileMatch = { filePath: string; mtimeMs: number; priority: number };
+
+function preferredMatch(current: NativeFileMatch | null, candidate: NativeFileMatch | null) {
+  if (!candidate) return current;
+  if (
+    !current ||
+    candidate.priority > current.priority ||
+    (candidate.priority === current.priority && candidate.mtimeMs > current.mtimeMs)
+  )
+    return candidate;
+  return current;
+}
+
 function matchesSessionFile(kind: NativeSessionKind, sessionId: string, filePath: string): boolean {
+  const name = path.basename(filePath);
+  const parent = path.basename(path.dirname(filePath));
+  if (kind === 'cursor') return name === 'store.db' && parent === sessionId;
   if (kind === 'grok') {
-    return path.basename(filePath) === 'chat_history.jsonl' && path.basename(path.dirname(filePath)) === sessionId;
+    return (
+      (parent === sessionId && (name === 'chat_history.jsonl' || name === 'chat_history.json')) ||
+      name === `${sessionId}.json` ||
+      name === `${sessionId}.jsonl`
+    );
   }
-  return path.basename(filePath).endsWith(`${sessionId}.jsonl`);
+  return name === `${sessionId}.jsonl` || name.endsWith(`-${sessionId}.jsonl`);
 }
