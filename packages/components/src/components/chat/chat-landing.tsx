@@ -665,7 +665,7 @@ function WorkspaceChatLanding({
   } = visibleLocalProjects;
   const getProjectShareErrorMessage = useConvexErrorMessage();
   const { sessions: visibleActiveSessions, allActiveSessions: visibleAllActiveSessions } =
-    useVisibleSessionMetas();
+    useVisibleSessionMetas({ includeBackgroundMeta: false });
   useReportVisibleSessionsForEagerSync(
     'chat-landing',
     visibleActiveSessions,

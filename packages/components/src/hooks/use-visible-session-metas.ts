@@ -1,8 +1,13 @@
 import { useMemo, useRef } from 'react';
-import { useAtomValue } from 'jotai';
+import { atom, useAtomValue } from 'jotai';
 import type { MachineId, SessionMeta, WorkspaceId } from '@lody/shared';
 import { userAtom } from '@/atoms';
-import { allActiveSessionsAtom, archivedSessionListAtom, sessionListAtom } from '@/atoms/doc-meta';
+import {
+  allActiveSessionsAtom,
+  archivedSessionListAtom,
+  sessionListAtom,
+  sidebarSessionMetasAtom,
+} from '@/atoms/doc-meta';
 import { filterSessionsByVisibility, type SessionListEntry } from '@/lib/session-visibility';
 import { useVisibleLocalProjects } from './use-visible-local-projects';
 import { useVisibleMachineMetas } from './use-visible-machine-metas';
@@ -85,12 +90,18 @@ export function useVisibleLocalProjectKeySet(options: WorkspaceVisibilityOptions
   return { visibleLocalProjectKeys, isLoading };
 }
 
+const allVisibleSessionSourcesAtom = atom((get) => ({
+  sessions: get(sessionListAtom),
+  allActiveSessions: get(allActiveSessionsAtom),
+}));
+
 export function useVisibleSessionMetas(
-  options: WorkspaceVisibilityOptions = {}
+  options: WorkspaceVisibilityOptions & { includeBackgroundMeta?: boolean } = {}
 ): VisibleSessionMetasResult {
   const scope = useResolvedWorkspaceScope(options);
-  const sessions = useAtomValue(sessionListAtom);
-  const allActiveSessions = useAtomValue(allActiveSessionsAtom);
+  const { sessions, allActiveSessions } = useAtomValue(
+    options.includeBackgroundMeta === false ? sidebarSessionMetasAtom : allVisibleSessionSourcesAtom
+  );
   const { visibleMachineIds, isLoading: machineLoading } = useVisibleMachineIdSet(scope);
   const { visibleLocalProjectKeys, isLoading: localProjectLoading } =
     useVisibleLocalProjectKeySet(scope);

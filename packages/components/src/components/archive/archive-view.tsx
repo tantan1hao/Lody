@@ -828,6 +828,8 @@ export type ArchivedSessionGroupSectionProps = {
   hideGroupHeader?: boolean;
 };
 
+const ARCHIVED_SESSION_PREVIEW_SIZE = 50;
+
 export function ArchivedSessionGroupSection({
   group,
   now,
@@ -851,6 +853,8 @@ export function ArchivedSessionGroupSection({
   membersByUserId,
   hideGroupHeader = false,
 }: ArchivedSessionGroupSectionProps) {
+  const { t } = useTranslation();
+  const [showAll, setShowAll] = useState(false);
   const isChat = group.kind === 'chat';
   const isLocal = group.kind === 'local';
   const restoreAvailable = !isLocal || group.local?.available === true;
@@ -874,7 +878,11 @@ export function ArchivedSessionGroupSection({
 
   const showHeader = !hideGroupHeader;
   const showSessions = hideGroupHeader || !group.collapsed;
-  const sessionTree = useMemo(() => buildArchivedSessionTree(group.sessions), [group.sessions]);
+  const sessionTree = useMemo(
+    () => (showSessions ? buildArchivedSessionTree(group.sessions) : []),
+    [group.sessions, showSessions]
+  );
+  const visibleSessions = showAll ? sessionTree : sessionTree.slice(0, ARCHIVED_SESSION_PREVIEW_SIZE);
 
   return (
     <div className={cn('mb-4 w-full min-w-0', group.collapsed && showHeader ? 'mb-2' : '')}>
@@ -948,7 +956,7 @@ export function ArchivedSessionGroupSection({
 
       {showSessions ? (
         <div className={cn('flex w-full min-w-0 flex-col', showHeader && 'mt-1')}>
-          {sessionTree.map(({ item: session, depth }) =>
+          {visibleSessions.map(({ item: session, depth }) =>
             isMobile ? (
               <MobileArchivedSessionItem
                 key={session.id}
@@ -994,6 +1002,17 @@ export function ArchivedSessionGroupSection({
               />
             )
           )}
+          {sessionTree.length > ARCHIVED_SESSION_PREVIEW_SIZE ? (
+            <button
+              type="button"
+              className="rounded-md px-2 py-2 text-left text-xs text-muted-foreground hover:bg-hover/40"
+              onClick={() => setShowAll(!showAll)}
+            >
+              {showAll
+                ? t('sessions.showLess', 'Show less')
+                : t('sessions.showAll', 'Show all ({{count}})', { count: sessionTree.length })}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

@@ -1,3 +1,4 @@
+import { SIDEBAR_MAX_SCROLL_HEIGHT, SidebarWindowingContext } from './sidebar-session-window';
 import {
   type ComponentPropsWithoutRef,
   type DragEvent,
@@ -370,6 +371,8 @@ const defaultLabels: LoroSidebarLabels = {
   searchEmptyTitle: 'No matching chats',
   searchEmptyDescription: 'Try a title, project, or agent name.',
 };
+
+const SHOW_ALL_SEARCH_RESULTS = { all: true } as const;
 
 const PINNED_BUCKETS_COLLAPSED: Partial<Record<SidebarUpdatedBucketKey, boolean>> = {
   all: true,
@@ -1084,6 +1087,7 @@ export const LoroSidebar = memo(function LoroSidebar({
   const sectionHeaderFilterPlaceholder = !isMobile
     ? (desktopFilterPlaceholder ?? <span aria-hidden="true" className="block h-5 w-5" />)
     : null;
+  const searchActive = Boolean(searchQuery?.trim());
   const hasPinnedItems = Boolean(pinnedItems?.length);
   const workspaceIdentityStatus: WorkspaceIdentityStatus | null =
     connectionUiState && connectionUiState !== 'online'
@@ -1321,7 +1325,7 @@ export const LoroSidebar = memo(function LoroSidebar({
                     <Brain className="h-4 w-4" />
                     {mainBrainStatus === 'running' ? (
                       <span
-                        className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-primary"
+                        className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-primary"
                         aria-hidden="true"
                       />
                     ) : null}
@@ -1409,6 +1413,7 @@ export const LoroSidebar = memo(function LoroSidebar({
         ) : null}
 
         <ScrollArea
+          style={{ maxHeight: SIDEBAR_MAX_SCROLL_HEIGHT }}
           className={cn(
             'min-h-0 flex-1',
             isMobile ? 'mt-4 pb-[calc(12px+env(safe-area-inset-bottom,0px))]' : 'mt-2'
@@ -1428,11 +1433,13 @@ export const LoroSidebar = memo(function LoroSidebar({
           // edge so the highlight outline renders fully. Geometry/scrollbar position
           // are unchanged (the absolutely-positioned scrollbar tracks the root edge).
           viewportClassName={cn(
+            'lody-sidebar-viewport',
             isMobile
               ? 'pl-[calc(12px+env(safe-area-inset-left,0px))] pr-[calc(12px+env(safe-area-inset-right,0px))]'
               : 'pl-1.5 pr-2.5 pb-3'
           )}
         >
+          <SidebarWindowingContext.Provider value={true}>
           <div className="relative">
             {searchEmpty ? (
               <div className="px-2 py-6 text-center">
@@ -1459,7 +1466,7 @@ export const LoroSidebar = memo(function LoroSidebar({
                   isMobile={isMobile}
                   showPinnedIcon={false}
                   selectedItemId={updatedSelectedItemId ?? null}
-                  collapsedBuckets={pinnedSectionCollapsed ? PINNED_BUCKETS_COLLAPSED : undefined}
+                  collapsedBuckets={!searchActive && pinnedSectionCollapsed ? PINNED_BUCKETS_COLLAPSED : undefined}
                   labels={{
                     heading: mergedLabels.pinned,
                     emptyTitle: mergedLabels.updated.emptyTitle,
@@ -1502,8 +1509,8 @@ export const LoroSidebar = memo(function LoroSidebar({
                     isLoading={updatedIsLoading}
                     selectedItemId={updatedSelectedItemId ?? null}
                     labels={mergedLabels.updated}
-                    collapsedBuckets={updatedBucketsCollapsed}
-                    showFullBuckets={updatedShowFullBuckets}
+                    collapsedBuckets={searchActive ? undefined : updatedBucketsCollapsed}
+                    showFullBuckets={searchActive ? SHOW_ALL_SEARCH_RESULTS : updatedShowFullBuckets}
                     onSelectItem={onSelectUpdatedItem}
                     onToggleBucket={onToggleUpdatedBucket}
                     onToggleFullBucket={onToggleUpdatedShowFullBucket}
@@ -1607,6 +1614,7 @@ export const LoroSidebar = memo(function LoroSidebar({
               </>
             )}
           </div>
+          </SidebarWindowingContext.Provider>
         </ScrollArea>
 
         {bottomFloatingContent ? (

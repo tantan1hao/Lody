@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { revealWindowedSidebarSession } from './sidebar-session-window';
 import { useAtomValue } from 'jotai';
 import {
   focusLayerAtom,
@@ -54,14 +55,23 @@ export function SidebarKeyboardHighlight() {
     const selector = getItemSelector(item);
     if (!selector) return undefined;
 
-    const el = document.querySelector(selector);
-    if (!el) return undefined;
-
-    el.classList.add(HIGHLIGHT_CLASS);
-    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    let active = true;
+    let el: Element | null = null;
+    const highlight = () => {
+      if (!active) return;
+      el = document.querySelector(selector);
+      el?.classList.add(HIGHLIGHT_CLASS);
+      el?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    };
+    if (item.kind === 'session' && !document.querySelector(selector)) {
+      revealWindowedSidebarSession(item.sessionId, highlight);
+    } else {
+      highlight();
+    }
 
     return () => {
-      el.classList.remove(HIGHLIGHT_CLASS);
+      active = false;
+      el?.classList.remove(HIGHLIGHT_CLASS);
     };
   }, [focusLayer, highlightIndex, navItems]);
 

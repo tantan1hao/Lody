@@ -1,5 +1,5 @@
 import { atom, type PrimitiveAtom } from 'jotai';
-import { atomFamily } from 'jotai/utils';
+import { atomFamily, selectAtom } from 'jotai/utils';
 import { atomEffect } from 'jotai-effect';
 import type { LoroRepo } from 'loro-repo';
 import {
@@ -122,8 +122,10 @@ const SESSION_LIST_VISIBLE_KEYS: readonly (keyof SessionMeta)[] = [
   'wf',
 ] as const;
 const DOC_META_EVENT_FLUSH_BATCH_SIZE = 50;
+const DOC_META_WF_FLUSH_DELAY_MS = 32;
 
 function sessionListEntryEqual(a: SessionMeta, b: SessionMeta): boolean {
+  if (a === b) return true;
   for (const key of SESSION_LIST_VISIBLE_KEYS) {
     const av = a[key];
     const bv = b[key];
@@ -190,10 +192,9 @@ function isTrackedMetaDocRoomId(roomId: string): boolean {
 }
 
 function toSessionListEntry(roomId: string, meta: SessionMeta): SessionListEntry {
-  return {
-    ...meta,
-    id: meta.id ?? (roomId.slice(SESSION_DOC_PREFIX.length) as SessionId),
-  };
+  return meta.id == null
+    ? { ...meta, id: roomId.slice(SESSION_DOC_PREFIX.length) as SessionId }
+    : meta;
 }
 
 function listSessionEntries(
@@ -324,6 +325,62 @@ export const allActiveSessionsAtom = atom((get) => {
   _prevAllActiveSessions = next;
   return next;
 });
+
+// The sidebar derives activity from live presence and reads wf details on drop.
+// A background-only metadata patch must not invalidate its render model.
+type SidebarSessionMetas = {
+  allActiveSessions: SessionListEntry[];
+  sessions: SessionListEntry[];
+};
+
+export const sidebarSessionMetasAtom = selectAtom(sessionMetaCacheAtom, (cache, previous: SidebarSessionMetas | undefined): SidebarSessionMetas => {
+  const allActiveSessions: SessionListEntry[] = [];
+  let changed = !previous;
+  for (const roomId in cache) {
+    const meta = cache[roomId]!;
+    if (meta.isArchived) continue;
+    const old = previous?.allActiveSessions[allActiveSessions.length];
+    if (old === meta || (old && sidebarSessionMetaEqual(old, meta))) {
+      allActiveSessions.push(old);
+    } else {
+      const entry = toSessionListEntry(roomId, meta);
+      if (entry.wf || entry.contextWindowUsage || entry.lastRunningSeen !== undefined) {
+        const { wf: _wf, contextWindowUsage: _usage, lastRunningSeen: _heartbeat, ...visible } = entry;
+        allActiveSessions.push(visible);
+      } else {
+        allActiveSessions.push(entry);
+      }
+      changed = true;
+    }
+  }
+  if (!changed && previous && allActiveSessions.length === previous.allActiveSessions.length) {
+    return previous;
+  }
+  return {
+    allActiveSessions,
+    sessions: allActiveSessions.filter((session) => !session.parentSessionId),
+  };
+});
+
+const SIDEBAR_BACKGROUND_META_KEYS = new Set<keyof SessionMeta>([
+  'wf',
+  'contextWindowUsage',
+  'lastRunningSeen',
+]);
+
+function sidebarSessionMetaEqual(left: SessionMeta, right: SessionMeta): boolean {
+  for (const key of Object.keys(left) as (keyof SessionMeta)[]) {
+    if (!SIDEBAR_BACKGROUND_META_KEYS.has(key) && !sessionMetaValueEqual(left[key], right[key])) {
+      return false;
+    }
+  }
+  for (const key of Object.keys(right) as (keyof SessionMeta)[]) {
+    if (!SIDEBAR_BACKGROUND_META_KEYS.has(key) && !(key in left) && right[key] !== undefined) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // Every per-parent child projection is the same memoized filter over the meta
 // cache; only the predicate (and optional ordering) differs.
@@ -700,6 +757,7 @@ export const docMetaSubscriptionAtom = atomEffect((get, set) => {
   type ExistenceEvent = { docId: string; state: DocExistenceState };
   const pendingExistenceUpdates: ExistenceEvent[] = [];
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let flushDelay = 0;
 
   const takePendingPatchBatch = (maxEntries: number): Array<[string, Record<string, unknown>]> => {
     const entries: Array<[string, Record<string, unknown>]> = [];
@@ -761,10 +819,13 @@ export const docMetaSubscriptionAtom = atomEffect((get, set) => {
     }
   };
 
-  function scheduleFlush() {
-    if (flushTimer === null) {
-      flushTimer = setTimeout(flushPending, 0);
+  function scheduleFlush(delay = 0) {
+    if (flushTimer !== null) {
+      if (delay >= flushDelay) return;
+      clearTimeout(flushTimer);
     }
+    flushDelay = delay;
+    flushTimer = setTimeout(flushPending, delay);
   }
 
   const handle = runtime.repo.watch(
@@ -774,7 +835,14 @@ export const docMetaSubscriptionAtom = atomEffect((get, set) => {
         // Local writes have already been accepted by Meta Flock. Apply them to
         // an existing UI projection immediately instead of placing a user
         // action behind a potentially large reconnect/catch-up batch.
-        if (event.by === 'local' && hasCachedDocMeta(event.docId)) {
+        const isWfPatch = isSessionDocRoomId(event.docId) && Object.hasOwn(patch, 'wf');
+        const isWfOnly = isWfPatch && Object.keys(patch).length === 1;
+        if (
+          event.by === 'local' &&
+          !isWfOnly &&
+          hasCachedDocMeta(event.docId) &&
+          !pendingExistenceUpdates.some(({ docId }) => docId === event.docId)
+        ) {
           const pendingPatch = pendingPatches.get(event.docId);
           pendingPatches.delete(event.docId);
           applyPatchBatchToCache([
@@ -790,7 +858,7 @@ export const docMetaSubscriptionAtom = atomEffect((get, set) => {
         } else {
           pendingPatches.set(event.docId, { ...patch });
         }
-        scheduleFlush();
+        scheduleFlush(isWfOnly ? DOC_META_WF_FLUSH_DELAY_MS : 0);
       } else if ((event as { kind: string }).kind === 'doc-existence-changed') {
         const e = event as unknown as { kind: string; docId: string; from: string; to: string };
         if (e.to === 'deleted') {
