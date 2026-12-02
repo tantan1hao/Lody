@@ -48,7 +48,6 @@ import {
   type CardItem,
   type ProjectGroup,
 } from './jiangong-view';
-import { BrainLane } from './brain-lane';
 
 /**
  * 监工看板 v3 — 并行 DAG 拓扑画布 + 固定右侧详情栏：
@@ -1598,9 +1597,6 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
         })}
       </div>
 
-      {/* 主脑任务线（主脑自己的台账，没有数据时不显示） */}
-      <BrainLane variant="panel" />
-
       {/* 主列表：按项目 → 任务 N → 第 1 步..第 K 步 */}
       <div ref={listContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3">
         {layout.pmNodes.length === 0 ? (
@@ -2408,9 +2404,6 @@ export function JiangongView() {
           {activeHold.project} 已暂停（{activeHold.why || '停项目'}）
         </div>
       ) : null}
-
-      {/* 主脑任务线：看板顶部一条泳道（主脑自己的台账，没有数据时不显示） */}
-      <BrainLane variant="board" />
 
       {/* 主区域：左 DAG 并行拓扑画布 + 右固定详情栏 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
