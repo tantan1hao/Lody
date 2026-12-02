@@ -73,6 +73,13 @@ Two families of swipe-back, split by how the surface animates:
 
 - Screens: `mobile-home-screen.tsx`, `mobile-project-screen.tsx`,
   `mobile-chat-landing-screen.tsx`, `mobile-archive-screen.tsx`.
+- Bare phone `/chat` opens the action overview; explicit chat/project contexts
+  keep their destination. `ChatLanding` supplies `actionOverview` so the home
+  chrome remains usable without data providers. Decisions use wf `wait` and
+  brain `等长官`, never tool permission requests. Wf `updatedAt` is seconds.
+  More entries use existing callbacks and capability gates; its one pinned
+  dock slot is a local UI preference. Long press and the explicit menu button
+  open the same menu, and releasing a long press must not navigate.
 - Home dock tabs: `mobile-home-screen.tsx` `workspaceTabSpecs` builds
   Inbox / Chat / Tasks / Projects. Inbox only renders when the caller passes
   `showInboxTab` (multi-member workspace AND the developer-mode Inbox beta gate);

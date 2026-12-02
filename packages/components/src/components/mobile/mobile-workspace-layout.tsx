@@ -4,7 +4,6 @@ import { useLocation, useMatchRoute, useParams } from '@tanstack/react-router';
 import { mobileDrawerOpenAtom, mobileGlassPowerSaveAtom } from '../../atoms';
 import { lodyConnectionUiStateAtom } from '../../atoms/control-connection';
 import { mobileSyncPhaseAtom } from '../../atoms/mobile-sync-indicator';
-import { useMobileStartupMainBrain } from '../../hooks/use-mobile-startup-main-brain';
 import { useMobileSyncPhaseDriver } from '../../hooks/use-mobile-sync-phase-driver';
 import { MobileConnectionStatus } from './mobile-connection-status';
 import { watchMobileGlassMode } from './mobile-glass';
@@ -50,7 +49,6 @@ export function MobileWorkspaceLayout({
   const params = useParams({ strict: false });
   const workspaceName = params.workspaceName;
   const matchRoute = useMatchRoute();
-  const search = useLocation({ select: (l) => l.search as Record<string, unknown> });
 
   /* The home/project landing and the session detail page form a single
      navigation *stack* on mobile: the landing stays mounted as the base and
@@ -64,18 +62,8 @@ export function MobileWorkspaceLayout({
       matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false);
 
   const onSessionRoute =
-    workspaceName != null &&
-    matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false;
-  const onBareLanding =
-    workspaceName != null &&
-    matchRoute({ to: '/$workspaceName/chat' }) !== false &&
-    !search.context &&
-    !search.project &&
-    !search.machine &&
-    !search.repo;
-
+    workspaceName != null && matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false;
   useMobileSyncPhaseDriver(workspaceReady);
-  useMobileStartupMainBrain({ enabled: workspaceReady, workspaceName, onLanding: onBareLanding });
 
   useEffect(() => {
     if (typeof document === 'undefined') return;

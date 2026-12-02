@@ -704,6 +704,13 @@ pre,
     border-color: hsl(var(--foreground) / 0.1);
   }
 
+  @media (max-width: 767px) {
+    /* The panel owns the glass and its opaque fallback, not the sidebar root. */
+    .mobile-sidebar-drawer-panel > div > .bg-sidebar {
+      background: transparent !important;
+    }
+  }
+
   .mobile-sidebar-drawer-blur-layer {
     display: none;
   }

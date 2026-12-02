@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
 import React, { useState } from 'react';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, URL as NodeURL } from 'node:url';
+import postcss from 'postcss';
+import tailwindcss from '@tailwindcss/postcss';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { act } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +13,7 @@ import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { MobileSidebarDrawer } from '../src/components/mobile/mobile-sidebar-drawer';
+import { LoroSidebar } from '../src/components/loro-sidebar';
 import {
   resolveMobileGlassMode,
   watchMobileGlassMode,
@@ -17,10 +21,10 @@ import {
 import { useIsMobile } from '../src/hooks/use-mobile';
 import { initI18n } from '../src/i18n';
 
-const mobileTailwindCss = readFileSync(
-  resolve(process.cwd(), 'src/tailwind/index.css'),
-  'utf8'
-);
+const stylesheetPath = fileURLToPath(new NodeURL('../src/tailwind/index.css', import.meta.url));
+const repositoryRoot = fileURLToPath(new NodeURL('../../../', import.meta.url));
+let mobileTailwindCss: string;
+let desktopBaseCss: string;
 
 let browser: Browser;
 
@@ -29,6 +33,9 @@ type GlassPageOptions = {
   mobileGlass?: 'on' | 'off';
   setGlassAttribute?: boolean;
   reducedTransparency?: boolean;
+  width?: number;
+  content?: string;
+  css?: string;
 };
 
 async function openGlassPage({
@@ -36,8 +43,14 @@ async function openGlassPage({
   mobileGlass = 'on',
   setGlassAttribute = true,
   reducedTransparency = false,
+  width = 390,
+  content,
+  css = mobileTailwindCss,
 }: GlassPageOptions = {}): Promise<Page> {
-  const page = await browser.newPage({ colorScheme: dark ? 'dark' : 'light' });
+  const page = await browser.newPage({
+    colorScheme: dark ? 'dark' : 'light',
+    viewport: { width, height: 844 },
+  });
   if (reducedTransparency) {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Emulation.setEmulatedMedia', {
@@ -54,23 +67,31 @@ async function openGlassPage({
     prefersReducedTransparency: reducedTransparency,
   });
   await page.setContent(
-    '<style>' +
-      mobileTailwindCss +
-      '</style><main class="mobile-home-app' +
-      '"><div class="mobile-home-glass">Home glass</div><div class="mobile-home-group-heading">Group heading</div><div class="mobile-tabbar-glass">Tabbar</div><div class="mobile-glass-input-surface">Input</div><div class="mobile-glass-card">Card</div><div class="mobile-sidebar-drawer-panel">Panel</div><div class="mobile-sidebar-drawer-blur-layer"></div><button class="mobile-sidebar-drawer-tint">Tint</button></main><style>:root { --card: ' +
+    '<style>*, *::before, *::after { animation: none !important; transition: none !important; }</style><style id="product-css">' +
+      css +
+      '</style>' +
+      (content ??
+        '<main class="mobile-home-app' +
+          '"><div class="mobile-home-glass">Home glass</div><div class="mobile-home-group-heading">Group heading</div><div class="mobile-tabbar-glass">Tabbar</div><div class="mobile-glass-input-surface">Input</div><div class="mobile-glass-card">Card</div><div class="mobile-sidebar-drawer-panel">Panel</div><div class="mobile-sidebar-drawer-blur-layer"></div><button class="mobile-sidebar-drawer-tint">Tint</button></main>') +
+      '<style>:root { --card: ' +
       card +
       '; --background: ' +
       background +
       '; --foreground: ' +
       foreground +
+      '; --sidebar: ' +
+      background +
       '; }</style>'
   );
-  await page.locator('html').evaluate((element, value) => {
-    element.classList.toggle('dark', value.dark);
-    if (value.setGlassAttribute) {
-      element.dataset.glass = value.mode;
-    }
-  }, { dark, mode: glassMode, setGlassAttribute });
+  await page.locator('html').evaluate(
+    (element, value) => {
+      element.classList.toggle('dark', value.dark);
+      if (value.setGlassAttribute) {
+        element.dataset.glass = value.mode;
+      }
+    },
+    { dark, mode: glassMode, setGlassAttribute }
+  );
   return page;
 }
 
@@ -94,6 +115,7 @@ async function readGlassStyles(page: Page) {
         background: style.backgroundColor,
         filter: style.backdropFilter,
         display: style.display,
+        opacity: style.opacity,
       };
     };
 
@@ -204,8 +226,17 @@ describe('mobile glass drawer', () => {
   let originalScrollTo: typeof window.scrollTo;
 
   beforeAll(async () => {
+    const compile = async (source: string) =>
+      (await postcss([tailwindcss()]).process(source, { from: stylesheetPath })).css;
+    mobileTailwindCss = await compile(readFileSync(stylesheetPath, 'utf8'));
+    desktopBaseCss = await compile(
+      execFileSync('git', ['show', 'ac35270:packages/components/src/tailwind/index.css'], {
+        cwd: repositoryRoot,
+        encoding: 'utf8',
+      })
+    );
     browser = await chromium.launch({ headless: true, channel: 'chrome' });
-  });
+  }, 30_000);
 
   afterAll(async () => {
     await browser.close();
@@ -317,6 +348,7 @@ describe('mobile glass drawer', () => {
       background: 'rgba(0, 0, 0, 0)',
       filter: 'none',
       display: 'none',
+      opacity: '1',
     });
     expect(defaultStyles.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     await defaultPage.close();
@@ -352,6 +384,7 @@ describe('mobile glass drawer', () => {
       background: 'rgba(0, 0, 0, 0)',
       filter: 'blur(12px)',
       display: 'block',
+      opacity: '1',
     });
     expect(glass.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     expect(glass.homeGlass).toEqual({
@@ -389,6 +422,7 @@ describe('mobile glass drawer', () => {
       background: 'rgba(0, 0, 0, 0)',
       filter: 'none',
       display: 'none',
+      opacity: '1',
     });
     expect(powerSave.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     expect(powerSave.homeGlass).toEqual({ background: 'rgb(26, 26, 26)', filter: 'none' });
@@ -414,12 +448,122 @@ describe('mobile glass drawer', () => {
       background: 'rgba(0, 0, 0, 0)',
       filter: 'none',
       display: 'none',
+      opacity: '1',
     });
     expect(reduced.tint).toEqual({ background: 'rgb(17, 19, 24)', filter: 'none' });
     expect(reduced.homeGlass).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
     expect(reduced.groupHeading).toEqual({ background: 'rgb(250, 250, 250)', filter: 'none' });
     await reducedPage.close();
   });
+
+  it.each([
+    { dark: false },
+    { dark: true },
+    { dark: false, mobileGlass: 'off' as const },
+    { dark: true, reducedTransparency: true },
+  ])('lets the drawer material show through the LoroSidebar root %j', async (options) => {
+    const view = render(
+      <MobileSidebarDrawer open onOpenChange={() => undefined}>
+        <LoroSidebar
+          workspaceName="Synthetic workspace"
+          userEmail="fixture@example.invalid"
+          workspaces={[]}
+          currentWorkspaceId="fixture"
+        />
+      </MobileSidebarDrawer>
+    );
+    const page = await openGlassPage({ ...options, content: view.innerHTML });
+    try {
+      const styles = await page.evaluate(() => {
+        const panel = document.querySelector<HTMLElement>('.mobile-sidebar-drawer-panel')!;
+        const sidebar = panel.querySelector<HTMLElement>('.bg-sidebar')!;
+        return {
+          sidebar: getComputedStyle(sidebar).backgroundColor,
+          panel: getComputedStyle(panel).backgroundColor,
+          blurOpacity: getComputedStyle(
+            document.querySelector('.mobile-sidebar-drawer-blur-layer')!
+          ).opacity,
+        };
+      });
+      expect(styles.sidebar).toBe('rgba(0, 0, 0, 0)');
+      expect(styles.blurOpacity).toBe('1');
+      expect(styles.panel).toBe(
+        options.mobileGlass === 'off' || options.reducedTransparency
+          ? options.dark
+            ? 'rgb(26, 26, 26)'
+            : 'rgb(250, 250, 250)'
+          : options.dark
+            ? 'rgba(26, 26, 26, 0.92)'
+            : 'rgba(250, 250, 250, 0.92)'
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
+  it.each([768, 1280])(
+    'preserves desktop computed styles from ac35270 at %ipx',
+    async (width) => {
+      installViewport(width);
+      installMediaState({ mobile: false });
+      const view = render(
+        <>
+          <LoroSidebar
+            workspaceName="Synthetic workspace"
+            userEmail="fixture@example.invalid"
+            workspaces={[]}
+            currentWorkspaceId="fixture"
+          />
+          <MobileSidebarDrawer open onOpenChange={() => undefined}>
+            <LoroSidebar
+              workspaceName="Synthetic drawer workspace"
+              userEmail="fixture@example.invalid"
+              workspaces={[]}
+              currentWorkspaceId="fixture"
+            />
+          </MobileSidebarDrawer>
+        </>
+      );
+      for (const dark of [false, true]) {
+        for (const mobileGlass of ['on', 'off'] as const) {
+          const page = await openGlassPage({
+            width,
+            dark,
+            mobileGlass,
+            content: view.innerHTML,
+            css: desktopBaseCss,
+          });
+          try {
+            const readDesktopStyles = () =>
+              page.evaluate(() =>
+                [...document.querySelectorAll<HTMLElement>('body *')].map((element) => {
+                  const style = getComputedStyle(element);
+                  return Object.fromEntries(
+                    [...style].map((property) => [property, style.getPropertyValue(property)])
+                  );
+                })
+              );
+            const before = await readDesktopStyles();
+            writeFileSync(`/tmp/lody-22-desktop-${width}-${dark}-${mobileGlass}.json`, JSON.stringify(before));
+            await page.locator('#product-css').evaluate((element, css) => {
+              element.textContent = css;
+            }, mobileTailwindCss);
+            expect(await readDesktopStyles()).toEqual(before);
+            expect(
+              await page
+                .locator('.bg-sidebar')
+                .evaluateAll((elements) =>
+                  elements.map((element) => getComputedStyle(element).backgroundColor)
+                )
+            ).toEqual(Array(2).fill(dark ? 'rgb(24, 24, 24)' : 'rgb(249, 249, 249)'));
+          } finally {
+            await page.close();
+          }
+        }
+      }
+    },
+    30_000
+  );
 
   it('turns glass off when power save, support, or transparency preferences disallow it', () => {
     expect(

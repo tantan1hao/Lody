@@ -1,3 +1,4 @@
+import { MobileHomeDashboard } from '@/components/mobile/mobile-home-dashboard';
 import {
   useCallback,
   useEffect,
@@ -6195,9 +6196,7 @@ function WorkspaceChatLanding({
             onFileRetry={submitting ? undefined : handleRetryFile}
             mcp={mcpSelection.menu}
             footerSelector={mobileSheetFooterSelectorNode}
-            onSessionSkill={
-              availableSessionSkills.length === 0 ? undefined : handleSessionSkill
-            }
+            onSessionSkill={availableSessionSkills.length === 0 ? undefined : handleSessionSkill}
             availableSessionSkills={availableSessionSkills}
             activeSessionSkill={activeSessionSkill}
             statusMessage={visibleComposerStatus?.message}
@@ -6362,6 +6361,19 @@ function WorkspaceChatLanding({
           onChange={handleAttachmentInputChange}
         />
         <MobileHomeScreen
+          startOnHome={
+            !preSelectedContext && !preSelectedRepo && !preSelectedMachine && !preSelectedProject
+          }
+          actionOverview={
+            <MobileHomeDashboard
+              onBoardOpen={() => {
+                void navigate({
+                  to: '/$workspaceName/jiangong',
+                  params: { workspaceName: workspaceSlug },
+                });
+              }}
+            />
+          }
           workspace={mobileHomeWorkspace}
           workspaceOptions={mobileHomeWorkspaceOptions}
           machines={mobileHomeMachines}
