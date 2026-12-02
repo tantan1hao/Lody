@@ -677,18 +677,17 @@ pre,
   .mobile-tabbar-glass {
     background: hsl(var(--card)) !important;
     border: 1px solid hsl(var(--foreground) / 0.06);
-    box-shadow:
-      0 0 0 0.5px hsl(var(--foreground) / 0.04),
-      0 4px 16px rgba(0, 0, 0, 0.06) !important;
+    box-shadow: var(--mobile-tabbar-shadow,
+      0 0 0 0.5px hsl(var(--foreground) / 0.04), 0 4px 16px rgba(0, 0, 0, 0.06)) !important;
   }
 
   .dark .mobile-tabbar-glass,
   .mobile-home-app.dark .mobile-tabbar-glass {
     border-color: hsl(0 0% 100% / 0.16);
-    box-shadow:
+    box-shadow: var(--mobile-tabbar-shadow,
       0 0 0 0.5px hsl(0 0% 100% / 0.08),
       0 8px 24px -6px rgba(0, 0, 0, 0.5),
-      0 20px 48px -16px rgba(0, 0, 0, 0.45) !important;
+      0 20px 48px -16px rgba(0, 0, 0, 0.45)) !important;
   }
 
   .mobile-glass-card {
@@ -706,33 +705,16 @@ pre,
   }
 
   @media (max-width: 767px) {
-    /* The panel owns the glass and its opaque fallback, not the sidebar root. */
-    .mobile-sidebar-drawer-panel > div > .bg-sidebar {
-      background: transparent !important;
-    }
-    /* Full-width mobile rail variant of the same root. */
-    .mobile-sidebar-drawer-panel .bg-sidebar.w-full {
-      background: transparent !important;
-    }
-    /* Where the app shell wraps the sidebar it paints a plain page background;
-       inside the drawer the panel is the only fill. */
-    .mobile-sidebar-drawer-panel .bg-background.flow-root {
-      background: transparent !important;
-    }
-    /* The inner sidebar sheet root paints an 80% solid fill over the panel
-       glass; keep only the panel tint. */
-    .mobile-sidebar-drawer-panel .bg-sidebar\\/80 {
-      background: transparent !important;
+    .mobile-sidebar-drawer-content > .bg-sidebar,
+    .mobile-sidebar-drawer-content > .flow-root.bg-background,
+    .mobile-sidebar-drawer-content > .flow-root > .bg-sidebar {
+      background-color: transparent !important;
     }
   }
 
   .mobile-sidebar-drawer-blur-layer {
     display: none;
-    /* The blur layer is the glass itself: it must stay fully opaque so the
-       blur is not scaled down to a faint wash. Dimming belongs to the tint
-       layer above it (rv5 regression: an injected 0.28 here made the drawer
-       read as solid). */
-    opacity: 1 !important;
+    opacity: 1;
   }
 
   .mobile-sidebar-drawer-tint {
@@ -746,7 +728,7 @@ pre,
 
   @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     html[data-glass='on'] .mobile-tabbar-glass {
-      background: hsl(var(--card) / var(--glass-alpha)) !important;
+      background: var(--mobile-glass-fill, hsl(var(--card) / var(--glass-alpha))) !important;
       -webkit-backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
       backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
     }
@@ -763,7 +745,7 @@ pre,
     }
 
     html[data-glass='on'] .mobile-glass-input-surface {
-      background: hsl(var(--card) / var(--glass-input-alpha)) !important;
+      background: var(--mobile-glass-fill, hsl(var(--card) / var(--glass-input-alpha))) !important;
       border-color: hsl(var(--foreground) / 0.1) !important;
     }
 

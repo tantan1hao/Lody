@@ -18,6 +18,23 @@ describe('mobile home action cards', () => {
         { id: 'run', title: 'Building', description: 'Running', tone: 'run', updatedAt: 0.1 },
         { id: 'old', title: 'Old result', description: 'Done', tone: 'ok', updatedAt: 0 },
         { id: 'done', title: 'Fresh result', description: 'Done', tone: 'ok', updatedAt: 0.1 },
+        { id: 'failed', title: 'Failed today', description: '', tone: 'bad', updatedAt: 0.1 },
+        {
+          id: 'stopped',
+          title: 'Stopped today',
+          description: '',
+          tone: 'off',
+          status: 'stopped',
+          updatedAt: 0.1,
+        },
+        {
+          id: 'queued',
+          title: 'Still queued',
+          description: '',
+          tone: 'off',
+          status: 'queued',
+          updatedAt: 0.1,
+        },
       ],
       brainTasks: [{ id: 'brain', title: 'Confirm scope', status: '等长官' }],
       radar: [],
@@ -26,7 +43,7 @@ describe('mobile home action cards', () => {
     });
     expect(cards.map((card) => card.kind)).toEqual(['decisions', 'activity']);
     expect(cards[0].items.map((item) => item.id)).toEqual(['wait', 'brain']);
-    expect(cards[1].items.map((item) => item.id)).toEqual(['run', 'done']);
+    expect(cards[1].items.map((item) => item.id)).toEqual(['run', 'done', 'failed', 'stopped']);
   });
 
   it('hides empty cards and includes only supplied radar deliveries', () => {
@@ -93,7 +110,13 @@ describe('mobile home action cards', () => {
         <MobileHomeCards
           cards={buildMobileHomeCards({
             wfCards: [
-              { id: 'one', title: 'Decide the release date', description: 'Two options remain', tone: 'wait', updatedAt: 0 },
+              {
+                id: 'one',
+                title: 'Decide the release date',
+                description: 'Two options remain',
+                tone: 'wait',
+                updatedAt: 0,
+              },
             ],
             brainTasks: [],
             radar: [],
@@ -130,7 +153,9 @@ describe('mobile home action cards', () => {
       root.render(
         <MobileHomeCards
           cards={buildMobileHomeCards({
-            wfCards: [{ id: 'run', title: 'Building', description: 'Running', tone: 'run', updatedAt: 0 }],
+            wfCards: [
+              { id: 'run', title: 'Building', description: 'Running', tone: 'run', updatedAt: 0 },
+            ],
             brainTasks: [],
             radar: [],
             now: 0,

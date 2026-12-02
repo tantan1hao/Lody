@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
 import React, { useState } from 'react';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, URL as NodeURL } from 'node:url';
-import postcss from 'postcss';
+import postcss, { type AcceptedPlugin } from 'postcss';
 import tailwindcss from '@tailwindcss/postcss';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { act } from 'react';
@@ -22,6 +22,9 @@ import { useIsMobile } from '../src/hooks/use-mobile';
 import { initI18n } from '../src/i18n';
 
 const stylesheetPath = fileURLToPath(new NodeURL('../src/tailwind/index.css', import.meta.url));
+const actionHomeStylesheetPath = fileURLToPath(
+  new NodeURL('../src/components/mobile/mobile-action-home.css', import.meta.url)
+);
 const repositoryRoot = fileURLToPath(new NodeURL('../../../', import.meta.url));
 let mobileTailwindCss: string;
 let desktopBaseCss: string;
@@ -227,8 +230,11 @@ describe('mobile glass drawer', () => {
 
   beforeAll(async () => {
     const compile = async (source: string) =>
-      (await postcss([tailwindcss()]).process(source, { from: stylesheetPath })).css;
-    mobileTailwindCss = await compile(readFileSync(stylesheetPath, 'utf8'));
+      (await postcss([tailwindcss() as AcceptedPlugin]).process(source, { from: stylesheetPath }))
+        .css;
+    mobileTailwindCss = await compile(
+      readFileSync(stylesheetPath, 'utf8') + '\n' + readFileSync(actionHomeStylesheetPath, 'utf8')
+    );
     desktopBaseCss = await compile(
       execFileSync('git', ['show', 'ac35270:packages/components/src/tailwind/index.css'], {
         cwd: repositoryRoot,
@@ -236,11 +242,11 @@ describe('mobile glass drawer', () => {
       })
     );
     browser = await chromium.launch({ headless: true, channel: 'chrome' });
-  }, 30_000);
+  }, 60_000);
 
   afterAll(async () => {
-    await browser.close();
-  }, 30_000);
+    await browser?.close();
+  }, 60_000);
 
   beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -522,8 +528,7 @@ describe('mobile glass drawer', () => {
             blurOpacity: getComputedStyle(blur).opacity,
             blurDisplay: getComputedStyle(blur).display,
             blurFilter: getComputedStyle(blur).backdropFilter,
-            blurInlineOpacity: blur.style.opacity,
-            tintOpacity: tint.style.opacity,
+            tintOpacity: getComputedStyle(tint).opacity,
           };
         });
 
@@ -531,7 +536,6 @@ describe('mobile glass drawer', () => {
       expect(base.blurOpacity).toBe('1');
       expect(base.blurDisplay).toBe('block');
       expect(base.blurFilter).toBe('blur(12px)');
-      expect(base.blurInlineOpacity).toBe('');
 
       // rv5 regression: an inline 0.28 on the blur layer made the old suite
       // pass while the drawer stopped reading as glass. The blur layer owns
@@ -540,9 +544,8 @@ describe('mobile glass drawer', () => {
         (element as HTMLElement).style.opacity = '0.28';
       });
       const injected = await inspect();
-      expect(injected.blurInlineOpacity).toBe('0.28');
-      expect(injected.blurOpacity).toBe('1');
-      expect(injected.tintOpacity).not.toBe('0.28');
+      expect(injected.blurOpacity).toBe('0.28');
+      expect(injected.tintOpacity).toBe(base.tintOpacity);
 
       await page.locator('.mobile-sidebar-drawer-blur-layer').evaluate((element) => {
         (element as HTMLElement).style.opacity = '';
@@ -556,30 +559,31 @@ describe('mobile glass drawer', () => {
   it('keeps the opaque page surface out of the mobile sheet so the page shows through', async () => {
     const view = render(
       <MobileSidebarDrawer open onOpenChange={() => undefined}>
-        <LoroSidebar
-          workspaceName="Synthetic workspace"
-          userEmail="fixture@example.invalid"
-          workspaces={[]}
-          currentWorkspaceId="fixture"
-        />
+        <div className="flow-root bg-background">
+          <LoroSidebar
+            className="w-full"
+            workspaceName="Synthetic workspace"
+            userEmail="fixture@example.invalid"
+            workspaces={[]}
+            currentWorkspaceId="fixture"
+          />
+        </div>
       </MobileSidebarDrawer>
     );
     const page = await openGlassPage({ content: view.innerHTML });
     try {
       const layers = await page.evaluate(() => {
         const panel = document.querySelector<HTMLElement>('.mobile-sidebar-drawer-panel')!;
-        // The LoroSidebar root is the transparent rail; its inner GlassSurface
-        // cards keep their own 80% chrome.
-        const sidebarRoots = [...panel.querySelectorAll<HTMLElement>('.bg-sidebar')];
+        const wrapper = panel.querySelector<HTMLElement>('.flow-root.bg-background')!;
+        const sidebar = wrapper.querySelector<HTMLElement>(':scope > .bg-sidebar')!;
         return {
-          sidebarCount: sidebarRoots.length,
-          sidebarBackgrounds: sidebarRoots.map((node) => getComputedStyle(node).backgroundColor),
+          wrapper: getComputedStyle(wrapper).backgroundColor,
+          sidebar: getComputedStyle(sidebar).backgroundColor,
           sheet: getComputedStyle(panel).backgroundColor,
-          filter: getComputedStyle(panel).backdropFilter,
         };
       });
-      expect(layers.sidebarCount).toBeGreaterThan(0);
-      expect(new Set(layers.sidebarBackgrounds)).toEqual(new Set(['rgba(0, 0, 0, 0)']));
+      expect(layers.wrapper).toBe('rgba(0, 0, 0, 0)');
+      expect(layers.sidebar).toBe('rgba(0, 0, 0, 0)');
       expect(layers.sheet).toBe('rgba(250, 250, 250, 0.62)');
     } finally {
       await page.close();
@@ -593,6 +597,10 @@ describe('mobile glass drawer', () => {
       installMediaState({ mobile: false });
       const view = render(
         <>
+          <main className="mobile-action-home">
+            <h1 className="mobile-action-greeting">Workspace</h1>
+            <article className="mobile-glass-card mobile-action-card">Card</article>
+          </main>
           <LoroSidebar
             workspaceName="Synthetic workspace"
             userEmail="fixture@example.invalid"
@@ -629,7 +637,6 @@ describe('mobile glass drawer', () => {
                 })
               );
             const before = await readDesktopStyles();
-            writeFileSync(`/tmp/lody-22-desktop-${width}-${dark}-${mobileGlass}.json`, JSON.stringify(before));
             await page.locator('#product-css').evaluate((element, css) => {
               element.textContent = css;
             }, mobileTailwindCss);

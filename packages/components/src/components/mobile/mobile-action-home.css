@@ -1,28 +1,36 @@
-/* 行动首页：近白冷灰底 + 大块柔和低饱和光斑。
-   光斑在整站的抽屉背后也要露出来，玻璃才看得出层次。 */
 @media (max-width: 767px) {
   .mobile-action-home {
     background: #f5f5f7;
-    transition: filter 320ms ease;
+    color: #1c1c1e;
+    font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, sans-serif;
+  }
+
+  .mobile-action-home .mobile-action-scroll {
+    padding-bottom: calc(8rem + var(--k-safe-area-bottom, 0px));
+    scrollbar-width: none;
   }
 
   .mobile-action-home .mobile-action-aurora {
     position: absolute;
-    inset: -12% -18% auto;
-    height: 78vh;
+    inset: 0 0 auto;
+    height: 100%;
     pointer-events: none;
     background:
-      radial-gradient(40% 32% at 82% 4%, rgba(126, 166, 255, 0.34), transparent 70%),
-      radial-gradient(36% 28% at 8% 14%, rgba(255, 182, 202, 0.3), transparent 70%),
-      radial-gradient(42% 32% at 58% 36%, rgba(178, 226, 208, 0.3), transparent 74%),
-      radial-gradient(34% 26% at 16% 46%, rgba(255, 226, 160, 0.24), transparent 72%);
+      radial-gradient(70% 38% at 70% 12%, rgba(126, 166, 255, 0.38), transparent 82%),
+      radial-gradient(62% 32% at 8% 28%, rgba(255, 168, 196, 0.36), transparent 78%),
+      radial-gradient(62% 37% at 63% 54%, rgba(143, 217, 198, 0.4), transparent 79%),
+      radial-gradient(64% 40% at 24% 78%, rgba(250, 208, 153, 0.35), transparent 80%);
     filter: blur(38px) saturate(112%);
-    opacity: 0.7;
+    opacity: 0.44;
   }
 
-  .mobile-action-home .mobile-action-greeting,
-  .mobile-action-home .mobile-action-subtitle {
-    color: #1c1c1e;
+  html[data-glass='on']:has([aria-modal='true'] > .mobile-sidebar-drawer-panel)
+    .mobile-action-aurora {
+    opacity: 1;
+  }
+
+  .mobile-action-home .mobile-action-greeting {
+    color: inherit;
   }
 
   .mobile-action-home .mobile-action-subtitle {
@@ -34,10 +42,14 @@
     border-width: 1px;
     border-color: rgba(0, 0, 0, 0.06);
     border-radius: 28px;
+    background: #fff;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.06);
+  }
+
+  html[data-glass='on'] .mobile-action-home :is(.mobile-action-card, .mobile-more-card) {
     background: rgba(255, 255, 255, 0.72);
     -webkit-backdrop-filter: saturate(160%) blur(20px);
     backdrop-filter: saturate(160%) blur(20px);
-    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.06);
   }
 
   .mobile-action-home .mobile-action-card h2 {
@@ -65,7 +77,6 @@
     color: #8a8a8f;
   }
 
-  /* 「更多」宫格：两列大圆角卡，图标用彩色立体底代替单色线框。 */
   .mobile-action-home .mobile-more-card .mobile-more-art {
     color: #fff;
     border-radius: 12px;
@@ -108,26 +119,25 @@
     background: linear-gradient(150deg, #ffd98a, #e8a41f 62%, #b97c05);
   }
 
-  /* 底部标签栏和新建输入做成悬浮的白色毛玻璃胶囊。 */
-  .mobile-action-home .mobile-tabbar-glass {
-    border-radius: 9999px;
-    border-color: rgba(255, 255, 255, 0.55);
-    background: rgba(255, 255, 255, 0.74) !important;
-    -webkit-backdrop-filter: saturate(170%) blur(22px);
-    backdrop-filter: saturate(170%) blur(22px);
-    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.08) !important;
+  .mobile-action-home :is(.mobile-tabbar-glass, .mobile-action-compose) {
+    border-color: rgba(0, 0, 0, 0.06);
+    --mobile-tabbar-shadow: 0 10px 34px rgba(0, 0, 0, 0.08);
   }
 
-  .mobile-action-home .mobile-glass-input-surface {
-    border-radius: 9999px;
-    background: rgba(255, 255, 255, 0.74) !important;
-    -webkit-backdrop-filter: saturate(170%) blur(22px);
-    backdrop-filter: saturate(170%) blur(22px);
-    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.08);
+  .mobile-action-home .mobile-action-compose {
+    color: #6e6e73;
+    box-shadow: var(--mobile-tabbar-shadow);
+  }
+
+  html[data-glass='on'] .mobile-action-home :is(.mobile-tabbar-glass, .mobile-action-compose) {
+    --mobile-glass-fill: rgba(255, 255, 255, 0.77);
+    --glass-blur: 22px;
+    --glass-saturation: 170%;
   }
 
   .dark .mobile-action-home {
     background: #111113;
+    color: #f5f5f7;
   }
 
   .dark .mobile-action-home .mobile-action-aurora {
@@ -147,8 +157,12 @@
   .dark .mobile-action-home .mobile-action-card,
   .dark .mobile-action-home [data-mobile-more-entry] {
     border-color: rgba(255, 255, 255, 0.07);
-    background: rgba(38, 38, 42, 0.6);
+    background: #26262a;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.34);
+  }
+
+  html[data-glass='on'].dark .mobile-action-home :is(.mobile-action-card, .mobile-more-card) {
+    background: rgba(38, 38, 42, 0.6);
   }
 
   .dark .mobile-action-home .mobile-action-card h2 {
@@ -171,10 +185,16 @@
       0 4px 10px rgba(0, 0, 0, 0.4);
   }
 
-  .dark .mobile-action-home .mobile-tabbar-glass,
-  .dark .mobile-action-home .mobile-glass-input-surface {
+  .dark .mobile-action-home :is(.mobile-tabbar-glass, .mobile-action-compose) {
     border-color: rgba(255, 255, 255, 0.12);
-    background: rgba(44, 44, 48, 0.72) !important;
-    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5) !important;
+    --mobile-tabbar-shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
+  }
+
+  .dark .mobile-action-home .mobile-action-compose {
+    color: #a1a1a8;
+  }
+
+  html[data-glass='on'].dark .mobile-action-home :is(.mobile-tabbar-glass, .mobile-action-compose) {
+    --mobile-glass-fill: rgba(44, 44, 48, 0.72);
   }
 }

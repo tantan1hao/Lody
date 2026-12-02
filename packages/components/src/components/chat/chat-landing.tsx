@@ -6361,6 +6361,11 @@ function WorkspaceChatLanding({
           onChange={handleAttachmentInputChange}
         />
         <MobileHomeScreen
+          quickCompose={{
+            value: submitting ? '' : prompt,
+            onChange: setPrompt,
+            disabled: submitting,
+          }}
           startOnHome={
             !preSelectedContext && !preSelectedRepo && !preSelectedMachine && !preSelectedProject
           }

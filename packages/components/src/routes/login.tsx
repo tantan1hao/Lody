@@ -5,4 +5,4 @@ export const Route = createFileRoute('/login')({
   component: LoginPage,
 });
 
-export { LoginPage as Login } from '@/components/login-page';
+export { LoginPage, LoginPage as Login } from '@/components/login-page';

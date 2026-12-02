@@ -1,10 +1,8 @@
 /**
  * 雷达推送记录 → 首页「雷达推来的有价值消息」卡片。
  *
- * 数据源是雷达本机的推送记录（radar.db 的 deliveries 表：card_key、track、
- * sent_at、message_preview）。网页端读不到那台机器的 sqlite，所以由同步侧把
- * 最近几条写进机器信息的 radarCards 键（和 wfBoard、brainTasks 同一条通道），
- * 手机端只负责按契约解析和挑选最新一份。
+ * The local radar exporter projects delivered candidates from SQLite into
+ * the machine's radarCards metadata, beside wfBoard and brainTasks.
  */
 
 export type RadarHomeItem = {
@@ -43,7 +41,9 @@ function httpUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   try {
     const url = new URL(value.trim());
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : undefined;
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+      ? url.href
+      : undefined;
   } catch {
     return undefined;
   }
@@ -80,7 +80,8 @@ export function parseRadarCards(raw: unknown): RadarCardsBoard | null {
       clipped(row.summary, RADAR_DESCRIPTION_MAX) ??
       clipped(row.preview, RADAR_DESCRIPTION_MAX) ??
       '';
-    const sentAt = typeof row.sentAt === 'number' && Number.isFinite(row.sentAt) ? row.sentAt : undefined;
+    const sentAt =
+      typeof row.sentAt === 'number' && Number.isFinite(row.sentAt) ? row.sentAt : undefined;
     records.push({
       id,
       title,

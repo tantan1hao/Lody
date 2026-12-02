@@ -371,6 +371,11 @@ export type MobileHomeScreenLabels = {
 };
 
 export type MobileHomeScreenProps = {
+  quickCompose?: {
+    value: string;
+    onChange: (value: string) => void;
+    disabled: boolean;
+  };
   startOnHome?: boolean;
   actionOverview?: ReactNode;
   workspace: MobileHomeWorkspace;
@@ -1253,6 +1258,7 @@ export function filterMobileInboxItems(
 }
 
 export function MobileHomeScreen({
+  quickCompose,
   startOnHome = false,
   actionOverview,
   workspace,
@@ -1536,6 +1542,7 @@ export function MobileHomeScreen({
           dashboardActive && 'mobile-action-home'
         )}
       >
+        {dashboardActive ? <div aria-hidden="true" className="mobile-action-aurora" /> : null}
         {/* Sticky header: safe-area padding outside the chrome row so the
            status/pull pill can center on the same h-9 band as the
            workspace / search / trailing controls — not the full header
@@ -1671,10 +1678,12 @@ export function MobileHomeScreen({
           </div>
         </header>
         {overlayTab === 'home' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto pb-24">{actionOverview}</div>
+          <div className="mobile-action-scroll relative min-h-0 flex-1 overflow-y-auto">
+            {actionOverview}
+          </div>
         ) : null}
         {overlayTab === 'more' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-24 pt-7">
+          <div className="mobile-action-scroll relative min-h-0 flex-1 overflow-y-auto px-5 pt-7">
             <h1 className="mb-6 text-[30px] font-semibold">{t('mobile.more.title', 'More')}</h1>
             <MobileMoreScreen
               entries={moreEntries}
@@ -1837,6 +1846,32 @@ export function MobileHomeScreen({
             of the bottom tabs. Tabs are built locally so the
             translations stay co-located with the other screen copy. */}
         </div>
+        {dashboardActive && quickCompose && onNewChat ? (
+          <form
+            className="mobile-glass-input-surface mobile-action-compose fixed inset-x-4 bottom-[calc(4.25rem+var(--k-safe-area-bottom,0px))] z-30 flex min-h-11 items-center rounded-full border"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onNewChat();
+            }}
+          >
+            <button
+              type="submit"
+              aria-label={t('chat.mobileHome.newChatAriaLabel', 'New chat')}
+              className="grid size-11 shrink-0 place-items-center rounded-full"
+            >
+              <Plus className="size-5" aria-hidden="true" />
+            </button>
+            <input
+              type="text"
+              aria-label={t('mobile.action.compose', 'What’s on your mind?')}
+              placeholder={t('mobile.action.compose', 'What’s on your mind?')}
+              value={quickCompose.value}
+              disabled={quickCompose.disabled}
+              onChange={(event) => quickCompose.onChange(event.target.value)}
+              className="min-w-0 flex-1 rounded-full bg-transparent py-2 pr-11 text-center text-base text-foreground"
+            />
+          </form>
+        ) : null}
         <MobileWorkspaceTabBar<MobileScreenTab>
           tabs={[
             {
@@ -1845,7 +1880,9 @@ export function MobileHomeScreen({
               ios: <Home className="h-6 w-6" />,
               material: <Home className="h-6 w-6" />,
             },
-            workspaceTabSpecs(labels).find((tab) => tab.key === 'chat')!,
+            ...(pinnedEntry?.id === 'chat'
+              ? []
+              : [workspaceTabSpecs(labels).find((tab) => tab.key === 'chat')!]),
             ...(pinnedEntry
               ? [
                   {
@@ -1876,7 +1913,7 @@ export function MobileHomeScreen({
             else if (tab === 'pinned') pinnedEntry?.onOpen();
             else selectExistingTab(tab);
           }}
-          onNewChat={onNewChat}
+          onNewChat={dashboardActive && quickCompose ? undefined : onNewChat}
           newChatAriaLabel={labels.newChatAriaLabel}
           ariaLabel={labels.chatTab ?? '导航'}
           theme={resolvedTheme}

@@ -82,7 +82,7 @@ describe('MobileMoreScreen', () => {
   }
 
   function click(target: HTMLElement) {
-    act(() => target.click());
+    act(() => target.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })));
   }
 
   function pointer(target: HTMLElement, type: string, clientX = 20, clientY = 20) {
@@ -157,6 +157,21 @@ describe('MobileMoreScreen', () => {
     pointer(entry, 'pointerup');
     click(entry);
     expect(entries[0].onOpen).toHaveBeenCalledOnce();
+  });
+
+  it('opens the pin menu when the browser delivers a context menu gesture', () => {
+    render();
+    const entry = button('Devices', container);
+    const gesture = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    pointer(entry, 'pointerdown');
+    act(() => entry.dispatchEvent(gesture));
+    pointer(entry, 'pointerup');
+    click(entry);
+    expect(gesture.defaultPrevented).toBe(true);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Devices');
+    click(button('Pin to tab bar'));
+    expect(onPin).toHaveBeenCalledWith('devices');
+    expect(entries[0].onOpen).not.toHaveBeenCalled();
   });
 
   it.each(['pointermove', 'pointercancel', 'pointerleave', 'pointerup'])(

@@ -229,7 +229,8 @@ export function MobileSidebarDrawer({
   );
 
   const drawerX = useMotionValue(open ? 0 : -width);
-  const overlayOpacity = useTransform(drawerX, [-width, 0], [0, 0.6]);
+  const overlayOpacity = useTransform(drawerX, [-width, 0], [0, 0.25]);
+  const overlayClip = useTransform(drawerX, (x) => `inset(0 0 0 ${Math.max(x + width, 0)}px)`);
   const swipeStateRef = useRef<EdgeSwipeState | null>(null);
   const animationStopRef = useRef<(() => void) | null>(null);
   const animationTokenRef = useRef(0);
@@ -559,7 +560,7 @@ export function MobileSidebarDrawer({
             'mobile-sidebar-drawer-tint absolute inset-0 transition-opacity',
             isInteractive ? 'pointer-events-auto' : 'pointer-events-none'
           )}
-          style={{ opacity: overlayOpacity }}
+          style={{ opacity: overlayOpacity, clipPath: overlayClip }}
           onClick={() => onOpenChange(false)}
         />
 
@@ -570,7 +571,9 @@ export function MobileSidebarDrawer({
           style={{ width, maxWidth: '80vw', x: drawerX }}
         >
           {/* Let long sidebar content shrink inside the drawer instead of leaking past the 80vw cap. */}
-          <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+          <div className="mobile-sidebar-drawer-content min-h-0 min-w-0 flex-1 overflow-hidden">
+            {children}
+          </div>
         </motion.aside>
       </div>
     </>

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Ellipsis } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -54,6 +54,7 @@ function MobileMoreCard({
 }) {
   const { t } = useTranslation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const contextPress = useRef(false);
   const { handlers, shouldSwallowClick } = useLongPress({
     onLongPress: () => setMenuOpen(true),
   });
@@ -67,19 +68,26 @@ function MobileMoreCard({
         type="button"
         aria-label={entry.title}
         {...handlers}
+        onPointerDown={(event) => {
+          contextPress.current = false;
+          handlers.onPointerDown?.(event);
+        }}
         onClick={(event) => {
-          if (shouldSwallowClick()) {
+          if (event.detail > 0 && (contextPress.current || shouldSwallowClick())) {
             event.preventDefault();
             return;
           }
           entry.onOpen();
         }}
-        onContextMenu={(event) => event.preventDefault()}
-        className="flex min-h-36 w-full touch-pan-y select-none flex-col items-start gap-2 rounded-[28px] p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onContextMenu={(event) => {
+          event.preventDefault();
+          contextPress.current = true;
+          setMenuOpen(true);
+        }}
+        aria-haspopup="dialog"
+        className="flex min-h-36 w-full touch-pan-y select-none flex-col items-start gap-2 rounded-[28px] p-4 text-left [-webkit-touch-callout:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="w-full break-words pr-8 text-[17px] font-semibold text-[#1c1c1e]">
-          {entry.title}
-        </span>
+        <span className="w-full break-words pr-8 text-[17px] font-semibold">{entry.title}</span>
         <span className="w-full break-words pr-2 text-[13px] leading-5 text-muted-foreground">
           {entry.description}
         </span>

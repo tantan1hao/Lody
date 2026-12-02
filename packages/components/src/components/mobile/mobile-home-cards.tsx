@@ -1,8 +1,13 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BrainTask } from '../jiangong/brain-tasks';
 
 export type MobileHomeItem = { id: string; title: string; description: string; url?: string };
-export type MobileWfHomeItem = MobileHomeItem & { tone: string; updatedAt: number };
+export type MobileWfHomeItem = MobileHomeItem & {
+  tone: string;
+  status?: string;
+  updatedAt: number;
+};
 export type MobileHomeCard = { kind: 'decisions' | 'radar' | 'activity'; items: MobileHomeItem[] };
 
 export function buildMobileHomeCards({
@@ -28,11 +33,16 @@ export function buildMobileHomeCards({
         description: task.note ?? task.status,
       })),
   ];
-  const activity = wfCards.filter(
-    (card) =>
-      card.tone === 'run' ||
-      (card.tone === 'ok' && card.updatedAt * 1000 >= recentSince && card.updatedAt * 1000 <= now)
-  );
+  const activity = wfCards.filter((card) => {
+    if (card.tone === 'run') return true;
+    const finished =
+      card.tone === 'ok' ||
+      card.tone === 'bad' ||
+      card.tone === 'warn' ||
+      card.status === 'stopped';
+    const updatedAt = card.updatedAt * 1000;
+    return finished && updatedAt >= recentSince && updatedAt <= now;
+  });
   return [
     { kind: 'decisions' as const, items: decisions },
     { kind: 'radar' as const, items: radar },
@@ -60,7 +70,7 @@ export function MobileHomeCards({
       </p>
     );
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       {cards.map((card) => {
         const tone = card.kind === 'decisions' ? 'wait' : card.kind === 'radar' ? 'radar' : 'run';
         return (
@@ -68,18 +78,18 @@ export function MobileHomeCards({
             key={card.kind}
             data-mobile-action-card={card.kind}
             data-mobile-card-tone={tone}
-            className="mobile-glass-card mobile-action-card relative rounded-[28px] border p-5"
+            className="mobile-glass-card mobile-action-card relative rounded-[28px] border p-4"
           >
             <span
               aria-hidden="true"
               data-mobile-card-icon={card.kind}
               data-mobile-card-art={card.kind}
-              className="mobile-card-art absolute right-5 top-5"
+              className="mobile-card-art absolute right-4 top-3.5"
             >
               <CardArt kind={card.kind} />
             </span>
-            <h2 className="pr-9 text-[18px] font-semibold tracking-tight">{titles[card.kind]}</h2>
-            <p className="mb-4 mt-3 line-clamp-3 min-h-12 text-[14px] leading-6 text-muted-foreground">
+            <h2 className="pr-10 text-[17px] font-semibold tracking-tight">{titles[card.kind]}</h2>
+            <p className="mb-3 mt-2.5 line-clamp-3 min-h-10 text-[14px] leading-5 text-muted-foreground">
               {card.items
                 .slice(0, 3)
                 .map((item) =>
@@ -116,7 +126,7 @@ const ART_GRADIENTS = {
 
 function CardArt({ kind }: { kind: 'decisions' | 'radar' | 'activity' }) {
   const [light, mid, deep] = ART_GRADIENTS[kind];
-  const id = `mobile-card-art-${kind}`;
+  const id = useId();
   return (
     <svg viewBox="0 0 40 40" className="size-9" focusable="false">
       <defs>
@@ -133,14 +143,37 @@ function CardArt({ kind }: { kind: 'decisions' | 'radar' | 'activity' }) {
       {kind === 'decisions' ? (
         <>
           <path d="M20 4.5a15.5 15.5 0 1 1 0 31 15.5 15.5 0 0 1 0-31Z" fill={`url(#${id})`} />
-          <path d="M20 10.5v10l6.5 3.8" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path
+            d="M20 10.5v10l6.5 3.8"
+            fill="none"
+            stroke="#fff"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
           <path d="M20 4.5a15.5 15.5 0 1 1 0 31 15.5 15.5 0 0 1 0-31Z" fill={`url(#${id}-gloss)`} />
         </>
       ) : kind === 'radar' ? (
         <>
           <circle cx="20" cy="20" r="15.5" fill={`url(#${id})`} />
-          <circle cx="20" cy="20" r="10" fill="none" stroke="#fff" strokeOpacity="0.65" strokeWidth="1.8" />
-          <circle cx="20" cy="20" r="5" fill="none" stroke="#fff" strokeOpacity="0.65" strokeWidth="1.8" />
+          <circle
+            cx="20"
+            cy="20"
+            r="10"
+            fill="none"
+            stroke="#fff"
+            strokeOpacity="0.65"
+            strokeWidth="1.8"
+          />
+          <circle
+            cx="20"
+            cy="20"
+            r="5"
+            fill="none"
+            stroke="#fff"
+            strokeOpacity="0.65"
+            strokeWidth="1.8"
+          />
           <path d="M20 20 30 12" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
           <circle cx="27.5" cy="14" r="2.6" fill="#fff" />
           <circle cx="20" cy="20" r="15.5" fill={`url(#${id}-gloss)`} />
@@ -148,7 +181,14 @@ function CardArt({ kind }: { kind: 'decisions' | 'radar' | 'activity' }) {
       ) : (
         <>
           <rect x="5" y="5" width="30" height="30" rx="9" fill={`url(#${id})`} />
-          <path d="M13 21.5 18 26.5 27.5 15" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path
+            d="M13 21.5 18 26.5 27.5 15"
+            fill="none"
+            stroke="#fff"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
           <rect x="5" y="5" width="30" height="30" rx="9" fill={`url(#${id}-gloss)`} />
         </>
       )}

@@ -10,6 +10,7 @@
  *
  * 用法：node scripts/brain-tasks-sync.mjs [--dry-run] [--force] [--ledger 文件] [--state 文件]
  *        [--room machine-<id>] [--anchor <会话号>] [--cli index.js] [--helper Lody Helper 路径]
+ *        [--radar-db radar.db]
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +18,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readRadarCards } from './export-mobile-radar-cards.mjs';
 
 export const META_KEY = 'brainTasks';
 export const MAX_TASKS = 60;
@@ -82,10 +84,12 @@ export function ledgerKey(normalized) {
 }
 
 /** 决定要不要写：内容和上次写成功的一样且没 --force 就不写。 */
-export function planWrite({ normalized, state, force = false, now = Date.now() }) {
-  const key = ledgerKey(normalized);
+export function planWrite({ normalized, radarCards, state, force = false, now = Date.now() }) {
+  const key = ledgerKey(radarCards === undefined ? normalized : { normalized, radarCards });
   const changed = force || !state || state.key !== key;
-  return { changed, key, patch: { [META_KEY]: { ...normalized, at: now } } };
+  const patch = { [META_KEY]: { ...normalized, at: now } };
+  if (radarCards !== undefined) patch.radarCards = { at: now, cards: radarCards };
+  return { changed, key, patch };
 }
 
 export function parseArgs(argv) {
@@ -101,7 +105,7 @@ export function parseArgs(argv) {
     helper: '/Applications/Lody OSS.app/Contents/Frameworks/Lody OSS Helper.app/Contents/MacOS/Lody OSS Helper',
     lodyHome: path.join(home, '.lody-oss'),
   };
-  const valued = { '--ledger': 'ledger', '--state': 'state', '--room': 'room', '--anchor': 'anchor', '--cli': 'cli', '--helper': 'helper', '--lody-home': 'lodyHome' };
+  const valued = { '--ledger': 'ledger', '--state': 'state', '--room': 'room', '--anchor': 'anchor', '--cli': 'cli', '--helper': 'helper', '--lody-home': 'lodyHome', '--radar-db': 'radarDb' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') opts.dryRun = true;
@@ -172,8 +176,9 @@ export function summarize(normalized) {
 export function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   const normalized = normalizeLedger(readFileSync(opts.ledger, 'utf8'));
+  const radarCards = opts.radarDb ? readRadarCards(opts.radarDb).radarCards.cards : undefined;
   const state = readJson(opts.state, null);
-  const plan = planWrite({ normalized, state, force: opts.force });
+  const plan = planWrite({ normalized, radarCards, state, force: opts.force });
   let room = opts.room;
   if (!room) {
     try {
