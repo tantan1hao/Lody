@@ -466,6 +466,11 @@ export type MobileHomeScreenProps = {
      instead and select via that. */
   onWorkspaceSelect?: (workspaceId: string) => void;
   onTabSelect?: (tab: MobileHomeTab) => void;
+  /**
+   * Bottom「对话」opens the pinned 主脑 session.
+   * Return false when no session was opened so the screen shows the list.
+   */
+  onOpenChatTab?: () => boolean;
   onLocalProjectSelect?: (projectId: string) => void;
   onGitHubRepositorySelect?: (repoFullName: string) => void;
   onChatSelect?: (chatId: string) => void;
@@ -1293,6 +1298,7 @@ export function MobileHomeScreen({
   onWorkspaceMenuOpen,
   onWorkspaceSelect: _onWorkspaceSelect,
   onTabSelect,
+  onOpenChatTab,
   onLocalProjectSelect,
   onGitHubRepositorySelect,
   onChatSelect,
@@ -1910,8 +1916,12 @@ export function MobileHomeScreen({
           }
           onTabSelect={(tab) => {
             if (tab === 'home' || tab === 'more') setOverlayTab(tab);
-            else if (tab === 'pinned') pinnedEntry?.onOpen();
-            else selectExistingTab(tab);
+            else if (tab === 'pinned' && pinnedEntry?.id === 'chat' && onOpenChatTab) {
+              if (!onOpenChatTab()) selectExistingTab('chat');
+            } else if (tab === 'pinned') pinnedEntry?.onOpen();
+            else if (tab === 'chat') {
+              if (!onOpenChatTab || !onOpenChatTab()) selectExistingTab('chat');
+            } else selectExistingTab(tab);
           }}
           onNewChat={dashboardActive && quickCompose ? undefined : onNewChat}
           newChatAriaLabel={labels.newChatAriaLabel}

@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/ui/dial
 import { flattenCards, useJiangong } from '../jiangong/jiangong-view';
 import { pickBrainTasks } from '../jiangong/brain-tasks';
 import { buildMobileHomeCards, MobileHomeCards } from './mobile-home-cards';
+import { mobileGreeting } from './mobile-patch-1202';
 import { pickRadarCards } from './mobile-radar-cards';
 
 export function MobileHomeDashboard({ onBoardOpen }: { onBoardOpen: () => void }) {
@@ -37,14 +38,13 @@ export function MobileHomeDashboard({ onBoardOpen }: { onBoardOpen: () => void }
     });
   }, [groups, machines, machineMeta, now]);
   const radar = cards.find((card) => card.kind === 'radar');
+  const greeting = mobileGreeting(new Date(now).getHours());
   return (
     <section className="mobile-action-overview relative px-5 pb-6 pt-5">
       <h1 className="mobile-action-greeting text-[30px] font-semibold leading-tight tracking-tight">
-        {t('mobile.action.greeting', 'Hello, Commander')}
+        {greeting.title}
       </h1>
-      <p className="mobile-action-subtitle mb-5 mt-1 text-[15px]">
-        {t('mobile.action.subtitle', 'What would you like to talk about?')}
-      </p>
+      <p className="mobile-action-subtitle mb-5 mt-1 text-[15px]">{greeting.subtitle}</p>
       <MobileHomeCards
         cards={cards}
         onOpen={(card) => {

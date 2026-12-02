@@ -65,6 +65,7 @@ import {
   Radar,
 } from 'lucide-react';
 import { SidebarSearchInput } from '@/components/sidebar-search-input';
+import { drawerSearchPlaceholder } from '@/components/mobile/mobile-patch-1202';
 import {
   SessionList,
   type SessionListProps,
@@ -1400,7 +1401,7 @@ export const LoroSidebar = memo(function LoroSidebar({
             <SidebarSearchInput
               value={searchQuery}
               onChange={onSearchQueryChange}
-              placeholder={mergedLabels.searchPlaceholder}
+              placeholder={drawerSearchPlaceholder(isMobile, mergedLabels.searchPlaceholder)}
               ariaLabel={mergedLabels.searchAriaLabel}
               clearAriaLabel={mergedLabels.clearSearchAriaLabel}
               inputRef={searchInputRef}

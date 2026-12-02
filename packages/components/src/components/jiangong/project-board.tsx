@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from '@tanstack/react-router';
+import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   Archive,
@@ -25,6 +25,7 @@ import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { sidebarCollapsedAtom } from '@/atoms/sidebar-state';
 import { useMainBrainSession } from '@/hooks/use-main-brain-session';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
 import {
   isStandaloneJiangongSearch,
@@ -49,6 +50,8 @@ import {
   type ProjectGroup,
 } from './jiangong-view';
 import { BrainLane } from './brain-lane';
+import { MobileJiangongScreen, type MobileJiangongCard } from '../mobile/mobile-jiangong-screen';
+import { mobileJiangongStatus } from '../mobile/mobile-patch-1202';
 
 /**
  * 监工看板 v3 — 并行 DAG 拓扑画布 + 固定右侧详情栏：
@@ -2251,6 +2254,41 @@ export function JiangongView() {
     }
     return { byProj, totalRun, totalLook };
   }, [allGroups, nowSec]);
+
+  const isMobile = useIsMobile();
+  const router = useRouter();
+  const mobileCards = useMemo<MobileJiangongCard[]>(
+    () =>
+      projectGroups.flatMap((group) =>
+        flattenCards(group.cards).map((item) => ({
+          id: `${group.project}:${item.card}`,
+          project: group.project,
+          title: item.main.wf.title || item.main.wf.goal || item.card,
+          status: mobileJiangongStatus(item.tone),
+          sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
+        }))
+      ),
+    [projectGroups]
+  );
+
+  if (isMobile) {
+    return (
+      <MobileJiangongScreen
+        cards={mobileCards}
+        onBack={() => {
+          if (!workspaceSlug) {
+            router.history.back();
+            return;
+          }
+          void router.navigate({
+            to: '/$workspaceName/chat',
+            params: { workspaceName: workspaceSlug },
+          });
+        }}
+        onOpen={openSession}
+      />
+    );
+  }
 
   // 选中单个项目时，底部给对应项目经理发话
   const activeProjectGroup = selectedProject !== '__all__' ? allGroups.find((g) => g.project === selectedProject) : null;

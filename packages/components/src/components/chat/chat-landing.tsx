@@ -340,7 +340,8 @@ import {
   type AcpSelectConfigOptionSelector,
 } from '@/components/shared/acp-selector-options';
 import { useComposerCycleCommands } from '@/hooks/use-composer-cycle-commands';
-import { chatScopeAtom } from '@/atoms/sidebar-state';
+import { chatScopeAtom, mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
+import { openMobileChatTab } from '@/components/mobile/mobile-patch-1202';
 import {
   lodyConnectionUiStateAtom,
   lodyControlConnectionStateAtom,
@@ -5389,6 +5390,20 @@ function WorkspaceChatLanding({
     },
     [navigate, organizations, switchOrganization]
   );
+  const savedMainBrainSessionId = useAtomValue(mainBrainSessionIdAtom);
+  const handleOpenMobileChatTab = useCallback(() => {
+    return openMobileChatTab({
+      sessions: visibleActiveSessions,
+      savedSessionId: savedMainBrainSessionId,
+      openSession: (sessionId) => {
+        void navigate({
+          to: '/$workspaceName/sessions/$sessionId',
+          params: { workspaceName: workspaceSlug, sessionId: sessionId as SessionId },
+        });
+      },
+      showList: () => {},
+    });
+  }, [navigate, savedMainBrainSessionId, visibleActiveSessions, workspaceSlug]);
   const handleMobileHomeTabSelect = useCallback(
     (nextTab: MobileHomeTab) => {
       setSelectedMobileHomeTab(nextTab);
@@ -6544,6 +6559,7 @@ function WorkspaceChatLanding({
             multiWorkspaceAvailable ? () => setMobileWorkspaceSheetOpen(true) : undefined
           }
           onTabSelect={handleMobileHomeTabSelect}
+          onOpenChatTab={handleOpenMobileChatTab}
           onLocalProjectSelect={handleMobileHomeLocalProjectSelect}
           onGitHubRepositorySelect={handleMobileHomeGitHubRepositorySelect}
           onChatSelect={handleMobileHomeChatSelect}
