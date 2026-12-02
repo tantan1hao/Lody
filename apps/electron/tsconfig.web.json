@@ -30,6 +30,7 @@
       "@/atoms": ["../../packages/components/src/atoms"],
       "@/atoms/*": ["../../packages/components/src/atoms/*"],
       "@/i18n": ["../../packages/components/src/i18n"],
+      "@/i18n/*": ["../../packages/components/src/i18n/*"],
       "@/theme-provider": ["../../packages/components/src/theme-provider"],
       "@renderer/*": ["./src/renderer/src/*"]
     }
