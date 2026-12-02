@@ -43,6 +43,7 @@ import { cn } from '@/lib/utils';
 import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { CarbonSettingsAdjust } from '@/components/icons/carbon-settings-adjust';
 import { GlassIconButton } from '@/components/mobile/glass-icon-button';
+import { mobileLinkHint } from '@/components/mobile/mobile-patch-1202';
 import { type MobileConversationItem } from './mobile-project-screen';
 import {
   MobileChatList,
@@ -1488,13 +1489,8 @@ export function MobileHomeScreen({
      overlap: search exits first (fast top→bottom fade), then the pill
      mounts; on restore the pill unmounts immediately and search fades
      back in. */
-  const wantStatusSlot =
-    pullDistance > 0 ||
-    isPullingRefresh ||
-    connectionUiState === 'loading' ||
-    connectionUiState === 'reconnecting' ||
-    connectionUiState === 'offline' ||
-    (connectionUiState === 'online' && syncPhase !== 'idle');
+  const linkHint = mobileLinkHint(connectionUiState);
+  const wantStatusSlot = pullDistance > 0 || isPullingRefresh;
   /* Keep search mounted for the exit transition; opacity/transform are
      driven by `searchOpaque`. Pill only mounts once `statusRevealed`. */
   const [searchOpaque, setSearchOpaque] = useState(() => !tasksTabActive && !wantStatusSlot);
@@ -1683,6 +1679,11 @@ export function MobileHomeScreen({
             ) : null}
           </div>
         </header>
+        {linkHint ? (
+          <p className="mobile-link-hint" data-mobile-link-hint>
+            {linkHint}
+          </p>
+        ) : null}
         {overlayTab === 'home' ? (
           <div className="mobile-action-scroll relative min-h-0 flex-1 overflow-y-auto">
             {actionOverview}

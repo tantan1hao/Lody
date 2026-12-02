@@ -3,23 +3,43 @@ import { resolveMobileStartupSession } from '@/lib/main-brain-session';
 
 export type MobileGreeting = {
   title: string;
-  subtitle: string;
 };
 
 const MOBILE_GREETING: Record<'morning' | 'noon' | 'afternoon' | 'evening', MobileGreeting> = {
-  morning: { title: '早上好', subtitle: '上午好，想聊点什么呢？' },
-  noon: { title: '中午好', subtitle: '中午想聊点什么呢？' },
-  afternoon: { title: '下午好', subtitle: '下午想聊点什么呢？' },
-  evening: { title: '晚上好', subtitle: '今晚想聊点什么呢？' },
+  morning: { title: '早上好' },
+  noon: { title: '中午好' },
+  afternoon: { title: '下午好' },
+  evening: { title: '晚上好' },
 };
 
-/** Hour is local 0–23. 11 belongs to 中午, 13 to 下午, 18 and 0–4 to 晚上. */
+/** Hour is 0–23 in Asia/Shanghai. 11 belongs to 中午, 13 to 下午, 18 and 0–4 to 晚上. */
 export function mobileGreeting(hour: number): MobileGreeting {
   const normalized = ((Math.floor(hour) % 24) + 24) % 24;
   if (normalized >= 5 && normalized < 11) return MOBILE_GREETING.morning;
   if (normalized >= 11 && normalized < 13) return MOBILE_GREETING.noon;
   if (normalized >= 13 && normalized < 18) return MOBILE_GREETING.afternoon;
   return MOBILE_GREETING.evening;
+}
+
+/** Wall-clock hour in Asia/Shanghai. Does not follow the device timezone. */
+export function shanghaiHour(now: Date): number {
+  const value = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  })
+    .formatToParts(now)
+    .find((part) => part.type === 'hour')?.value;
+  const hour = Number(value);
+  if (!Number.isFinite(hour)) return 0;
+  return hour === 24 ? 0 : hour;
+}
+
+/** A one-line hint while the link is down. Connected and still-connecting stay quiet. */
+export function mobileLinkHint(state: string): string | null {
+  if (state === 'offline') return '已离线';
+  if (state === 'reconnecting') return '正在重连…';
+  return null;
 }
 
 export const MOBILE_DRAWER_SEARCH_PLACEHOLDER = '搜索会话';

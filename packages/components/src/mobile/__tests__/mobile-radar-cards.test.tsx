@@ -24,9 +24,13 @@ describe('radar home cards', () => {
     expect(board?.cards.map((card) => card.id)).toEqual(['new', 'old']);
     expect(board?.cards[0]).toEqual({
       id: 'new',
-      title: 'Fresh lead',
-      description: 'Seen today',
+      action: 'Seen today',
+      who: '',
+      where: '',
+      sourceKind: 'doc',
+      sentAt: 1_900,
       url: 'https://example.com/lead',
+      lane: 'now',
     });
   });
 
@@ -35,7 +39,15 @@ describe('radar home cards', () => {
       cards: [{ id: 'd-1', title: 'Delivery', preview: 'Message preview', sentAt: 5 }],
     });
     expect(parseRadarCards(raw)?.cards).toEqual([
-      { id: 'd-1', title: 'Delivery', description: 'Message preview' },
+      {
+        id: 'd-1',
+        action: 'Message preview',
+        who: '',
+        where: '',
+        sourceKind: 'group',
+        sentAt: 5,
+        lane: 'now',
+      },
     ]);
   });
 

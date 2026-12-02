@@ -73,8 +73,135 @@
     background: rgba(120, 120, 128, 0.16);
   }
 
-  .mobile-action-home .mobile-action-empty {
+  .mobile-action-home .mobile-action-empty,
+  .mobile-action-home .mobile-radar-empty {
     color: #8a8a8f;
+  }
+
+  .mobile-home-app .mobile-link-hint {
+    margin: 0;
+    padding: 2px 20px 0;
+    color: #8a8a8f;
+    font-size: 12px;
+    line-height: 16px;
+    text-align: center;
+  }
+
+  .mobile-action-home .mobile-radar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .mobile-action-home .mobile-radar-empty {
+    margin: 28px 0 0;
+    padding: 12px 4px;
+    text-align: center;
+    font-size: 15px;
+  }
+
+  .mobile-action-home .mobile-radar-row {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    min-height: 64px;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+    border-radius: 16px;
+    background: #fff;
+  }
+
+  html[data-glass='on'] .mobile-action-home .mobile-radar-row {
+    background: rgba(255, 255, 255, 0.72);
+    -webkit-backdrop-filter: saturate(160%) blur(20px);
+    backdrop-filter: saturate(160%) blur(20px);
+  }
+
+  .mobile-action-home .mobile-radar-open {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 4px 8px 10px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+  }
+
+  .mobile-action-home .mobile-radar-kind {
+    display: inline-flex;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    margin-top: 1px;
+    color: #3a3a3c;
+  }
+
+  .mobile-action-home .mobile-radar-kind svg,
+  .mobile-action-home .mobile-radar-brain svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+
+  .mobile-action-home .mobile-radar-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .mobile-action-home .mobile-radar-meta {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    color: #8a8a8f;
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  .mobile-action-home .mobile-radar-place {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-action-home .mobile-radar-time {
+    flex: none;
+    margin-left: auto;
+  }
+
+  .mobile-action-home .mobile-radar-action {
+    display: -webkit-box;
+    overflow: hidden;
+    color: #1c1c1e;
+    font-size: 15px;
+    line-height: 20px;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .mobile-action-home .mobile-radar-brain {
+    display: inline-flex;
+    width: 36px;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: #3a3a3c;
   }
 
   .mobile-action-home .mobile-more-card .mobile-more-art {

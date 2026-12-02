@@ -50,6 +50,7 @@ import {
   type ProjectGroup,
 } from './jiangong-view';
 import { BrainLane } from './brain-lane';
+import { pickBrainTasks } from './brain-tasks';
 import { MobileJiangongScreen, type MobileJiangongCard } from '../mobile/mobile-jiangong-screen';
 import { mobileJiangongStatus } from '../mobile/mobile-patch-1202';
 
@@ -2257,19 +2258,27 @@ export function JiangongView() {
 
   const isMobile = useIsMobile();
   const router = useRouter();
-  const mobileCards = useMemo<MobileJiangongCard[]>(
-    () =>
-      projectGroups.flatMap((group) =>
-        flattenCards(group.cards).map((item) => ({
-          id: `${group.project}:${item.card}`,
-          project: group.project,
-          title: item.main.wf.title || item.main.wf.goal || item.card,
-          status: mobileJiangongStatus(item.tone),
-          sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
-        }))
-      ),
-    [projectGroups]
-  );
+  const mobileCards = useMemo<MobileJiangongCard[]>(() => {
+    const wfCards = projectGroups.flatMap((group) =>
+      flattenCards(group.cards).map((item) => ({
+        id: `${group.project}:${item.card}`,
+        project: group.project,
+        title: item.main.wf.title || item.main.wf.goal || item.card,
+        status: mobileJiangongStatus(item.tone),
+        sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
+      }))
+    );
+    const waitingOnCommander = (pickBrainTasks(Object.values(machines))?.tasks ?? [])
+      .filter((task) => task.status === '等长官')
+      .map((task) => ({
+        id: `brain:${task.id}`,
+        project: '主脑',
+        title: task.note && task.note !== task.title ? `${task.title} · ${task.note}` : task.title,
+        status: '等你',
+        sessionId: null,
+      }));
+    return [...waitingOnCommander, ...wfCards];
+  }, [machines, projectGroups]);
 
   if (isMobile) {
     return (

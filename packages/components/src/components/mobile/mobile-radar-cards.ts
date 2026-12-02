@@ -1,34 +1,46 @@
 /**
- * 雷达推送记录 → 首页「雷达推来的有价值消息」卡片。
- *
- * The local radar exporter projects delivered candidates from SQLite into
- * the machine's radarCards metadata, beside wfBoard and brainTasks.
+ * 雷达只读 feed → 手机首页紧凑列表。
+ * 机器信息上的 radarCards 只带已经脱敏的结论和出处。
  */
 
-export type RadarHomeItem = {
-  id: string;
-  title: string;
-  description: string;
-  url?: string;
-};
+export type RadarSourceKind = 'group' | 'dm' | 'doc' | 'meeting';
+export type RadarLane = 'now' | 'digest';
 
-export type RadarCardRecord = RadarHomeItem & {
-  /** 推送时间，Unix 秒（radar.db deliveries.sent_at 的原样单位） */
+export type RadarHomeCard = {
+  id: string;
+  action: string;
+  who: string;
+  where: string;
+  sourceKind: RadarSourceKind;
   sentAt?: number;
-  track?: string;
-  urgent?: boolean;
+  url?: string;
+  lane: RadarLane;
 };
 
 export type RadarCardsBoard = {
-  /** 同步侧写入时间，毫秒 */
   at?: number;
-  cards: RadarHomeItem[];
+  cards: RadarHomeCard[];
 };
 
 export const RADAR_CARDS_META_KEY = 'radarCards';
-export const RADAR_CARDS_LIMIT = 5;
-export const RADAR_TITLE_MAX = 80;
-export const RADAR_DESCRIPTION_MAX = 160;
+export const RADAR_CARDS_LIMIT = 6;
+export const RADAR_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ACTION_MAX = 160;
+const LABEL_MAX = 40;
+
+const SOURCE_KINDS: Record<string, RadarSourceKind> = {
+  group: 'group',
+  chat: 'group',
+  message: 'group',
+  'feishu-group': 'group',
+  dm: 'dm',
+  private: 'dm',
+  doc: 'doc',
+  document: 'doc',
+  file: 'doc',
+  meeting: 'meeting',
+  minutes: 'meeting',
+};
 
 function clipped(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -41,19 +53,72 @@ function httpUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   try {
     const url = new URL(value.trim());
-    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
-      ? url.href
-      : undefined;
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) {
+      return undefined;
+    }
+    return url.origin + url.pathname;
   } catch {
     return undefined;
   }
 }
 
+function sentAtSeconds(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+  return value > 1e12 ? value / 1000 : value;
+}
+
+function sourceKindOf(value: unknown, url: string | undefined): RadarSourceKind {
+  const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return SOURCE_KINDS[key] ?? (url ? 'doc' : 'group');
+}
+
+function laneOf(value: unknown): RadarLane | undefined {
+  if (value === 'digest') return 'digest';
+  if (value === 'now' || value === 'push' || value === 'pushed' || value === undefined) return 'now';
+  return undefined;
+}
+
+function withinWindow(sentAt: number | undefined, nowMs: number | undefined): boolean {
+  if (nowMs === undefined) return true;
+  if (sentAt === undefined) return false;
+  const atMs = sentAt * 1000;
+  return atMs <= nowMs && nowMs - atMs <= RADAR_WINDOW_MS;
+}
+
+export function radarBrainSentence(card: RadarHomeCard): string {
+  const place = [card.who, card.where].filter(Boolean).join(' / ');
+  return place ? `${place}：${card.action}` : card.action;
+}
+
+export function radarClock(sentAt: number | undefined, nowMs: number): string {
+  if (!sentAt) return '';
+  const date = new Date(sentAt * 1000);
+  const time = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(date);
+  const day = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(nowMs));
+  return day === today ? time : `${day.slice(5)} ${time}`;
+}
+
 /**
- * 解析机器信息上的 radarCards（对象或 JSON 字符串）。
- * 格式不对返回 null；单条坏数据跳过；按 sentAt 倒序，最多取 RADAR_CARDS_LIMIT 条。
+ * 解析机器信息上的 radarCards。格式不对返回 null。
+ * 传入 now（毫秒）时只留最近 24 小时，按时间倒序，最多 6 条。
  */
-export function parseRadarCards(raw: unknown): RadarCardsBoard | null {
+export function parseRadarCards(raw: unknown, nowMs?: number): RadarCardsBoard | null {
   let value = raw;
   if (typeof value === 'string') {
     try {
@@ -67,53 +132,52 @@ export function parseRadarCards(raw: unknown): RadarCardsBoard | null {
   if (!Array.isArray(obj.cards)) return null;
 
   const seen = new Set<string>();
-  const records: RadarCardRecord[] = [];
+  const records: RadarHomeCard[] = [];
   for (const item of obj.cards) {
     if (!item || typeof item !== 'object') continue;
     const row = item as Record<string, unknown>;
     const id = clipped(row.id, 120);
-    const title = clipped(row.title, RADAR_TITLE_MAX);
-    if (!id || !title || seen.has(id)) continue;
+    const action =
+      clipped(row.action, ACTION_MAX) ??
+      clipped(row.conclusion, ACTION_MAX) ??
+      clipped(row.description, ACTION_MAX) ??
+      clipped(row.summary, ACTION_MAX) ??
+      clipped(row.preview, ACTION_MAX) ??
+      clipped(row.title, ACTION_MAX);
+    const lane = laneOf(row.lane);
+    if (!id || !action || !lane || seen.has(id)) continue;
     seen.add(id);
-    const description =
-      clipped(row.description, RADAR_DESCRIPTION_MAX) ??
-      clipped(row.summary, RADAR_DESCRIPTION_MAX) ??
-      clipped(row.preview, RADAR_DESCRIPTION_MAX) ??
-      '';
-    const sentAt =
-      typeof row.sentAt === 'number' && Number.isFinite(row.sentAt) ? row.sentAt : undefined;
+    const url = httpUrl(row.url);
+    const sentAt = sentAtSeconds(row.sentAt);
+    if (!withinWindow(sentAt, nowMs)) continue;
     records.push({
       id,
-      title,
-      description,
-      url: httpUrl(row.url),
-      sentAt,
-      track: clipped(row.track, 40),
-      urgent: row.urgent === true,
+      action,
+      who: clipped(row.who, LABEL_MAX) ?? clipped(row.sender, LABEL_MAX) ?? '',
+      where: clipped(row.where, LABEL_MAX) ?? clipped(row.sourceName, LABEL_MAX) ?? '',
+      sourceKind: sourceKindOf(row.sourceKind ?? row.kind, url),
+      ...(sentAt !== undefined ? { sentAt } : {}),
+      ...(url ? { url } : {}),
+      lane,
     });
   }
 
   records.sort((a, b) => (b.sentAt ?? 0) - (a.sentAt ?? 0));
-  const cards: RadarHomeItem[] = records.slice(0, RADAR_CARDS_LIMIT).map((record) => ({
-    id: record.id,
-    title: record.title,
-    description: record.description,
-    ...(record.url ? { url: record.url } : {}),
-  }));
   const at = typeof obj.at === 'number' && Number.isFinite(obj.at) ? obj.at : undefined;
-  return at === undefined ? { cards } : { at, cards };
+  return at === undefined
+    ? { cards: records.slice(0, RADAR_CARDS_LIMIT) }
+    : { at, cards: records.slice(0, RADAR_CARDS_LIMIT) };
 }
 
-/**
- * 从一批机器信息里挑最新写入的一份 radarCards。
- * 没有写入过就返回空数组——卡片随之隐藏，不编造空内容。
- */
-export function pickRadarCards(machines: Iterable<unknown>): RadarHomeItem[] {
+export function pickRadarCards(machines: Iterable<unknown>, nowMs?: number): RadarHomeCard[] {
   let best: RadarCardsBoard | null = null;
   let bestKey = -1;
   for (const machine of machines) {
     if (!machine || typeof machine !== 'object') continue;
-    const parsed = parseRadarCards((machine as Record<string, unknown>)[RADAR_CARDS_META_KEY]);
+    const parsed = parseRadarCards(
+      (machine as Record<string, unknown>)[RADAR_CARDS_META_KEY],
+      nowMs
+    );
     if (!parsed) continue;
     const key = parsed.at ?? 0;
     if (key > bestKey) {

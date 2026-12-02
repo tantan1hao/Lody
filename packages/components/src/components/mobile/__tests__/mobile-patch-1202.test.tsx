@@ -14,6 +14,7 @@ import {
   mobileGreeting,
   mobileJiangongStatus,
   openMobileChatTab,
+  shanghaiHour,
 } from '../mobile-patch-1202';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../');
@@ -44,14 +45,13 @@ describe('mobile greeting by hour', () => {
     expect(mobileGreeting(4).title).toBe('晚上好');
   });
 
-  it('changes the subtitle with the same daypart', () => {
-    const titles = [5, 11, 13, 18].map((hour) => mobileGreeting(hour));
-    const subtitles = new Set(titles.map((item) => item.subtitle));
-    expect(subtitles.size).toBe(4);
-    for (const item of titles) {
-      expect(item.subtitle.length).toBeGreaterThan(0);
-      expect(item.subtitle).not.toBe(item.title);
-    }
+  it('keeps one line and follows Asia/Shanghai, not the device clock', () => {
+    expect(mobileGreeting(19)).toEqual({ title: '晚上好' });
+    expect(mobileGreeting(19)).not.toHaveProperty('subtitle');
+    expect(shanghaiHour(new Date('2026-12-02T11:00:00.000Z'))).toBe(19);
+    expect(mobileGreeting(shanghaiHour(new Date('2026-12-02T11:00:00.000Z'))).title).toBe('晚上好');
+    expect(shanghaiHour(new Date('2026-12-01T23:00:00.000Z'))).toBe(7);
+    expect(mobileGreeting(shanghaiHour(new Date('2026-12-01T23:00:00.000Z'))).title).toBe('早上好');
   });
 });
 

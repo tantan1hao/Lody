@@ -342,6 +342,7 @@ import {
 import { useComposerCycleCommands } from '@/hooks/use-composer-cycle-commands';
 import { chatScopeAtom, mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
 import { openMobileChatTab } from '@/components/mobile/mobile-patch-1202';
+import { resolveMainBrainSession } from '@/lib/main-brain-session';
 import {
   lodyConnectionUiStateAtom,
   lodyControlConnectionStateAtom,
@@ -916,6 +917,7 @@ function WorkspaceChatLanding({
   const {
     startSession,
     requestSessionDispatch,
+    addSessionHistory,
     setSessionPinned,
     archiveSession,
     restoreSession,
@@ -5404,6 +5406,45 @@ function WorkspaceChatLanding({
       showList: () => {},
     });
   }, [navigate, savedMainBrainSessionId, visibleActiveSessions, workspaceSlug]);
+  const handleHandRadarToBrain = useCallback(
+    (sentence: string) => {
+      const target = resolveMainBrainSession(visibleActiveSessions, savedMainBrainSessionId);
+      const text = sentence.trim();
+      if (!target || !userId || !text) return;
+      const inputBlocks = [{ type: 'text' as const, text }];
+      const inputConfig = buildSessionTurnInputConfig({
+        inputBlocks,
+        prompt: text,
+        cliType: target.cliType,
+        agentType: target.agentType,
+      });
+      const entry = buildPendingUserHistoryEntry({
+        userId,
+        inputBlocks,
+        timestamp: new Date(getServerNow()).toISOString(),
+        inputConfig,
+      });
+      if (!entry) return;
+      void addSessionHistory(target.id, entry, { dispatch: true })
+        .then(() =>
+          navigate({
+            to: '/$workspaceName/sessions/$sessionId',
+            params: { workspaceName: workspaceSlug, sessionId: target.id },
+          })
+        )
+        .catch((error: unknown) => {
+          console.error('Failed to hand radar item to main brain', error);
+        });
+    },
+    [
+      addSessionHistory,
+      navigate,
+      savedMainBrainSessionId,
+      userId,
+      visibleActiveSessions,
+      workspaceSlug,
+    ]
+  );
   const handleMobileHomeTabSelect = useCallback(
     (nextTab: MobileHomeTab) => {
       setSelectedMobileHomeTab(nextTab);
@@ -6385,14 +6426,7 @@ function WorkspaceChatLanding({
             !preSelectedContext && !preSelectedRepo && !preSelectedMachine && !preSelectedProject
           }
           actionOverview={
-            <MobileHomeDashboard
-              onBoardOpen={() => {
-                void navigate({
-                  to: '/$workspaceName/jiangong',
-                  params: { workspaceName: workspaceSlug },
-                });
-              }}
-            />
+            <MobileHomeDashboard onHandToBrain={handleHandRadarToBrain} />
           }
           workspace={mobileHomeWorkspace}
           workspaceOptions={mobileHomeWorkspaceOptions}
