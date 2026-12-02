@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +26,6 @@ const createSilentLogger = () => ({
 });
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
-const pnpmCommand = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 const packageRequire = createRequire(import.meta.url);
 const loroCliPackageJsonPath = packageRequire.resolve('@loro-dev/loro-cli/package.json');
 const loroCliPackageJson = packageRequire(loroCliPackageJsonPath) as {
@@ -38,54 +37,7 @@ const loroCliBinPath = path.join(
 );
 const runIntegrationTests = process.env.LODY_LORO_STREAMS_RPC_INTEGRATION === '1';
 
-const runCommand = async (command: string, args: string[], cwd: string): Promise<void> => {
-  const child = spawn(command, args, {
-    cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  let stderr = '';
-
-  child.stdout.on('data', (chunk: Buffer | string) => {
-    stdout += chunk.toString();
-  });
-  child.stderr.on('data', (chunk: Buffer | string) => {
-    stderr += chunk.toString();
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('exit', (code, signal) => {
-      if (code === 0) {
-        resolve();
-        return;
-      }
-      reject(
-        new Error(
-          `Command failed: ${command} ${args.join(' ')} (code=${code} signal=${signal}).\nstdout:\n${stdout}\nstderr:\n${stderr}`
-        )
-      );
-    });
-  });
-};
-
-const ensureLoroCliSqliteBinding = async (): Promise<void> => {
-  const cliRequire = createRequire(loroCliPackageJsonPath);
-  const betterSqlitePackageJsonPath = cliRequire.resolve('better-sqlite3/package.json');
-  const betterSqliteDir = path.dirname(betterSqlitePackageJsonPath);
-  const bindingPath = path.join(betterSqliteDir, 'build', 'Release', 'better_sqlite3.node');
-
-  try {
-    await access(bindingPath);
-    return;
-  } catch {
-    await runCommand(pnpmCommand, ['--dir', betterSqliteDir, 'run', 'install'], packageRoot);
-  }
-};
-
 const startLocalLoroDevServer = async (): Promise<LocalLoroDevServer> => {
-  await ensureLoroCliSqliteBinding();
-
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lody-loro-streams-rpc-'));
   const dbPath = path.join(tempDir, 'dev.sqlite');
   const child = spawn(

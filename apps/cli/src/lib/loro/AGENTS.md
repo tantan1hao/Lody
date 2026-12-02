@@ -58,3 +58,9 @@ cursor and one room cannot trigger a whole-repo flush.
 no remote cursors. A concurrent Streams peer may still depend on pruned ops.
 Hold SQLite exclusive access through replacement and vacuum, and replace
 session snapshots and their absorbed update rows in the same transaction.
+
+Register external history writes in the local remote sync outbox before
+mutating the document. If remote confirmation is missing, flush the history
+and index before unloading. The per-workspace outbox retries only queued rooms
+after a stable Streams connection, and clears an entry after Streams confirms
+the document and workspace index. An older replay cannot clear a newer entry.

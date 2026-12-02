@@ -872,31 +872,32 @@ export class LocalProjectHistorySyncService {
     });
     const lastMessageAt = resolveSourceUpdatedAtMs(info, getServerNow());
 
-    await sessionDoc.updateHistory((history) => {
-      const writeTimeDecision = decideHistoryConflictResolution({
-        externalHistory: latestExternalHistory,
-        importedTurnHashes: latestImportedTurnHashes,
-        materialized,
-        currentHistoryHashes: history.map(hashHistoryEntry),
-        currentHistoryHasPendingDispatch: hasPendingDispatchHistory(history),
+    const synced = await this.syncHistoryWrite(roomId, async () => {
+      await sessionDoc.updateHistory((history) => {
+        const writeTimeDecision = decideHistoryConflictResolution({
+          externalHistory: latestExternalHistory,
+          importedTurnHashes: latestImportedTurnHashes,
+          materialized,
+          currentHistoryHashes: history.map(hashHistoryEntry),
+          currentHistoryHasPendingDispatch: hasPendingDispatchHistory(history),
+        });
+        if (writeTimeDecision.status !== 'replace') {
+          const message =
+            writeTimeDecision.status === 'blocked'
+              ? formatHistoryConflictResolutionBlocker(writeTimeDecision)
+              : 'History conflict was already resolved before replacement.';
+          throw new Error(message);
+        }
+        return materialized.history;
       });
-      if (writeTimeDecision.status !== 'replace') {
-        const message =
-          writeTimeDecision.status === 'blocked'
-            ? formatHistoryConflictResolutionBlocker(writeTimeDecision)
-            : 'History conflict was already resolved before replacement.';
-        throw new Error(message);
-      }
-      return materialized.history;
+      await writeSessionImportedTurnHashes(sessionDoc, materialized.turnHashes);
+      await this.manager.repo.upsertDocMeta(roomId, {
+        origin: 'external-acp',
+        lastMessageAt,
+        externalHistory: nextExternalHistory,
+      } satisfies Partial<SessionMeta>);
+      return sessionDoc;
     });
-    await writeSessionImportedTurnHashes(sessionDoc, materialized.turnHashes);
-    await this.manager.repo.upsertDocMeta(roomId, {
-      origin: 'external-acp',
-      lastMessageAt,
-      externalHistory: nextExternalHistory,
-    } satisfies Partial<SessionMeta>);
-
-    const synced = await sessionDoc.waitUntilSynced();
     if (!synced) {
       throw new Error(
         `Replaced history for ${args.sessionId} did not confirm sync before timeout.`
@@ -1071,34 +1072,37 @@ export class LocalProjectHistorySyncService {
       }),
     };
 
-    try {
-      const sessionDoc = await this.manager.getOrCreateSessionDoc(sessionId);
-      await sessionDoc.updateHistory(() => args.materialized.history);
-      await writeSessionImportedTurnHashes(sessionDoc, args.materialized.turnHashes);
-      await this.manager.repo.upsertDocMeta(roomId, meta);
-      const synced = await sessionDoc.waitUntilSynced();
-      if (!synced) {
-        this.logger.warn(
-          `[${this.providerKey}-history-sync] Imported history for ${sessionId} did not ` +
-            'confirm remote sync before unload; it remains locally durable and will retry sync.'
-        );
-      }
-    } catch (error) {
-      await this.manager.repo.deleteDoc(roomId).catch((cleanupError) => {
-        this.logger.warn(
-          `[${this.providerKey}-history-sync] Failed to delete incomplete imported session ` +
-            `${sessionId}: ${formatErrorMessage(cleanupError)}`
-        );
-      });
-      await this.manager
-        .cleanSessionDoc(sessionId, { preserveStatus: true })
-        .catch((cleanupError) => {
+    const synced = await this.syncHistoryWrite(roomId, async () => {
+      try {
+        const sessionDoc = await this.manager.getOrCreateSessionDoc(sessionId);
+        await sessionDoc.updateHistory(() => args.materialized.history);
+        await writeSessionImportedTurnHashes(sessionDoc, args.materialized.turnHashes);
+        await this.manager.repo.upsertDocMeta(roomId, meta);
+        return sessionDoc;
+      } catch (error) {
+        await this.manager.repo.deleteDoc(roomId).catch((cleanupError) => {
           this.logger.warn(
-            `[${this.providerKey}-history-sync] Failed to unload incomplete imported session ` +
+            `[${this.providerKey}-history-sync] Failed to delete incomplete imported session ` +
               `${sessionId}: ${formatErrorMessage(cleanupError)}`
           );
         });
-      throw error;
+        await this.manager
+          .cleanSessionDoc(sessionId, { preserveStatus: true })
+          .catch((cleanupError) => {
+            this.logger.warn(
+              `[${this.providerKey}-history-sync] Failed to unload incomplete imported session ` +
+                `${sessionId}: ${formatErrorMessage(cleanupError)}`
+            );
+          });
+        throw error;
+      }
+    });
+    if (!synced) {
+      this.logger.warn(
+        `[${this.providerKey}-history-sync] Imported history for ${sessionId} did not ` +
+          'confirm remote sync before unload; it remains locally durable' +
+          (this.manager.remoteSyncOutbox ? ' and will retry sync.' : '.')
+      );
     }
     await this.manager
       .cleanSessionDoc(sessionId, { preserveStatus: true })
@@ -1109,6 +1113,23 @@ export class LocalProjectHistorySyncService {
         );
       });
     return { sessionId, meta };
+  }
+
+  private async syncHistoryWrite(
+    docId: string,
+    write: () => Promise<SessionDocument>,
+    options: { waitForRemote?: boolean } = {}
+  ): Promise<boolean> {
+    const outbox = this.manager.remoteSyncOutbox;
+    const writeAndConfirm = async () => {
+      const sessionDoc = await write();
+      if (options.waitForRemote === false) return false;
+      return (
+        (await sessionDoc.waitUntilSynced()) &&
+        (!outbox || (await this.manager.waitUntilMetaSynced({ reason: 'external-history' })))
+      );
+    };
+    return outbox ? await outbox.trackWrite(docId, writeAndConfirm) : await writeAndConfirm();
   }
 
   private async refreshExistingSession(args: {
@@ -1141,6 +1162,7 @@ export class LocalProjectHistorySyncService {
       userId: this.context.userId,
     });
     const sessionDoc = await this.manager.getOrCreateSessionDoc(args.existing.sessionId);
+    const roomId = getSessionRoomId(args.existing.sessionId);
     const importedTurnHashes = await readSessionImportedTurnHashes(sessionDoc, externalHistory);
 
     const replayDecision = decideHistoryRefresh({
@@ -1151,25 +1173,39 @@ export class LocalProjectHistorySyncService {
     });
 
     if (replayDecision.reason === 'digest_match') {
-      await writeSessionImportedTurnHashes(sessionDoc, materialized.turnHashes);
-      await this.manager.repo.upsertDocMeta(getSessionRoomId(args.existing.sessionId), {
-        origin: 'external-acp',
-        externalHistory: buildExternalHistoryMeta({
-          provider: this.provider,
-          sourceAcpSessionId: args.acpSessionId,
-          sourceUpdatedAt: args.info.updatedAt,
-          materialized,
-        }),
-      } satisfies Partial<SessionMeta>);
+      await this.syncHistoryWrite(
+        roomId,
+        async () => {
+          await writeSessionImportedTurnHashes(sessionDoc, materialized.turnHashes);
+          await this.manager.repo.upsertDocMeta(roomId, {
+            origin: 'external-acp',
+            externalHistory: buildExternalHistoryMeta({
+              provider: this.provider,
+              sourceAcpSessionId: args.acpSessionId,
+              sourceUpdatedAt: args.info.updatedAt,
+              materialized,
+            }),
+          } satisfies Partial<SessionMeta>);
+          return sessionDoc;
+        },
+        { waitForRemote: false }
+      );
       return 'skipped';
     }
 
     if (replayDecision.status === 'conflicted') {
-      await this.markConflict(
-        args.existing.sessionId,
-        args.info,
-        materialized,
-        replayDecision.reason
+      await this.syncHistoryWrite(
+        roomId,
+        async () => {
+          await this.markConflict(
+            args.existing.sessionId,
+            args.info,
+            materialized,
+            replayDecision.reason
+          );
+          return sessionDoc;
+        },
+        { waitForRemote: false }
       );
       return 'conflicted';
     }
@@ -1183,17 +1219,15 @@ export class LocalProjectHistorySyncService {
       currentHistoryHashes: currentHistory.map(hashHistoryEntry),
     });
     if (appendDecision.status === 'conflicted') {
-      await this.markConflict(
-        args.existing.sessionId,
-        args.info,
-        materialized,
-        appendDecision.reason
-      );
-      // Wait for the conflict marker to reach Streams before unloading the doc
-      // handle. If we unload too early, the conflict state can remain
-      // local-cache only and the user sees an "imported" session while other
-      // clients keep seeing the stale state.
-      const synced = await sessionDoc.waitUntilSynced();
+      const synced = await this.syncHistoryWrite(roomId, async () => {
+        await this.markConflict(
+          args.existing.sessionId,
+          args.info,
+          materialized,
+          appendDecision.reason
+        );
+        return sessionDoc;
+      });
       if (!synced) {
         this.logger.debug(
           `[${this.providerKey}-history-sync] Conflict marker for ${
@@ -1206,23 +1240,21 @@ export class LocalProjectHistorySyncService {
     }
 
     const suffix = materialized.history.slice(appendDecision.appendFromIndex);
-    await sessionDoc.updateHistory((history) => [...history, ...suffix]);
-    await writeSessionImportedTurnHashes(sessionDoc, materialized.turnHashes);
-    await this.manager.repo.upsertDocMeta(getSessionRoomId(args.existing.sessionId), {
-      origin: 'external-acp',
-      lastMessageAt: resolveSourceUpdatedAtMs(args.info, getServerNow()),
-      externalHistory: buildExternalHistoryMeta({
-        provider: this.provider,
-        sourceAcpSessionId: args.acpSessionId,
-        sourceUpdatedAt: args.info.updatedAt,
-        materialized,
-      }),
-    } satisfies Partial<SessionMeta>);
-    // Wait for the appended history and updated cursor to reach Streams before
-    // unloading. Otherwise the new turns may live only in this process's local
-    // cache, and a refresh from another client will see the prior cursor and
-    // think the import never happened.
-    const synced = await sessionDoc.waitUntilSynced();
+    const synced = await this.syncHistoryWrite(roomId, async () => {
+      await sessionDoc.updateHistory((history) => [...history, ...suffix]);
+      await writeSessionImportedTurnHashes(sessionDoc, materialized.turnHashes);
+      await this.manager.repo.upsertDocMeta(roomId, {
+        origin: 'external-acp',
+        lastMessageAt: resolveSourceUpdatedAtMs(args.info, getServerNow()),
+        externalHistory: buildExternalHistoryMeta({
+          provider: this.provider,
+          sourceAcpSessionId: args.acpSessionId,
+          sourceUpdatedAt: args.info.updatedAt,
+          materialized,
+        }),
+      } satisfies Partial<SessionMeta>);
+      return sessionDoc;
+    });
     if (!synced) {
       this.logger.debug(
         `[${this.providerKey}-history-sync] Appended history for ${

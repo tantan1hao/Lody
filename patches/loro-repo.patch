@@ -34,3 +34,287 @@ index 36afa6cc081db6f3d6b5073133cf9c8f209f92c2..7e2f66756d2d742b587f920a0dd06969
 +			this.metaPersister.start(version);
 +		}
 +	}
+diff --git a/dist/transport/streams.cjs b/dist/transport/streams.cjs
+--- a/dist/transport/streams.cjs
++++ b/dist/transport/streams.cjs
+@@ -333,2 +333,6 @@
+ 	connectionStatus = "disconnected";
++	// Track only live joins so a cached one-shot session cannot degrade health.
++	connectingSessions = new Set();
++	failedSessions = new Set();
++	closing = false;
+ 	connectionStatusListeners = /* @__PURE__ */ new Set();
+@@ -540,3 +544,4 @@
+ 		debug("connect requested");
+-		this.setConnectionStatus("connected");
++		this.closing = false;
++		this.recomputeConnectionStatus();
+ 	}
+@@ -544,2 +549,3 @@
+ 		debug("close requested");
++		this.closing = true;
+ 		let firstError;
+@@ -650,3 +656,3 @@
+ 	}
+-	async reconnect() {
++	async reconnect({ resetBackoff = false } = {}) {
+ 		debug("reconnect requested");
+@@ -654,2 +660,4 @@
+ 		const rejoinAttempts = [];
++		// An in-flight Streams retry owns its request and backoff.
++		const shouldRestart = (status) => shouldRejoinRoom(status) && (resetBackoff || status !== "reconnecting");
+ 		if (this.metaSession && !this.metaSession.closed) {
+@@ -657,3 +665,3 @@
+ 				const status = this.metaSession.subscription.status;
+-				if (shouldRejoinRoom(status)) {
++				if (shouldRestart(status)) {
+ 					debug("rejoin meta session", { status });
+@@ -670,3 +678,3 @@
+ 				const status = session.subscription.status;
+-				if (shouldRejoinRoom(status)) {
++				if (shouldRestart(status)) {
+ 					debug("rejoin doc session", {
+@@ -686,3 +694,3 @@
+ 				const status = session.subscription.status;
+-				if (shouldRejoinRoom(status)) {
++				if (shouldRestart(status)) {
+ 					debug("rejoin flock doc session", {
+@@ -745,3 +753,3 @@
+ 			debug("syncMeta completed");
+-			this.setConnectionStatus("connected");
++			this.recomputeConnectionStatus();
+ 			this.diagnose({
+@@ -860,3 +868,3 @@
+ 			debug("syncDoc completed", { docId });
+-			this.setConnectionStatus("connected");
++			this.recomputeConnectionStatus();
+ 			return { ok: true };
+@@ -972,3 +980,3 @@
+ 			debug("syncFlockDoc completed", { flockDocId });
+-			this.setConnectionStatus("connected");
++			this.recomputeConnectionStatus();
+ 			return { ok: true };
+@@ -1237,8 +1245,5 @@
+ 				if (session.closed || !options.isCurrent(session)) throw createSubscriptionClosedError();
+-				emitStatus(session.statusEmitter, "connecting");
+-				this.setConnectionStatus("connected");
++				this.setRoomStatus(session, "connecting");
+ 				const joinParams = { onStatusChange: (status) => {
+-					const s = mapStreamsStatus(status);
+-					emitStatus(session.statusEmitter, s);
+-					this.setConnectionStatus(mapConnectionStatus(s));
++					this.setRoomStatus(session, mapStreamsStatus(status));
+ 				} };
+@@ -1257,4 +1262,3 @@
+ 				session.lastJoinError = normalized;
+-				emitStatus(session.statusEmitter, "error");
+-				this.setConnectionStatus("disconnected");
++				this.setRoomStatus(session, "error");
+ 				throw normalized;
+@@ -1275,4 +1279,3 @@
+ 		const status = mapStreamsStatus(subscription.status);
+-		emitStatus(session.statusEmitter, status);
+-		this.setConnectionStatus(mapConnectionStatus(status));
++		this.setRoomStatus(session, status);
+ 		return subscription;
+@@ -1506,2 +1509,3 @@
+ 		})();
++		this.setRoomStatus(session, "disconnected");
+ 		return session.teardownPromise;
+@@ -1522,2 +1526,3 @@
+ 		})();
++		this.setRoomStatus(session, "disconnected");
+ 		return session.teardownPromise;
+@@ -1538,2 +1543,3 @@
+ 		})();
++		this.setRoomStatus(session, "disconnected");
+ 		return session.teardownPromise;
+@@ -1736,24 +1742,23 @@
+ 	}
++	setRoomStatus(session, status) {
++		const connectionStatus = mapConnectionStatus(status);
++		this.connectingSessions.delete(session);
++		this.failedSessions.delete(session);
++		if (!session.closed) {
++			if (connectionStatus === "connecting") this.connectingSessions.add(session);
++			if (connectionStatus === "disconnected") this.failedSessions.add(session);
++			emitStatus(session.statusEmitter, status);
++		}
++		this.recomputeConnectionStatus();
++	}
+ 	recomputeConnectionStatus() {
+-		this.setConnectionStatus(this.getConnectionStatusFromSessions());
++		if (!this.closing) this.setConnectionStatus(this.getConnectionStatusFromSessions());
+ 	}
+ 	getConnectionStatusFromSessions() {
+-		let hasConnectingSession = false;
+-		const visit = (session) => {
+-			if (!session || session.closed) return;
+-			const status = session.statusEmitter.status;
+-			if (status === "disconnected" || status === "error") return "disconnected";
+-			if (status === "connecting" || status === "reconnecting") hasConnectingSession = true;
+-		};
+-		const metaStatus = visit(this.metaSession);
+-		if (metaStatus) return metaStatus;
+-		for (const session of this.docSessions.values()) {
+-			const status = visit(session);
+-			if (status) return status;
+-		}
+-		for (const session of this.flockDocSessions.values()) {
+-			const status = visit(session);
+-			if (status) return status;
+-		}
+-		return hasConnectingSession ? "connecting" : "connected";
++		// The workspace meta room carries discovery and controls workspace availability.
++		if (this.metaSession && !this.metaSession.closed && this.metaSession.refCount > 0) {
++			return mapConnectionStatus(this.metaSession.statusEmitter.status);
++		}
++		if (this.failedSessions.size > 0) return "disconnected";
++		return this.connectingSessions.size > 0 ? "connecting" : "connected";
+ 	}
+diff --git a/dist/transport/streams.js b/dist/transport/streams.js
+--- a/dist/transport/streams.js
++++ b/dist/transport/streams.js
+@@ -327,2 +327,6 @@
+ 	connectionStatus = "disconnected";
++	// Track only live joins so a cached one-shot session cannot degrade health.
++	connectingSessions = new Set();
++	failedSessions = new Set();
++	closing = false;
+ 	connectionStatusListeners = /* @__PURE__ */ new Set();
+@@ -534,3 +538,4 @@
+ 		debug("connect requested");
+-		this.setConnectionStatus("connected");
++		this.closing = false;
++		this.recomputeConnectionStatus();
+ 	}
+@@ -538,2 +543,3 @@
+ 		debug("close requested");
++		this.closing = true;
+ 		let firstError;
+@@ -644,3 +650,3 @@
+ 	}
+-	async reconnect() {
++	async reconnect({ resetBackoff = false } = {}) {
+ 		debug("reconnect requested");
+@@ -648,2 +654,4 @@
+ 		const rejoinAttempts = [];
++		// An in-flight Streams retry owns its request and backoff.
++		const shouldRestart = (status) => shouldRejoinRoom(status) && (resetBackoff || status !== "reconnecting");
+ 		if (this.metaSession && !this.metaSession.closed) {
+@@ -651,3 +659,3 @@
+ 				const status = this.metaSession.subscription.status;
+-				if (shouldRejoinRoom(status)) {
++				if (shouldRestart(status)) {
+ 					debug("rejoin meta session", { status });
+@@ -664,3 +672,3 @@
+ 				const status = session.subscription.status;
+-				if (shouldRejoinRoom(status)) {
++				if (shouldRestart(status)) {
+ 					debug("rejoin doc session", {
+@@ -680,3 +688,3 @@
+ 				const status = session.subscription.status;
+-				if (shouldRejoinRoom(status)) {
++				if (shouldRestart(status)) {
+ 					debug("rejoin flock doc session", {
+@@ -739,3 +747,3 @@
+ 			debug("syncMeta completed");
+-			this.setConnectionStatus("connected");
++			this.recomputeConnectionStatus();
+ 			this.diagnose({
+@@ -854,3 +862,3 @@
+ 			debug("syncDoc completed", { docId });
+-			this.setConnectionStatus("connected");
++			this.recomputeConnectionStatus();
+ 			return { ok: true };
+@@ -966,3 +974,3 @@
+ 			debug("syncFlockDoc completed", { flockDocId });
+-			this.setConnectionStatus("connected");
++			this.recomputeConnectionStatus();
+ 			return { ok: true };
+@@ -1231,8 +1239,5 @@
+ 				if (session.closed || !options.isCurrent(session)) throw createSubscriptionClosedError();
+-				emitStatus(session.statusEmitter, "connecting");
+-				this.setConnectionStatus("connected");
++				this.setRoomStatus(session, "connecting");
+ 				const joinParams = { onStatusChange: (status) => {
+-					const s = mapStreamsStatus(status);
+-					emitStatus(session.statusEmitter, s);
+-					this.setConnectionStatus(mapConnectionStatus(s));
++					this.setRoomStatus(session, mapStreamsStatus(status));
+ 				} };
+@@ -1251,4 +1256,3 @@
+ 				session.lastJoinError = normalized;
+-				emitStatus(session.statusEmitter, "error");
+-				this.setConnectionStatus("disconnected");
++				this.setRoomStatus(session, "error");
+ 				throw normalized;
+@@ -1269,4 +1273,3 @@
+ 		const status = mapStreamsStatus(subscription.status);
+-		emitStatus(session.statusEmitter, status);
+-		this.setConnectionStatus(mapConnectionStatus(status));
++		this.setRoomStatus(session, status);
+ 		return subscription;
+@@ -1500,2 +1503,3 @@
+ 		})();
++		this.setRoomStatus(session, "disconnected");
+ 		return session.teardownPromise;
+@@ -1516,2 +1520,3 @@
+ 		})();
++		this.setRoomStatus(session, "disconnected");
+ 		return session.teardownPromise;
+@@ -1532,2 +1537,3 @@
+ 		})();
++		this.setRoomStatus(session, "disconnected");
+ 		return session.teardownPromise;
+@@ -1730,24 +1736,23 @@
+ 	}
++	setRoomStatus(session, status) {
++		const connectionStatus = mapConnectionStatus(status);
++		this.connectingSessions.delete(session);
++		this.failedSessions.delete(session);
++		if (!session.closed) {
++			if (connectionStatus === "connecting") this.connectingSessions.add(session);
++			if (connectionStatus === "disconnected") this.failedSessions.add(session);
++			emitStatus(session.statusEmitter, status);
++		}
++		this.recomputeConnectionStatus();
++	}
+ 	recomputeConnectionStatus() {
+-		this.setConnectionStatus(this.getConnectionStatusFromSessions());
++		if (!this.closing) this.setConnectionStatus(this.getConnectionStatusFromSessions());
+ 	}
+ 	getConnectionStatusFromSessions() {
+-		let hasConnectingSession = false;
+-		const visit = (session) => {
+-			if (!session || session.closed) return;
+-			const status = session.statusEmitter.status;
+-			if (status === "disconnected" || status === "error") return "disconnected";
+-			if (status === "connecting" || status === "reconnecting") hasConnectingSession = true;
+-		};
+-		const metaStatus = visit(this.metaSession);
+-		if (metaStatus) return metaStatus;
+-		for (const session of this.docSessions.values()) {
+-			const status = visit(session);
+-			if (status) return status;
+-		}
+-		for (const session of this.flockDocSessions.values()) {
+-			const status = visit(session);
+-			if (status) return status;
+-		}
+-		return hasConnectingSession ? "connecting" : "connected";
++		// The workspace meta room carries discovery and controls workspace availability.
++		if (this.metaSession && !this.metaSession.closed && this.metaSession.refCount > 0) {
++			return mapConnectionStatus(this.metaSession.statusEmitter.status);
++		}
++		if (this.failedSessions.size > 0) return "disconnected";
++		return this.connectingSessions.size > 0 ? "connecting" : "connected";
+ 	}
+diff --git a/dist/transport/streams.d.ts b/dist/transport/streams.d.ts
+--- a/dist/transport/streams.d.ts
++++ b/dist/transport/streams.d.ts
+@@ -375,3 +375,3 @@
+   onLatency(_listener: (latencyMs: number) => void): () => void;
+-  reconnect(): Promise<void>;
++  reconnect(options?: { resetBackoff?: boolean }): Promise<void>;
+   syncMeta(flock: Flock, options?: {
