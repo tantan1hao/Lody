@@ -22,6 +22,7 @@ import { reviewCommand } from './commands/review';
 import { githubCommand } from './commands/github';
 import { daemonCommand } from './commands/daemon';
 import { daemonRunnerCommand } from './commands/daemon-runner';
+import { dbCommand } from './commands/db';
 import { internalCommand } from './commands/internal';
 import { feedbackCommand } from './commands/feedback';
 import { mcpCommand } from './commands/mcp';
@@ -64,6 +65,7 @@ program.addCommand(reviewCommand);
 program.addCommand(githubCommand);
 program.addCommand(daemonCommand);
 program.addCommand(daemonRunnerCommand);
+program.addCommand(dbCommand);
 program.addCommand(internalCommand);
 program.addCommand(feedbackCommand);
 // Configure commander to show help when no arguments provided

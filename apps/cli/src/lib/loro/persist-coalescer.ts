@@ -1,43 +1,58 @@
 /**
- * Collapses a burst of persist requests into one flush per debounce window.
+ * Collapses a burst of persist requests into one batch per debounce window.
  *
- * The Streams transport asks the repo to persist once per remote sync event. Each
- * request used to run its own `repo.flush()`, which on a busy workspace measured
- * 3.6 flushes/second at ~61ms each — roughly 20% of a core spent re-flushing, and
- * long enough to starve the event loop the machine presence heartbeat rides on.
- *
- * A flush persists EVERYTHING pending, so N requests genuinely only need one. The
- * invariant that makes this safe: any request that arrives while a flush is in
- * flight is covered by the NEXT flush, which is always scheduled. Nothing is
- * dropped, and the rate is bounded without starving — unlike a plain trailing
- * debounce, a continuous stream of requests still gets a flush every
- * `debounceMs + flush duration`.
+ * Requests for the same key share a batch result. A request arriving while a
+ * batch is in flight goes into the next one, with its own result.
  */
-export type PersistCoalescerOptions<Reason extends string> = {
+export type PersistCoalescerOptions<Reason> = {
   readonly debounceMs: number;
-  /** Runs one flush covering every reason accumulated so far. */
-  readonly flush: (reasons: readonly Reason[]) => Promise<void>;
+  /** Runs one batch and optionally reports failures specific to individual requests. */
+  readonly flush: (reasons: readonly Reason[]) => Promise<void | ReadonlyMap<Reason, unknown>>;
   readonly onError?: (error: unknown, reasons: readonly Reason[]) => void;
   readonly setTimer?: (callback: () => void, delayMs: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
 };
 
-export class PersistCoalescer<Reason extends string> {
-  private readonly pending = new Set<Reason>();
+const createBarrier = () => {
+  let complete: (() => void) | undefined;
+  let fail: ((error: unknown) => void) | undefined;
+  const promise = new Promise<void>((resolve, reject) => {
+    complete = resolve;
+    fail = reject;
+  });
+  return {
+    promise,
+    resolve: () => complete?.(),
+    reject: (error: unknown) => fail?.(error),
+  };
+};
+
+export class PersistCoalescer<Reason> {
+  private pending = new Map<Reason, ReturnType<typeof createBarrier> | null>();
   private timer: unknown = null;
-  private running = false;
+  private running: Promise<void> | null = null;
 
   constructor(private readonly options: PersistCoalescerOptions<Reason>) {}
 
   /** Request a flush. Returns immediately; the flush runs on the debounce edge. */
   request(reason: Reason): void {
-    this.pending.add(reason);
+    if (!this.pending.has(reason)) {
+      this.pending.set(reason, null);
+    }
     this.pump();
+  }
+
+  /** Resolve only after the batch covering this request was persisted. */
+  requestAndWait(reason: Reason): Promise<void> {
+    const barrier = this.pending.get(reason) ?? createBarrier();
+    this.pending.set(reason, barrier);
+    this.pump();
+    return barrier.promise;
   }
 
   /** True while a flush is in flight or one is scheduled. */
   get busy(): boolean {
-    return this.running || this.timer !== null || this.pending.size > 0;
+    return this.running !== null || this.timer !== null || this.pending.size > 0;
   }
 
   /**
@@ -45,13 +60,18 @@ export class PersistCoalescer<Reason extends string> {
    * Used on teardown, so a pending window cannot swallow the last persist.
    */
   async flushNow(): Promise<void> {
-    this.cancelTimer();
-    await this.drain();
+    while (this.running || this.pending.size > 0) {
+      this.cancelTimer();
+      await (this.running ?? this.drain());
+    }
   }
 
   /** Drop any scheduled flush without running it. */
   cancel(): void {
     this.cancelTimer();
+    for (const barrier of this.pending.values()) {
+      barrier?.reject(new Error('Scheduled persist was cancelled'));
+    }
     this.pending.clear();
   }
 
@@ -68,13 +88,7 @@ export class PersistCoalescer<Reason extends string> {
     if (this.timer !== null || this.running || this.pending.size === 0) {
       return;
     }
-    const set =
-      this.options.setTimer ??
-      ((callback: () => void, delayMs: number) => {
-        const handle = setTimeout(callback, delayMs);
-        handle.unref?.();
-        return handle;
-      });
+    const set = this.options.setTimer ?? setTimeout;
     this.timer = set(() => {
       this.timer = null;
       void this.drain();
@@ -85,18 +99,35 @@ export class PersistCoalescer<Reason extends string> {
     if (this.running || this.pending.size === 0) {
       return;
     }
-    const reasons = [...this.pending].sort();
-    this.pending.clear();
-    this.running = true;
+    const pending = this.pending;
+    this.pending = new Map();
+    const reasons = [...pending.keys()];
+    if (reasons.every((reason) => typeof reason === 'string')) {
+      reasons.sort();
+    }
+    const completion = createBarrier();
+    this.running = completion.promise;
     try {
-      await this.options.flush(reasons);
+      const failures = await this.options.flush(reasons);
+      for (const [reason, barrier] of pending) {
+        if (failures?.has(reason)) {
+          const error = failures.get(reason);
+          barrier?.reject(error);
+          this.options.onError?.(error, [reason]);
+        } else {
+          barrier?.resolve();
+        }
+      }
     } catch (error) {
+      for (const barrier of pending.values()) {
+        barrier?.reject(error);
+      }
       this.options.onError?.(error, reasons);
     } finally {
-      this.running = false;
+      this.running = null;
+      completion.resolve();
+      // A steady stream gets a fresh window between flushes.
+      this.pump();
     }
-    // Requests that landed during the flush open a fresh window rather than
-    // running back-to-back, so a steady stream cannot pin the event loop.
-    this.pump();
   }
 }

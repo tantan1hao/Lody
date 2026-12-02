@@ -11,6 +11,7 @@ import {
   type WorkspaceId,
 } from '@lody/shared';
 import { StreamsTransportAdapter } from 'loro-repo/transport/streams';
+import type { LoroRepo } from 'loro-repo';
 import type { Logger } from '@/utils/logger';
 import type { LoroStreamsTokenProvider } from '@lody/platform';
 import { getCliPlatformKind } from '@/lib/cli-platform';
@@ -28,9 +29,9 @@ export async function createCliStreamsTransport(args: {
   tokenProvider: LoroStreamsTokenProvider;
   remoteCursorStore: RemoteCursorStore<JsonObject>;
   logger: Logger;
-  onPersistDoc: () => Promise<void>;
+  onPersistDoc: LoroRepo['persistDocNow'];
   onPersistMeta: () => Promise<void>;
-  onPersistFlockDoc: () => Promise<void>;
+  onPersistFlockDoc: LoroRepo['persistFlockDocNow'];
 }): Promise<CliStreamsTransport> {
   const tokenProvider = args.tokenProvider;
   const gatewayBaseUrl = await prepareCliStreamsGatewayBaseUrl(tokenProvider);
@@ -56,10 +57,7 @@ export async function createCliStreamsTransport(args: {
       reconnectConfig:
         getCliPlatformKind() === 'self-hosted'
           ? {
-              connectTimeoutMs: readTimeoutEnv(
-                'LODY_LORO_STREAMS_CONNECT_TIMEOUT_MS',
-                120_000
-              ),
+              connectTimeoutMs: readTimeoutEnv('LODY_LORO_STREAMS_CONNECT_TIMEOUT_MS', 120_000),
             }
           : undefined,
       snapshotUpload: {

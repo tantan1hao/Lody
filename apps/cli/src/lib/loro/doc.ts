@@ -237,7 +237,7 @@ class ProxiedWebSocket extends WebSocketOriginal {
 
 (globalThis as unknown as GlobalWithWebSocket).WebSocket = ProxiedWebSocket;
 
-import { PersistCoalescer } from './persist-coalescer';
+import { RemoteSyncPersister } from './remote-sync-persister';
 import { readTimeoutEnv, withTimeout } from './timeout-utils';
 import { ConcurrentQueue } from '../concurrent-queue';
 import type { CliSqliteRepoStore } from './sqlite-repo-store';
@@ -274,12 +274,7 @@ export interface LoroDocumentManagerOptions {
 }
 
 export type LoroRepoPersistReason =
-  | 'remote-doc-sync'
-  | 'remote-meta-sync'
-  | 'remote-flock-sync'
   | 'session-local-base-ref'
-  /** One flush standing in for several remote sync events; see `scheduleRemoteSyncPersist`. */
-  | 'remote-sync-coalesced'
   | 'session-fork-prepare'
   | 'session-fork-commit'
   | 'session-fork-rollback'
@@ -311,6 +306,7 @@ export class LoroDocumentManager {
   private remoteStreamsStatusUnsubscribe: (() => void) | null = null;
   private remoteTransportOpQueue: Promise<unknown> = Promise.resolve();
   private readonly streamsTokens: CloudStreamsTokenPort | null;
+  private readonly remoteSyncPersist: RemoteSyncPersister;
   public readonly cloudBilling: CloudBillingPort | null;
 
   static async create(
@@ -468,6 +464,15 @@ export class LoroDocumentManager {
     this.workspaceId = options.workspaceId;
     this.userId = options.userId;
     this.logger = options.logger;
+    this.remoteSyncPersist = new RemoteSyncPersister(this.repo, {
+      // Streams waits for the batch before advancing a remote cursor.
+      debounceMs: readTimeoutEnv('LODY_LORO_REMOTE_PERSIST_DEBOUNCE_MS', 250),
+      onError: (error, reasons) => {
+        this.logger.debug(
+          `[${this.workspaceId}] Remote sync persist failed (reason=${reasons.join(', ')}): ${formatErrorMessage(error)}`
+        );
+      },
+    });
     this.localLoroDataPlaneServer = options.localLoroDataPlaneServer ?? null;
     this.sqliteRepoStore = options.sqliteRepoStore ?? null;
     this.remoteStreamsAttached = options.remoteStreamsAttached ?? false;
@@ -564,18 +569,10 @@ export class LoroDocumentManager {
       tokenProvider: this.streamsTokens.createTokenProvider({ workspaceId: this.workspaceId }),
       remoteCursorStore: this.sqliteRepoStore.remoteCursorStore,
       logger: this.logger,
-      // These resolve as soon as the flush is SCHEDULED, not once it has run —
-      // the transport must not block on local persistence. See
-      // `scheduleRemoteSyncPersist`.
-      onPersistDoc: async () => {
-        this.scheduleRemoteSyncPersist('remote-doc-sync');
-      },
-      onPersistMeta: async () => {
-        this.scheduleRemoteSyncPersist('remote-meta-sync');
-      },
-      onPersistFlockDoc: async () => {
-        this.scheduleRemoteSyncPersist('remote-flock-sync');
-      },
+      onPersistDoc: (docId, doc) => this.remoteSyncPersist.persistDoc(docId, doc),
+      onPersistMeta: () => this.remoteSyncPersist.persistMeta(),
+      onPersistFlockDoc: (flockDocId, flock) =>
+        this.remoteSyncPersist.persistFlock(flockDocId, flock),
     });
     installStreamsDiagnostics(this.logger);
     const detachStreamsTransportStatusListener = streamsTransport.adapter.onStatusChange(
@@ -702,40 +699,6 @@ export class LoroDocumentManager {
         Date.now() - startedAt
       }ms)`
     );
-  }
-
-  /**
-   * Coalesces the Streams transport's per-sync-event persist requests; see
-   * {@link PersistCoalescer}. Callers that need a real durability barrier
-   * (session fork) keep calling `persistPendingChanges` directly.
-   */
-  private readonly remoteSyncPersist = new PersistCoalescer<LoroRepoPersistReason>({
-    debounceMs: readTimeoutEnv('LODY_LORO_REMOTE_PERSIST_DEBOUNCE_MS', 2_000),
-    flush: async (reasons) => {
-      const single = reasons.length === 1 ? reasons[0] : undefined;
-      if (!single) {
-        this.logger.debug(
-          `[${this.workspaceId}] Coalescing ${reasons.length} remote sync persists: ${reasons.join(', ')}`
-        );
-      }
-      await this.persistPendingChanges(single ?? 'remote-sync-coalesced');
-    },
-    onError: (error) => {
-      this.logger.debug(
-        `[${this.workspaceId}] Coalesced remote-sync flush failed: ${formatErrorMessage(error)}`
-      );
-    },
-  });
-
-  /**
-   * Ask for a local persist after a remote sync event.
-   *
-   * Deliberately not awaited by the transport callbacks: this is a local durability
-   * barrier, not a correctness one — the data is already in the in-memory CRDT and,
-   * being remote in origin, still in the cloud too.
-   */
-  private scheduleRemoteSyncPersist(reason: LoroRepoPersistReason): void {
-    this.remoteSyncPersist.request(reason);
   }
 
   /**
@@ -976,7 +939,7 @@ export class LoroDocumentManager {
   }
 
   private async destroyRepo(options: { fast?: boolean }): Promise<void> {
-    const repoDestroyPromise = this.repo.destroy();
+    const repoDestroyPromise = this.remoteSyncPersist.close().then(() => this.repo.destroy());
     if (!options.fast) {
       await repoDestroyPromise;
       return;
@@ -1608,8 +1571,6 @@ export class LoroDocumentManager {
     this.machineExistenceWatcher = null;
     this.remoteStreamsStatusUnsubscribe?.();
     this.remoteStreamsStatusUnsubscribe = null;
-    // A coalesced flush may still be waiting out its debounce window.
-    await this.remoteSyncPersist.flushNow();
     await this.destroyRepo({ fast: options.fast });
   }
 

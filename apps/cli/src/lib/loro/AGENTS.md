@@ -49,3 +49,12 @@ The dispatch watcher learned this the hard way — twice (reconnect-triggered
 bootstrap scans fanning out over every owned room). Its current contract,
 "session metadata is the activation index", is documented in
 `../../session/AGENTS.md` and applies to any new module that enumerates rooms.
+
+Streams cursor saves wait for the requested replica's durable write. Batch
+those requests by replica identity so a stale replica cannot advance its
+cursor and one room cannot trigger a whole-repo flush.
+
+`lody db compact` may prune history only in offline local installations with
+no remote cursors. A concurrent Streams peer may still depend on pruned ops.
+Hold SQLite exclusive access through replacement and vacuum, and replace
+session snapshots and their absorbed update rows in the same transaction.

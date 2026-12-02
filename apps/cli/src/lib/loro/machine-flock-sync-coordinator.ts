@@ -37,8 +37,7 @@ type MachineFlockSyncState = {
   healAwaitingVerification: boolean;
   consecutiveHealFailures: number;
   healInFlight: Promise<void> | null;
-  // Same-doc rebuilds wait until this time. markDirty syncs immediately, so
-  // the retry timer alone does not stop a tight rebuild loop.
+  // Same-doc rebuilds wait until this time.
   nextRebuildAtMs: number;
 };
 
@@ -141,7 +140,9 @@ export class MachineFlockSyncCoordinator {
 
   ensureJoined(machineId: MachineId, options: { reason?: string } = {}): Promise<void> {
     const state = this.getState(machineId);
-    return this.ensureStateJoined(state, options.reason ?? 'ensure-joined');
+    return state.retryTimer
+      ? Promise.resolve()
+      : this.ensureStateJoined(state, options.reason ?? 'ensure-joined');
   }
 
   markDirty(machineId: MachineId, options: MachineFlockSyncRequestOptions = {}): void {
@@ -152,18 +153,7 @@ export class MachineFlockSyncCoordinator {
     const state = this.getState(machineId);
     state.dirty = true;
     state.dirtyVersion += 1;
-    if (options.resetBackoff) {
-      state.retryAttempt = 0;
-    }
-
     const reason = options.reason ?? 'dirty';
-    void this.ensureStateJoined(state, `dirty:${reason}`).catch((error: unknown) => {
-      this.logger.debug(
-        `[${this.workspaceId}] Machine Flock room join failed before background sync (machine=${machineId} reason=${reason}): ${formatErrorMessage(
-          error
-        )}`
-      );
-    });
     void this.syncNow(machineId, {
       ...options,
       reason,
@@ -183,6 +173,9 @@ export class MachineFlockSyncCoordinator {
     if (state.activeSync) {
       return await state.activeSync;
     }
+    if (state.retryTimer) {
+      return false;
+    }
 
     state.activeSync = this.syncStateNow(state, options).finally(() => {
       state.activeSync = null;
@@ -196,15 +189,12 @@ export class MachineFlockSyncCoordinator {
     }
 
     for (const state of this.states.values()) {
-      if (!state.dirty) {
+      if (!state.dirty || state.retryTimer) {
         continue;
       }
-      this.clearRetryTimer(state);
-      state.retryAttempt = 0;
       void this.syncNow(state.machineId, {
         reason,
         scheduleRetry: true,
-        resetBackoff: true,
       });
     }
   }
@@ -237,8 +227,6 @@ export class MachineFlockSyncCoordinator {
     if (options.resetBackoff) {
       state.retryAttempt = 0;
     }
-    this.clearRetryTimer(state);
-
     try {
       await this.ensureStateJoined(state, `sync:${reason}`);
     } catch (error) {
@@ -279,17 +267,23 @@ export class MachineFlockSyncCoordinator {
           await this.handleFrozenAppendFailure(state, reason, 'report');
           return false;
         }
-        if (attempted && (options.scheduleRetry ?? true)) {
-          this.scheduleRetry(state, reason, false);
+        if (!attempted) {
+          this.clearRetryTimer(state);
+        } else if (options.scheduleRetry ?? true) {
+          this.scheduleRetry(state, reason);
         }
         return false;
       }
       this.noteHealVerified(state, reason);
-      if (state.dirtyVersion === syncVersion) {
-        state.dirty = false;
+      // A room error during sync already scheduled recovery. A one-shot
+      // confirmation does not restore that subscription or end its backoff.
+      if (!state.retryTimer) {
         state.retryAttempt = 0;
-      } else if (state.dirty) {
-        this.scheduleRetry(state, `${reason}:new-writes`, true);
+        if (state.dirtyVersion === syncVersion) {
+          state.dirty = false;
+        } else if (state.dirty) {
+          this.scheduleRetry(state, `${reason}:new-writes`);
+        }
       }
       this.logger.debug(
         `[${this.workspaceId}] Machine Flock doc synced (machine=${state.machineId} reason=${reason})`
@@ -308,7 +302,7 @@ export class MachineFlockSyncCoordinator {
       }
       if (options.scheduleRetry ?? true) {
         state.dirty = true;
-        this.scheduleRetry(state, reason, false);
+        this.scheduleRetry(state, reason);
       }
       return false;
     }
@@ -327,7 +321,7 @@ export class MachineFlockSyncCoordinator {
     this.healStats.detected += 1;
     const now = Date.now();
     if (now < state.nextRebuildAtMs) {
-      this.scheduleRetry(state, `selfheal-backoff:${reason}`, false, state.nextRebuildAtMs - now);
+      this.scheduleRetry(state, `selfheal-backoff:${reason}`, state.nextRebuildAtMs - now);
       return;
     }
     if (state.healAwaitingVerification) {
@@ -336,7 +330,7 @@ export class MachineFlockSyncCoordinator {
     }
     if (state.consecutiveHealFailures >= FROZEN_APPEND_SELF_HEAL_MAX_CONSECUTIVE_FAILURES) {
       this.maybeEscalate(state);
-      this.scheduleRetry(state, `selfheal-exhausted:${reason}`, false);
+      this.scheduleRetry(state, `selfheal-exhausted:${reason}`);
       return;
     }
     this.logger.warn(
@@ -383,9 +377,10 @@ export class MachineFlockSyncCoordinator {
     return computeLoroReconnectDelayMs(attempt, {
       baseDelayMs:
         this.retryBaseDelayMs ??
-        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_BASE_DELAY_MS', 1_000),
+        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_BASE_DELAY_MS', 5_000),
       maxDelayMs:
-        this.retryMaxDelayMs ?? readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
+        this.retryMaxDelayMs ??
+        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
       random: this.random,
     });
   }
@@ -395,7 +390,7 @@ export class MachineFlockSyncCoordinator {
     const delayMs = this.retryDelayMs(state.retryAttempt);
     state.retryAttempt += 1;
     state.nextRebuildAtMs = Date.now() + delayMs;
-    this.scheduleRetry(state, reason, false, delayMs);
+    this.scheduleRetry(state, reason, delayMs);
   }
 
   private noteHealVerified(state: MachineFlockSyncState, reason: string): void {
@@ -543,9 +538,8 @@ export class MachineFlockSyncCoordinator {
       `[${this.workspaceId}] Machine Flock room became ${status}; will rejoin before the next sync (machine=${state.machineId})`
     );
     this.releaseRoomSubscription(state, sub);
-    if (state.dirty) {
-      this.scheduleRetry(state, `room-${status}`, false);
-    }
+    state.dirty = true;
+    this.scheduleRetry(state, `room-${status}`);
   }
 
   private releaseRoomSubscription(
@@ -566,16 +560,9 @@ export class MachineFlockSyncCoordinator {
   private scheduleRetry(
     state: MachineFlockSyncState,
     reason: string,
-    resetBackoff: boolean,
     delayOverrideMs?: number
   ): void {
-    if (this.cleanedUp || !state.dirty) {
-      return;
-    }
-    if (resetBackoff) {
-      state.retryAttempt = 0;
-    }
-    if (state.retryTimer) {
+    if (this.cleanedUp || !state.dirty || state.retryTimer) {
       return;
     }
 
@@ -583,7 +570,10 @@ export class MachineFlockSyncCoordinator {
     if (delayOverrideMs === undefined) {
       state.retryAttempt += 1;
     }
-    state.retryTimer = setTimeout(() => {
+    const run = () => {
+      if (state.retryTimer !== timer) {
+        return;
+      }
       state.retryTimer = null;
       if (this.cleanedUp || !state.dirty) {
         return;
@@ -592,7 +582,18 @@ export class MachineFlockSyncCoordinator {
         reason: `retry:${reason}`,
         scheduleRetry: true,
       });
+    };
+    const timer = setTimeout(() => {
+      // If a room errored during a one-shot sync, let that sync settle before
+      // consuming the retry. Otherwise syncNow just returns the old attempt.
+      if (state.activeSync) {
+        void state.activeSync.then(run, run);
+      } else {
+        run();
+      }
     }, delayMs);
+    state.retryTimer = timer;
+    timer.unref?.();
     this.logger.debug(
       `[${this.workspaceId}] Scheduled Machine Flock doc sync retry in ${delayMs}ms (machine=${state.machineId} reason=${reason})`
     );
