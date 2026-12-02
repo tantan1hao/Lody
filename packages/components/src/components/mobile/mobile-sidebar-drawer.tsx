@@ -493,8 +493,9 @@ export function MobileSidebarDrawer({
       <div
         className={cn(
           'pointer-events-none absolute inset-0 z-40 overflow-hidden',
-          isInteractive ? 'pointer-events-auto visible' : isPresent ? 'visible' : 'invisible'
+          isInteractive ? 'pointer-events-auto visible' : isPresent ? 'visible' : 'hidden'
         )}
+        data-sidebar-drawer-closed={isPresent ? undefined : ''}
         role={isInteractive ? 'dialog' : undefined}
         aria-modal={isInteractive ? true : undefined}
         aria-label={isInteractive ? t('sidebar.navigationMenu', 'Navigation Menu') : undefined}

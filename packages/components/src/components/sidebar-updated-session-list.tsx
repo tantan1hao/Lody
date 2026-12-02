@@ -1,3 +1,4 @@
+import { SidebarSessionWindow } from './sidebar-session-window';
 import {
   memo,
   useCallback,
@@ -16,7 +17,6 @@ import {
 import {
   applySavedSessionOrder,
   sessionOrderTouchesIds,
-  sidebarSessionSortableId,
 } from '@/lib/sidebar-session-order';
 import {
   SessionRowReorderHandle,
@@ -24,7 +24,7 @@ import {
   clientPointFromSessionDragEnd,
   sidebarSessionCollision,
 } from '@/components/sidebar-session-reorder-row';
-import type { SessionListSessionMove } from '@/components/session-list';
+import { shallowEqualExceptKeys, type SessionListSessionMove } from '@/components/session-list';
 import {
   DndContext,
   type DragEndEvent,
@@ -35,9 +35,7 @@ import {
   useSensors,
 } from '@dnd-kit/core';
 import {
-  SortableContext,
   sortableKeyboardCoordinates,
-  verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import {
   Archive,
@@ -69,6 +67,8 @@ import { Skeleton } from '@/ui/skeleton';
 import { SwipeActionRow } from '@/components/shared/swipe-action-row';
 import {
   SessionOpenedByTreeRow,
+  sidebarRowDataEqual,
+  sidebarTreeGeometryEqual,
   SessionPrIcon,
   SessionMergeablePill,
   SessionRowAuthorAvatar,
@@ -80,7 +80,6 @@ import {
   SessionRowOpenedByMenuItems,
   buildSessionRowOpenedByTreeSlot,
   type SidebarRowKind,
-  type SessionRowOpenedByTreeSlot,
 } from '@/components/sidebar-row-shared';
 import {
   sidebarCollapsedOpenedBySessionsAtom,
@@ -571,7 +570,7 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
   const reorderSessionLabel = t('sessions.sidebar.reorder', 'Reorder session');
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, scrollBehavior: 'auto' })
   );
   const handleDragStart = useCallback((event: DragStartEvent) => {
     if (event.active.data.current?.type !== 'session') return;
@@ -687,19 +686,12 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
               />
               {!collapsed ? (
                 <div className="flex flex-col gap-px">
-                  <SortableContext
-                    items={visibleNodes
-                      .filter((node) => node.depth === 0)
-                      .map((node) => sidebarSessionSortableId(node.item.id))}
-                    strategy={verticalListSortingStrategy}
+                  <SidebarSessionWindow
+                    nodes={visibleNodes}
+                    rowPitch={35}
+                    selectedId={isMobile ? null : selectedItemId}
                   >
-                  {visibleNodes.map((node) => {
-                    const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () =>
-                      handleToggleOpenedBySessions(node.item.id)
-                    );
-                    const reorderRootIds = visibleNodes
-                      .filter((visible) => visible.depth === 0)
-                      .map((visible) => visible.item.id);
+                    {(node, reorderRootIds) => {
                     const canReorderThisRow =
                       canReorderSessions &&
                       node.depth === 0 &&
@@ -712,7 +704,7 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
                         gutter={showTreeGutter}
                       >
                         <UpdatedItemRow
-                          item={node.item}
+                          node={node}
                           now={now}
                           selected={node.item.id === selectedItemId}
                           isMobile={isMobile}
@@ -726,7 +718,7 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
                           onShareWithTeam={onShareItemWithTeam}
                           onOpenPullRequest={onOpenPullRequest}
                           onBeginRename={beginRename}
-                          openedByTree={openedByTree}
+                          onToggleOpenedBySessions={handleToggleOpenedBySessions}
                           contextMenuLabels={contextMenuLabels}
                           archiveTooltipLabel={archiveLabels.tooltip}
                           archiveActionLabel={archiveLabels.action}
@@ -749,8 +741,8 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
                         {treeRow}
                       </SortableSessionTreeRow>
                     );
-                  })}
-                  </SortableContext>
+                  }}
+                  </SidebarSessionWindow>
                   {showToggleFullList ? (
                     <button
                       type="button"
@@ -790,7 +782,7 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
 SidebarUpdatedSessionList.displayName = 'SidebarUpdatedSessionList';
 
 type UpdatedItemRowProps = {
-  item: SidebarUpdatedItem;
+  node: OpenedBySessionTreeNode<SidebarUpdatedItem>;
   now: Date;
   selected: boolean;
   isMobile: boolean;
@@ -804,7 +796,7 @@ type UpdatedItemRowProps = {
   onShareWithTeam?: (id: string) => void;
   onOpenPullRequest?: (request: SessionListPullRequestOpen) => void;
   onBeginRename: (id: string, currentTitle: string) => void;
-  openedByTree?: SessionRowOpenedByTreeSlot;
+  onToggleOpenedBySessions: (id: string) => void;
   contextMenuLabels: SidebarUpdatedContextMenuLabels;
   archiveTooltipLabel: string;
   archiveActionLabel: string;
@@ -812,8 +804,10 @@ type UpdatedItemRowProps = {
   html5MentionDrag?: boolean;
 };
 
+const UPDATED_ROW_DATA_PROPS: ReadonlySet<string> = new Set(['node']);
+
 const UpdatedItemRow = memo(function UpdatedItemRow({
-  item,
+  node,
   now,
   selected,
   isMobile,
@@ -827,13 +821,18 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
   onShareWithTeam,
   onOpenPullRequest,
   onBeginRename,
-  openedByTree,
+  onToggleOpenedBySessions,
   contextMenuLabels,
   archiveTooltipLabel,
   archiveActionLabel,
   archiveConfirmLabel,
   html5MentionDrag = true,
 }: UpdatedItemRowProps) {
+  const { t } = useTranslation();
+  const { item } = node;
+  const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () =>
+    onToggleOpenedBySessions(node.id)
+  );
   const showSelectedState = selected;
   const useAnchor = typeof href === 'string' && href.length > 0;
   // Mobile keeps a right-edge relative time (no hover info card on touch).
@@ -956,13 +955,6 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
 
   const row = (
     <div
-      ref={(el) => {
-        if (el && showSelectedState) {
-          requestAnimationFrame(() => {
-            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          });
-        }
-      }}
       role={!useAnchor && onSelect ? 'button' : undefined}
       tabIndex={!useAnchor && onSelect ? 0 : undefined}
       data-sidebar-updated-id={item.id}
@@ -1297,6 +1289,10 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
       {menuRow}
     </SessionInfoHoverCard>
   );
-});
+}, (previous, next) =>
+  shallowEqualExceptKeys(previous, next, UPDATED_ROW_DATA_PROPS) &&
+  sidebarTreeGeometryEqual(previous.node, next.node) &&
+  sidebarRowDataEqual(previous.node.item, next.node.item)
+);
 
 UpdatedItemRow.displayName = 'UpdatedItemRow';

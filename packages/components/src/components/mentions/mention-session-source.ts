@@ -294,7 +294,7 @@ export function rememberSessionMentionSlugs(items: readonly SessionMentionItem[]
  * the sidebar-row projection, which deliberately hides child tabs.
  */
 export function useSessionMentionItems(currentSessionId?: string | null): SessionMentionItem[] {
-  const { allActiveSessions } = useVisibleSessionMetas();
+  const { allActiveSessions } = useVisibleSessionMetas({ includeBackgroundMeta: false });
   const items = React.useMemo(
     () => buildSessionMentionItems(allActiveSessions, currentSessionId),
     [currentSessionId, allActiveSessions]

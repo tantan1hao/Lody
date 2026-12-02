@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { PrStatus, SessionPullRequestCiState } from '@lody/shared';
 import { cn } from '@/lib/utils';
+import type { OpenedBySessionTreeNode } from '@/lib/session-opened-by-tree';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ui/tooltip';
 import { ContextMenuItem, ContextMenuSeparator } from '@/ui/context-menu';
 import { PR_STATUS_META } from '@/components/sessions/pull-request-badge';
@@ -300,6 +301,37 @@ export type SessionRowOpenedByTreeSlot =
       kind: 'child';
       isLastChild: boolean;
     };
+
+export function sidebarRowDataEqual<T extends object>(left: T, right: T): boolean {
+  if (left === right) return true;
+  const keys = Object.keys(left) as (keyof T)[];
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => {
+      if (!Object.hasOwn(right, key)) return false;
+      const a = left[key];
+      const b = right[key];
+      if (Object.is(a, b)) return true;
+      if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+      const fields = Object.keys(a) as (keyof typeof a)[];
+      return fields.length === Object.keys(b).length &&
+        fields.every((field) => Object.hasOwn(b, field) && Object.is(a[field], b[field as keyof typeof b]));
+    })
+  );
+}
+
+export function sidebarTreeGeometryEqual(
+  left: OpenedBySessionTreeNode<unknown>,
+  right: OpenedBySessionTreeNode<unknown>
+): boolean {
+  return left.id === right.id &&
+    left.depth === right.depth &&
+    left.openedById === right.openedById &&
+    left.isLastChild === right.isLastChild &&
+    left.childCount === right.childCount &&
+    left.expanded === right.expanded;
+}
 
 const TREE_CHILD_SLOT_CLASS = 'w-[26px] justify-start';
 const TREE_CONTROL_LEFT_CLASS = 'left-[7px]';

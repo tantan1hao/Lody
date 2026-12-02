@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/ui/button';
 import { Progress } from '@/ui/progress';
-import { cn } from '@/lib/utils';
 import type { UpdateBannerState } from '@/lib/electron-update-banner';
 
 /**
@@ -28,12 +27,7 @@ export function SidebarUpdateBanner({
   const isManualDownload = stage === 'available';
 
   return (
-    <div
-      className={cn(
-        'rounded-lg border border-border/80 bg-background/95 px-3 py-2 shadow-lg backdrop-blur-sm',
-        'supports-[backdrop-filter]:bg-background/85'
-      )}
-    >
+    <div className="rounded-lg border border-border/80 bg-background px-3 py-2 shadow-lg">
       <div className="text-sm font-semibold text-foreground">
         {isDownloading
           ? t('sidebar.updateDownloading.title', 'Downloading update')

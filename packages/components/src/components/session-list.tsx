@@ -1,8 +1,8 @@
+import { SidebarSessionWindow } from './sidebar-session-window';
 import { cn } from '@/lib/utils';
 import {
   applySavedSessionOrder,
   sessionOrderTouchesIds,
-  sidebarSessionSortableId,
 } from '@/lib/sidebar-session-order';
 import {
   SessionRowReorderHandle,
@@ -103,6 +103,8 @@ import {
   SidebarRowEndSlot,
   SessionMergeablePill,
   SessionOpenedByTreeRow,
+  sidebarRowDataEqual,
+  sidebarTreeGeometryEqual,
   SessionRowOpenedByMenuItems,
   buildSessionRowOpenedByTreeSlot,
 } from '@/components/sidebar-row-shared';
@@ -606,6 +608,555 @@ export type ContextMenuLabels = {
   goToOpenerSession: string;
 };
 
+type SessionGroupRowProps = Pick<
+  SessionGroupSectionProps,
+  | 'onSelectSession'
+  | 'onNavigateSessionTab'
+  | 'onArchiveSession'
+  | 'onRenameSession'
+  | 'onTogglePinSession'
+  | 'onCopySessionUrl'
+  | 'onShareSessionWithTeam'
+  | 'onOpenPullRequest'
+  | 'onToggleOpenedBySessions'
+  | 'getSessionHref'
+  | 'archiveTooltipLabel'
+  | 'archiveActionLabel'
+  | 'archiveConfirmLabel'
+  | 'contextMenuLabels'
+  | 'isMobile'
+  | 'canReorderSessions'
+  | 'reorderSessionLabel'
+> & {
+  node: OpenedBySessionTreeNode<SessionListRow>;
+  isSelected: boolean;
+  isChatSession: boolean;
+  repoFullName: SessionRowGroup['repoFullName'];
+  showTreeGutter: boolean;
+  reorderRootIds: string[];
+  beginRename: (id: string, currentTitle: string) => void;
+};
+
+const SESSION_GROUP_ROW_DATA_PROPS: ReadonlySet<string> = new Set(['node']);
+
+const SessionGroupRow = memo(function SessionGroupRow({
+  node,
+  isSelected,
+  isChatSession,
+  repoFullName,
+  showTreeGutter,
+  reorderRootIds,
+  beginRename,
+  onSelectSession,
+  onNavigateSessionTab,
+  onArchiveSession,
+  onRenameSession,
+  onTogglePinSession,
+  onCopySessionUrl,
+  onShareSessionWithTeam,
+  onOpenPullRequest,
+  onToggleOpenedBySessions,
+  getSessionHref,
+  archiveTooltipLabel,
+  archiveActionLabel,
+  archiveConfirmLabel,
+  contextMenuLabels,
+  isMobile,
+  canReorderSessions,
+  reorderSessionLabel,
+}: SessionGroupRowProps) {
+  const { t } = useTranslation();
+  const moreActionsLabel = t('sessions.moreActions', 'More actions');
+  const isSelectable = typeof onSelectSession === 'function';
+  const session = node.item;
+  const openerSessionId = normalizeSessionRowId(session.openedBySessionId);
+  const openerRootSessionId =
+    normalizeSessionRowId(session.openedByRowSessionId) ?? openerSessionId;
+  const showSelectedState = isSelected && !isMobile;
+  const prUrl = normalizePrUrl(session.prUrl);
+  const prNumber =
+    typeof session.prNumber === 'number' && Number.isFinite(session.prNumber)
+      ? session.prNumber
+      : prUrl
+        ? parseGitHubPrNumber(prUrl)
+        : null;
+  const prStatus = session.prStatus ?? 'open';
+  const hasPr = Boolean(prUrl);
+  const hasChanges = session.addedLines !== 0 || session.deletedLines !== 0;
+  // A merged/closed PR can leave a stale "clean/mergeable" record
+  // in `pullRequestState` (the webhook sets status='merged' but
+  // can't clear that field, and the poller stops observing terminal
+  // PRs). Gate the pill on the PR still being live.
+  const isMergeable =
+    hasPr &&
+    session.prReadiness === 'y' &&
+    prStatus !== 'merged' &&
+    prStatus !== 'closed';
+  const showMergeablePill = isMergeable && !isSelected;
+  const canArchive = typeof onArchiveSession === 'function';
+  const showInlineArchive = canArchive && !isMobile;
+  // Copy URL stays available for private sessions (the link still
+  // works for the owner); sharing is a separate menu item shown only
+  // while the conversation isn't team-visible.
+  const shareMenuState = !session.sharing
+    ? null
+    : session.sharing.visibility === 'unknown'
+      ? 'loading'
+      : session.sharing.visibility === 'team'
+        ? null
+        : session.sharing.privateReason === 'machine-not-registered'
+          ? 'unregistered'
+          : session.sharing.canManage
+            ? 'share'
+            : 'owner-only';
+  // Stretched-link pattern: a transparent absolute `<a>` overlays the row so
+  // browsers can handle middle/Cmd-click natively (open in new tab). Plain left
+  // click is intercepted via preventDefault and routed through onSelectSession for
+  // SPA navigation; modified clicks fall through untouched.
+  //
+  // Rejected alternatives:
+  //   - Wrap row content directly in `<a>`: nested interactive elements (the
+  //     archive button, PR badge, branch-name copy) break the no-`<a>`-in-`<a>`
+  //     rule and make accessibility/right-click fragile.
+  //   - `pointer-events: none` on `<a>` + handlers on parent: kills native middle-
+  //     click new-tab behavior, since the browser only triggers it when the click
+  //     event actually reaches the anchor.
+  //
+  // The overlay sits at z-10; tooltip-bearing or otherwise interactive children
+  // (archive button wrapper, PR badge, BranchName, OwnerAvatar) escape above it
+  // with `relative z-20` so their hover/click events still fire. Any new
+  // interactive child added inside an anchored row needs the same treatment.
+  const sessionHref = isSelectable ? getSessionHref?.(session.sessionId) : undefined;
+  const useAnchor = typeof sessionHref === 'string' && sessionHref.length > 0;
+  const renderTitle = (extraClassName?: string) => (
+    <span className={cn('truncate', extraClassName)}>{session.title}</span>
+  );
+  const handleAnchorClick = useAnchor
+    ? (event: ReactMouseEvent<HTMLAnchorElement>) => {
+        if (
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey ||
+          event.button !== 0
+        ) {
+          return;
+        }
+        event.preventDefault();
+        onSelectSession?.(session.sessionId);
+      }
+    : undefined;
+  // Mobile keeps swipe-to-archive as the only row gesture; the context
+  // menu (and its ⋯ button) is desktop-only. Computed before the row so
+  // the leading slot can show the ⋯ affordance.
+  const canGoToOpener = Boolean(openerSessionId && isSelectable);
+  const openedByTreeSlot = buildSessionRowOpenedByTreeSlot(
+    node,
+    t,
+    onToggleOpenedBySessions
+      ? () => onToggleOpenedBySessions(session.sessionId)
+      : undefined
+  );
+  const openedByOpener = openedByTreeSlot?.kind === 'opener' ? openedByTreeSlot : null;
+  const canToggleOpenedSessions = openedByOpener !== null;
+  const hasStandardMenuActions = Boolean(
+    onRenameSession ||
+    onTogglePinSession ||
+    onArchiveSession ||
+    onCopySessionUrl ||
+    shareMenuState ||
+    session.branchName ||
+    canGoToOpener ||
+    (onOpenPullRequest && prUrl)
+  );
+  const hasMenuActions = !isMobile && (hasStandardMenuActions || canToggleOpenedSessions);
+  const canReorderThisRow =
+    canReorderSessions && node.depth === 0 && !isMobile && reorderRootIds.length > 1;
+  const row = (
+    <div
+      key={session.sessionId}
+      role={!useAnchor && isSelectable ? 'button' : undefined}
+      tabIndex={!useAnchor && isSelectable ? 0 : undefined}
+      aria-disabled={!isSelectable ? true : undefined}
+      data-sidebar-session-id={session.sessionId}
+      // Whole-row dnd-kit owns reorder + mention; HTML5 only when not sortable.
+      draggable={!canReorderThisRow}
+      onDragStart={
+        canReorderThisRow
+          ? undefined
+          : (event) =>
+              startSessionMentionDrag(event, {
+                sessionId: session.sessionId,
+                title: session.title,
+              })
+      }
+      className={cn(
+        'group relative w-full rounded-[10px] text-left',
+        // Both chat and repo rows are a single line now; the repo row's
+        // low-signal metadata (time / repo / branch / PR) moves to the
+        // desktop hover info card so both organize modes read equally compact.
+        // 36px rows (20px line + 7px padding + 1px border on each side).
+        'px-2.5 py-[7px]',
+        'border border-transparent bg-transparent',
+        !showSelectedState &&
+          isSelectable &&
+          !isMobile &&
+          'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
+        showSelectedState &&
+          'bg-sidebar-selection text-sidebar-selection-foreground hover:bg-sidebar-selection',
+        // Keyboard-only focus ring. Plain :focus-within also matches
+        // after a mouse click (the overlay <a> keeps focus), which
+        // left a permanent inset ring on the selected row that read
+        // as a misplaced border.
+        useAnchor &&
+          'has-[a:focus-visible]:outline-hidden has-[a:focus-visible]:ring-1 has-[a:focus-visible]:ring-inset has-[a:focus-visible]:ring-sidebar-ring/40',
+        !isSelectable && 'cursor-default',
+        isSelectable && 'cursor-pointer'
+      )}
+      onClick={
+        useAnchor
+          ? undefined
+          : () => {
+              if (!isSelectable) return;
+              onSelectSession?.(session.sessionId);
+            }
+      }
+      onKeyDown={
+        useAnchor
+          ? undefined
+          : (e) => {
+              if (!isSelectable) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelectSession?.(session.sessionId);
+              }
+            }
+      }
+    >
+      {showSelectedState ? (
+        <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden="true" />
+      ) : null}
+      {useAnchor && sessionHref ? (
+        <a
+          href={sessionHref}
+          aria-label={session.title}
+          // The overlay anchor covers the row, so it is what a drag
+          // starts on; left draggable it would drag its link instead.
+          draggable={false}
+          className="absolute inset-0 z-10 rounded-md focus:outline-hidden focus-visible:shadow-none"
+          onClick={handleAnchorClick}
+        />
+      ) : null}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <SessionRowLeadingSlot
+          isWaitingPermission={session.isWaitingPermission}
+          isWorking={session.isWorking}
+          hasUnreadMessages={session.hasUnreadMessages}
+          showMenuButton={hasMenuActions}
+          menuLabel={moreActionsLabel}
+          openedByTree={openedByTreeSlot}
+        />
+        <SessionRowReorderHandle />
+        <div
+          className={cn(
+            'min-w-0 flex-1 flex items-center gap-1 truncate text-sm',
+            showSelectedState
+              ? 'font-bold text-amber-950 dark:text-amber-100'
+              : 'text-sidebar-foreground dark:text-sidebar-foreground/75'
+          )}
+          // Double-click to rename is scoped to the title only, so it can't
+          // be triggered by double-clicking the Archive confirm button.
+          onDoubleClick={(e) => {
+            if (typeof onRenameSession !== 'function') return;
+            e.preventDefault();
+            e.stopPropagation();
+            beginRename(session.sessionId, session.title);
+          }}
+        >
+          <SessionRowAuthorAvatar author={session.owner} />
+          {session.isPinned ? (
+            <Pin
+              aria-hidden="true"
+              className="h-3 w-3 shrink-0 text-sidebar-foreground-muted/80"
+            />
+          ) : null}
+          {renderTitle()}
+        </div>
+        {/* Keep PR at the right edge, with All Changes totals immediately before it. */}
+        <SidebarRowEndSlot
+          restIcon={
+            isChatSession ? (
+              <span className={cn('flex items-center gap-1.5', useAnchor && 'z-20')}>
+                <SessionRowTime
+                  latestMessageAt={session.latestMessageAt}
+                  className="text-xs text-muted-foreground"
+                />
+              </span>
+            ) : hasPr || hasChanges || showMergeablePill || isMobile ? (
+              <span
+                className={cn(
+                  'flex select-none items-center gap-1.5 text-[11px] tabular-nums text-sidebar-foreground-muted/80',
+                  useAnchor && 'z-20'
+                )}
+              >
+                {isMobile ? (
+                  <SessionRowTime
+                    latestMessageAt={session.latestMessageAt}
+                    className="text-muted-foreground"
+                  />
+                ) : null}
+                {showMergeablePill ? (
+                  <SessionMergeablePill />
+                ) : hasChanges && !isMergeable ? (
+                  <span className="flex items-center gap-1">
+                    <span className="text-code-added">+{session.addedLines}</span>
+                    <span className="text-code-removed">-{session.deletedLines}</span>
+                  </span>
+                ) : null}
+                {hasPr ? (
+                  <SessionPrIcon prStatus={prStatus} prCiState={session.prCiState} />
+                ) : null}
+              </span>
+            ) : undefined
+          }
+          archive={
+            showInlineArchive ? (
+              <SidebarRowArchiveButton
+                label={archiveTooltipLabel}
+                confirmLabel={archiveConfirmLabel}
+                onConfirm={() => onArchiveSession?.(session.sessionId)}
+              />
+            ) : undefined
+          }
+        />
+      </div>
+    </div>
+  );
+  // Desktop repo rows get a hover info card wrapping the whole row/menu.
+  const showInfoCard = !isMobile;
+  const menuRow = hasMenuActions ? (
+    <ContextMenu key={session.sessionId}>
+      <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+      <ContextMenuContent className="min-w-[180px]">
+        <SessionRowOpenedByMenuItems
+          opener={openedByOpener}
+          separateToggle={hasStandardMenuActions}
+          goToOpener={
+            canGoToOpener && openerSessionId
+              ? () => {
+                  if (onNavigateSessionTab && openerRootSessionId) {
+                    onNavigateSessionTab(openerRootSessionId, openerSessionId);
+                    return;
+                  }
+                  onSelectSession?.(openerSessionId);
+                }
+              : undefined
+          }
+          goToOpenerLabel={contextMenuLabels.goToOpenerSession}
+        />
+        {onOpenPullRequest && prUrl ? (
+          <>
+            <ContextMenuItem
+              onSelect={() => {
+                onOpenPullRequest({
+                  sessionId: session.sessionId,
+                  repoFullName: repoFullName,
+                  prUrl,
+                  prNumber,
+                });
+              }}
+            >
+              <GitPullRequest />
+              {contextMenuLabels.openPr}
+            </ContextMenuItem>
+            {onRenameSession ||
+            onTogglePinSession ||
+            onArchiveSession ||
+            onCopySessionUrl ||
+            session.branchName ? (
+              <ContextMenuSeparator />
+            ) : null}
+          </>
+        ) : null}
+        {onRenameSession ? (
+          <ContextMenuItem
+            onSelect={() => {
+              beginRename(session.sessionId, session.title);
+            }}
+          >
+            <Pencil />
+            {contextMenuLabels.rename}
+          </ContextMenuItem>
+        ) : null}
+        {onTogglePinSession ? (
+          <ContextMenuItem
+            onSelect={() => {
+              onTogglePinSession(session.sessionId, !session.isPinned);
+            }}
+          >
+            {session.isPinned ? <PinOff /> : <Pin />}
+            {session.isPinned ? contextMenuLabels.unpin : contextMenuLabels.pin}
+          </ContextMenuItem>
+        ) : null}
+        {onArchiveSession ? (
+          <ContextMenuItem
+            onSelect={() => {
+              onArchiveSession(session.sessionId);
+            }}
+          >
+            <Archive />
+            {contextMenuLabels.archive}
+          </ContextMenuItem>
+        ) : null}
+        {(onRenameSession || onTogglePinSession || onArchiveSession) &&
+        (onCopySessionUrl || session.branchName) ? (
+          <ContextMenuSeparator />
+        ) : null}
+        {onCopySessionUrl ? (
+          <ContextMenuItem
+            onSelect={() => {
+              onCopySessionUrl(session.sessionId);
+            }}
+          >
+            <Link2 />
+            {contextMenuLabels.copyUrl}
+          </ContextMenuItem>
+        ) : null}
+        {shareMenuState ? (
+          <ContextMenuItem
+            disabled={shareMenuState !== 'share'}
+            onSelect={() => {
+              onShareSessionWithTeam?.(session.sessionId);
+            }}
+          >
+            {shareMenuState === 'share' ? (
+              <Users />
+            ) : shareMenuState === 'loading' ? (
+              <Loader2 className="animate-spin" />
+            ) : (
+              <LockKeyhole />
+            )}
+            {shareMenuState === 'share'
+              ? contextMenuLabels.shareWithTeam
+              : shareMenuState === 'unregistered'
+                ? contextMenuLabels.registerDeviceToShare
+                : shareMenuState === 'owner-only'
+                  ? contextMenuLabels.onlyOwnerCanShare
+                  : contextMenuLabels.loadingSharing}
+          </ContextMenuItem>
+        ) : null}
+        {session.branchName ? (
+          <ContextMenuItem
+            onSelect={() => {
+              void navigator.clipboard.writeText(session.branchName).catch(() => {});
+            }}
+          >
+            <GitBranch />
+            {contextMenuLabels.copyBranch}
+          </ContextMenuItem>
+        ) : null}
+      </ContextMenuContent>
+    </ContextMenu>
+  ) : (
+    row
+  );
+
+  // The hover info card (right side) carries the time / repo / branch / PR /
+  // diff pulled out of the now single-line row. It is a hoverable card, so the
+  // branch is copyable and the PR opens on click.
+  const desktopRow = showInfoCard ? (
+    <SessionInfoHoverCard
+      key={session.sessionId}
+      kind={isChatSession ? 'chat' : 'github'}
+      author={session.owner ?? undefined}
+      title={session.title}
+      isWorktree={session.isWorktree}
+      latestMessageAt={session.latestMessageAt}
+      repoFullName={repoFullName}
+      machineName={session.machineName}
+      branchName={session.branchName}
+      prStatus={hasPr ? prStatus : undefined}
+      prCiState={session.prCiState}
+      prNumber={prNumber}
+      prUrl={prUrl}
+      onOpenPullRequest={
+        onOpenPullRequest && prUrl
+          ? () =>
+              onOpenPullRequest({
+                sessionId: session.sessionId,
+                repoFullName: repoFullName,
+                prUrl,
+                prNumber,
+              })
+          : undefined
+      }
+      addedLines={hasChanges ? session.addedLines : undefined}
+      deletedLines={hasChanges ? session.deletedLines : undefined}
+      sharing={session.sharing}
+    >
+      {menuRow}
+    </SessionInfoHoverCard>
+  ) : (
+    menuRow
+  );
+
+  const rowContent =
+    !canArchive || !isMobile ? (
+      desktopRow
+    ) : (
+      <SwipeActionRow
+        key={session.sessionId}
+        enabled={isMobile}
+        className="rounded-md"
+        contentClassName="bg-sidebar"
+        actions={[
+          {
+            key: 'archive',
+            label: archiveActionLabel,
+            ariaLabel: archiveTooltipLabel,
+            icon: <Archive className="h-4 w-4" />,
+            hideLabel: isChatSession,
+            className: 'bg-sidebar-hover text-sidebar-hover-foreground',
+            onClick: () => onArchiveSession?.(session.sessionId),
+          },
+        ]}
+        onCommit={() => onArchiveSession?.(session.sessionId)}
+      >
+        {menuRow}
+      </SwipeActionRow>
+    );
+
+  const treeRow = (
+    <SessionOpenedByTreeRow
+      key={session.sessionId}
+      depth={node.depth}
+      gutter={showTreeGutter}
+    >
+      {rowContent}
+    </SessionOpenedByTreeRow>
+  );
+  if (!canReorderSessions || node.depth !== 0) {
+    return treeRow;
+  }
+  return (
+    <SortableSessionTreeRow
+      key={session.sessionId}
+      sessionId={session.sessionId}
+      disabled={!canReorderThisRow}
+      groupRootIds={reorderRootIds}
+      reorderLabel={
+        reorderSessionLabel ?? t('sessions.sidebar.reorder', 'Reorder session')
+      }
+    >
+      {treeRow}
+    </SortableSessionTreeRow>
+  );
+}, (previous, next) =>
+  shallowEqualExceptKeys(previous, next, SESSION_GROUP_ROW_DATA_PROPS) &&
+  sidebarTreeGeometryEqual(previous.node, next.node) &&
+  sidebarRowDataEqual(previous.node.item, next.node.item)
+);
+
 const SessionGroupSection = memo(function SessionGroupSection({
   group,
   selectedSessionId,
@@ -640,7 +1191,6 @@ const SessionGroupSection = memo(function SessionGroupSection({
   reorderSessionLabel,
 }: SessionGroupSectionProps) {
   const { t } = useTranslation();
-  const moreActionsLabel = t('sessions.moreActions', 'More actions');
   const showGroupHeaderIcon = group.kind === 'repo';
   const [renameTarget, setRenameTarget] = useState<RenameSessionDialogTarget | null>(null);
   const beginRename = useCallback((sessionId: string, currentTitle: string) => {
@@ -666,7 +1216,6 @@ const SessionGroupSection = memo(function SessionGroupSection({
     onNavigateToNewSession?.(group.repoFullName ?? undefined);
   };
 
-  const isSelectable = typeof onSelectSession === 'function';
   // whetherShowFullList keeps each group in a compact preview by default (latest N),
   // and only reveals the full list after the user explicitly expands it. The cap
   // counts TOP-LEVEL rows, so an opener never gets separated from the Sessions
@@ -846,510 +1395,40 @@ const SessionGroupSection = memo(function SessionGroupSection({
 
       {!group.collapsed && (
         <div className="flex flex-col gap-px">
-          <SortableContext
-            items={visibleNodes
-              .filter((node) => node.depth === 0)
-              .map((node) => sidebarSessionSortableId(node.item.sessionId))}
-            strategy={verticalListSortingStrategy}
+          <SidebarSessionWindow
+            nodes={visibleNodes}
+            rowPitch={37}
+            selectedId={isMobile ? null : selectedSessionId}
           >
-          {visibleNodes.map((node) => {
-            const session = node.item;
-            const openerSessionId = normalizeSessionRowId(session.openedBySessionId);
-            const openerRootSessionId =
-              normalizeSessionRowId(session.openedByRowSessionId) ?? openerSessionId;
-            const isSelected = session.sessionId === selectedSessionId;
-            const showSelectedState = isSelected && !isMobile;
-            const prUrl = normalizePrUrl(session.prUrl);
-            const prNumber =
-              typeof session.prNumber === 'number' && Number.isFinite(session.prNumber)
-                ? session.prNumber
-                : prUrl
-                  ? parseGitHubPrNumber(prUrl)
-                  : null;
-            const prStatus = session.prStatus ?? 'open';
-            const hasPr = Boolean(prUrl);
-            const hasChanges = session.addedLines !== 0 || session.deletedLines !== 0;
-            // A merged/closed PR can leave a stale "clean/mergeable" record
-            // in `pullRequestState` (the webhook sets status='merged' but
-            // can't clear that field, and the poller stops observing terminal
-            // PRs). Gate the pill on the PR still being live.
-            const isMergeable =
-              hasPr &&
-              session.prReadiness === 'y' &&
-              prStatus !== 'merged' &&
-              prStatus !== 'closed';
-            const showMergeablePill = isMergeable && !isSelected;
-            const canArchive = typeof onArchiveSession === 'function';
-            const showInlineArchive = canArchive && !isMobile;
-            const isChatSession = group.kind === 'chat';
-            // Copy URL stays available for private sessions (the link still
-            // works for the owner); sharing is a separate menu item shown only
-            // while the conversation isn't team-visible.
-            const shareMenuState = !session.sharing
-              ? null
-              : session.sharing.visibility === 'unknown'
-                ? 'loading'
-                : session.sharing.visibility === 'team'
-                  ? null
-                  : session.sharing.privateReason === 'machine-not-registered'
-                    ? 'unregistered'
-                    : session.sharing.canManage
-                      ? 'share'
-                      : 'owner-only';
-            // Stretched-link pattern: a transparent absolute `<a>` overlays the row so
-            // browsers can handle middle/Cmd-click natively (open in new tab). Plain left
-            // click is intercepted via preventDefault and routed through onSelectSession for
-            // SPA navigation; modified clicks fall through untouched.
-            //
-            // Rejected alternatives:
-            //   - Wrap row content directly in `<a>`: nested interactive elements (the
-            //     archive button, PR badge, branch-name copy) break the no-`<a>`-in-`<a>`
-            //     rule and make accessibility/right-click fragile.
-            //   - `pointer-events: none` on `<a>` + handlers on parent: kills native middle-
-            //     click new-tab behavior, since the browser only triggers it when the click
-            //     event actually reaches the anchor.
-            //
-            // The overlay sits at z-10; tooltip-bearing or otherwise interactive children
-            // (archive button wrapper, PR badge, BranchName, OwnerAvatar) escape above it
-            // with `relative z-20` so their hover/click events still fire. Any new
-            // interactive child added inside an anchored row needs the same treatment.
-            const sessionHref = isSelectable ? getSessionHref?.(session.sessionId) : undefined;
-            const useAnchor = typeof sessionHref === 'string' && sessionHref.length > 0;
-            const renderTitle = (extraClassName?: string) => (
-              <span className={cn('truncate', extraClassName)}>{session.title}</span>
-            );
-            const handleAnchorClick = useAnchor
-              ? (event: ReactMouseEvent<HTMLAnchorElement>) => {
-                  if (
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey ||
-                    event.button !== 0
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  onSelectSession?.(session.sessionId);
-                }
-              : undefined;
-            // Mobile keeps swipe-to-archive as the only row gesture; the context
-            // menu (and its ⋯ button) is desktop-only. Computed before the row so
-            // the leading slot can show the ⋯ affordance.
-            const canGoToOpener = Boolean(openerSessionId && isSelectable);
-            const openedByTreeSlot = buildSessionRowOpenedByTreeSlot(
-              node,
-              t,
-              onToggleOpenedBySessions
-                ? () => onToggleOpenedBySessions(session.sessionId)
-                : undefined
-            );
-            const openedByOpener = openedByTreeSlot?.kind === 'opener' ? openedByTreeSlot : null;
-            const canToggleOpenedSessions = openedByOpener !== null;
-            const hasStandardMenuActions = Boolean(
-              onRenameSession ||
-              onTogglePinSession ||
-              onArchiveSession ||
-              onCopySessionUrl ||
-              shareMenuState ||
-              session.branchName ||
-              canGoToOpener ||
-              (onOpenPullRequest && prUrl)
-            );
-            const hasMenuActions = !isMobile && (hasStandardMenuActions || canToggleOpenedSessions);
-            const reorderRootIds = visibleNodes
-              .filter((visible) => visible.depth === 0)
-              .map((visible) => visible.item.sessionId);
-            const canReorderThisRow =
-              canReorderSessions && node.depth === 0 && !isMobile && reorderRootIds.length > 1;
-            const row = (
-              <div
-                key={session.sessionId}
-                ref={(el) => {
-                  if (el && showSelectedState) {
-                    requestAnimationFrame(() => {
-                      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                    });
-                  }
-                }}
-                role={!useAnchor && isSelectable ? 'button' : undefined}
-                tabIndex={!useAnchor && isSelectable ? 0 : undefined}
-                aria-disabled={!isSelectable ? true : undefined}
-                data-sidebar-session-id={session.sessionId}
-                // Whole-row dnd-kit owns reorder + mention; HTML5 only when not sortable.
-                draggable={!canReorderThisRow}
-                onDragStart={
-                  canReorderThisRow
-                    ? undefined
-                    : (event) =>
-                        startSessionMentionDrag(event, {
-                          sessionId: session.sessionId,
-                          title: session.title,
-                        })
-                }
-                className={cn(
-                  'group relative w-full rounded-[10px] text-left',
-                  // Both chat and repo rows are a single line now; the repo row's
-                  // low-signal metadata (time / repo / branch / PR) moves to the
-                  // desktop hover info card so both organize modes read equally compact.
-                  // 36px rows (20px line + 7px padding + 1px border on each side).
-                  'px-2.5 py-[7px]',
-                  'border border-transparent bg-transparent',
-                  !showSelectedState &&
-                    isSelectable &&
-                    !isMobile &&
-                    'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground',
-                  showSelectedState &&
-                    'bg-sidebar-selection text-sidebar-selection-foreground hover:bg-sidebar-selection',
-                  // Keyboard-only focus ring. Plain :focus-within also matches
-                  // after a mouse click (the overlay <a> keeps focus), which
-                  // left a permanent inset ring on the selected row that read
-                  // as a misplaced border.
-                  useAnchor &&
-                    'has-[a:focus-visible]:outline-hidden has-[a:focus-visible]:ring-1 has-[a:focus-visible]:ring-inset has-[a:focus-visible]:ring-sidebar-ring/40',
-                  !isSelectable && 'cursor-default',
-                  isSelectable && 'cursor-pointer'
-                )}
-                onClick={
-                  useAnchor
-                    ? undefined
-                    : () => {
-                        if (!isSelectable) return;
-                        onSelectSession?.(session.sessionId);
-                      }
-                }
-                onKeyDown={
-                  useAnchor
-                    ? undefined
-                    : (e) => {
-                        if (!isSelectable) return;
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectSession?.(session.sessionId);
-                        }
-                      }
-                }
-              >
-                {showSelectedState ? (
-                  <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden="true" />
-                ) : null}
-                {useAnchor && sessionHref ? (
-                  <a
-                    href={sessionHref}
-                    aria-label={session.title}
-                    // The overlay anchor covers the row, so it is what a drag
-                    // starts on; left draggable it would drag its link instead.
-                    draggable={false}
-                    className="absolute inset-0 z-10 rounded-md focus:outline-hidden focus-visible:shadow-none"
-                    onClick={handleAnchorClick}
-                  />
-                ) : null}
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <SessionRowLeadingSlot
-                    isWaitingPermission={session.isWaitingPermission}
-                    isWorking={session.isWorking}
-                    hasUnreadMessages={session.hasUnreadMessages}
-                    showMenuButton={hasMenuActions}
-                    menuLabel={moreActionsLabel}
-                    openedByTree={openedByTreeSlot}
-                  />
-                  <SessionRowReorderHandle />
-                  <div
-                    className={cn(
-                      'min-w-0 flex-1 flex items-center gap-1 truncate text-sm',
-                      showSelectedState
-                        ? 'font-bold text-amber-950 dark:text-amber-100'
-                        : 'text-sidebar-foreground dark:text-sidebar-foreground/75'
-                    )}
-                    // Double-click to rename is scoped to the title only, so it can't
-                    // be triggered by double-clicking the Archive confirm button.
-                    onDoubleClick={(e) => {
-                      if (typeof onRenameSession !== 'function') return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      beginRename(session.sessionId, session.title);
-                    }}
-                  >
-                    <SessionRowAuthorAvatar author={session.owner} />
-                    {session.isPinned ? (
-                      <Pin
-                        aria-hidden="true"
-                        className="h-3 w-3 shrink-0 text-sidebar-foreground-muted/80"
-                      />
-                    ) : null}
-                    {renderTitle()}
-                  </div>
-                  {/* Keep PR at the right edge, with All Changes totals immediately before it. */}
-                  <SidebarRowEndSlot
-                    restIcon={
-                      isChatSession ? (
-                        <span className={cn('flex items-center gap-1.5', useAnchor && 'z-20')}>
-                          <SessionRowTime
-                            latestMessageAt={session.latestMessageAt}
-                            className="text-xs text-muted-foreground"
-                          />
-                        </span>
-                      ) : hasPr || hasChanges || showMergeablePill || isMobile ? (
-                        <span
-                          className={cn(
-                            'flex select-none items-center gap-1.5 text-[11px] tabular-nums text-sidebar-foreground-muted/80',
-                            useAnchor && 'z-20'
-                          )}
-                        >
-                          {isMobile ? (
-                            <SessionRowTime
-                              latestMessageAt={session.latestMessageAt}
-                              className="text-muted-foreground"
-                            />
-                          ) : null}
-                          {showMergeablePill ? (
-                            <SessionMergeablePill />
-                          ) : hasChanges && !isMergeable ? (
-                            <span className="flex items-center gap-1">
-                              <span className="text-code-added">+{session.addedLines}</span>
-                              <span className="text-code-removed">-{session.deletedLines}</span>
-                            </span>
-                          ) : null}
-                          {hasPr ? (
-                            <SessionPrIcon prStatus={prStatus} prCiState={session.prCiState} />
-                          ) : null}
-                        </span>
-                      ) : undefined
-                    }
-                    archive={
-                      showInlineArchive ? (
-                        <SidebarRowArchiveButton
-                          label={archiveTooltipLabel}
-                          confirmLabel={archiveConfirmLabel}
-                          onConfirm={() => onArchiveSession?.(session.sessionId)}
-                        />
-                      ) : undefined
-                    }
-                  />
-                </div>
-              </div>
-            );
-            // Desktop repo rows get a hover info card wrapping the whole row/menu.
-            const showInfoCard = !isMobile;
-            const menuRow = hasMenuActions ? (
-              <ContextMenu key={session.sessionId}>
-                <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
-                <ContextMenuContent className="min-w-[180px]">
-                  <SessionRowOpenedByMenuItems
-                    opener={openedByOpener}
-                    separateToggle={hasStandardMenuActions}
-                    goToOpener={
-                      canGoToOpener && openerSessionId
-                        ? () => {
-                            if (onNavigateSessionTab && openerRootSessionId) {
-                              onNavigateSessionTab(openerRootSessionId, openerSessionId);
-                              return;
-                            }
-                            onSelectSession?.(openerSessionId);
-                          }
-                        : undefined
-                    }
-                    goToOpenerLabel={contextMenuLabels.goToOpenerSession}
-                  />
-                  {onOpenPullRequest && prUrl ? (
-                    <>
-                      <ContextMenuItem
-                        onSelect={() => {
-                          onOpenPullRequest({
-                            sessionId: session.sessionId,
-                            repoFullName: group.repoFullName,
-                            prUrl,
-                            prNumber,
-                          });
-                        }}
-                      >
-                        <GitPullRequest />
-                        {contextMenuLabels.openPr}
-                      </ContextMenuItem>
-                      {onRenameSession ||
-                      onTogglePinSession ||
-                      onArchiveSession ||
-                      onCopySessionUrl ||
-                      session.branchName ? (
-                        <ContextMenuSeparator />
-                      ) : null}
-                    </>
-                  ) : null}
-                  {onRenameSession ? (
-                    <ContextMenuItem
-                      onSelect={() => {
-                        beginRename(session.sessionId, session.title);
-                      }}
-                    >
-                      <Pencil />
-                      {contextMenuLabels.rename}
-                    </ContextMenuItem>
-                  ) : null}
-                  {onTogglePinSession ? (
-                    <ContextMenuItem
-                      onSelect={() => {
-                        onTogglePinSession(session.sessionId, !session.isPinned);
-                      }}
-                    >
-                      {session.isPinned ? <PinOff /> : <Pin />}
-                      {session.isPinned ? contextMenuLabels.unpin : contextMenuLabels.pin}
-                    </ContextMenuItem>
-                  ) : null}
-                  {onArchiveSession ? (
-                    <ContextMenuItem
-                      onSelect={() => {
-                        onArchiveSession(session.sessionId);
-                      }}
-                    >
-                      <Archive />
-                      {contextMenuLabels.archive}
-                    </ContextMenuItem>
-                  ) : null}
-                  {(onRenameSession || onTogglePinSession || onArchiveSession) &&
-                  (onCopySessionUrl || session.branchName) ? (
-                    <ContextMenuSeparator />
-                  ) : null}
-                  {onCopySessionUrl ? (
-                    <ContextMenuItem
-                      onSelect={() => {
-                        onCopySessionUrl(session.sessionId);
-                      }}
-                    >
-                      <Link2 />
-                      {contextMenuLabels.copyUrl}
-                    </ContextMenuItem>
-                  ) : null}
-                  {shareMenuState ? (
-                    <ContextMenuItem
-                      disabled={shareMenuState !== 'share'}
-                      onSelect={() => {
-                        onShareSessionWithTeam?.(session.sessionId);
-                      }}
-                    >
-                      {shareMenuState === 'share' ? (
-                        <Users />
-                      ) : shareMenuState === 'loading' ? (
-                        <Loader2 className="animate-spin" />
-                      ) : (
-                        <LockKeyhole />
-                      )}
-                      {shareMenuState === 'share'
-                        ? contextMenuLabels.shareWithTeam
-                        : shareMenuState === 'unregistered'
-                          ? contextMenuLabels.registerDeviceToShare
-                          : shareMenuState === 'owner-only'
-                            ? contextMenuLabels.onlyOwnerCanShare
-                            : contextMenuLabels.loadingSharing}
-                    </ContextMenuItem>
-                  ) : null}
-                  {session.branchName ? (
-                    <ContextMenuItem
-                      onSelect={() => {
-                        void navigator.clipboard.writeText(session.branchName).catch(() => {});
-                      }}
-                    >
-                      <GitBranch />
-                      {contextMenuLabels.copyBranch}
-                    </ContextMenuItem>
-                  ) : null}
-                </ContextMenuContent>
-              </ContextMenu>
-            ) : (
-              row
-            );
-
-            // The hover info card (right side) carries the time / repo / branch / PR /
-            // diff pulled out of the now single-line row. It is a hoverable card, so the
-            // branch is copyable and the PR opens on click.
-            const desktopRow = showInfoCard ? (
-              <SessionInfoHoverCard
-                key={session.sessionId}
-                kind={isChatSession ? 'chat' : 'github'}
-                author={session.owner ?? undefined}
-                title={session.title}
-                isWorktree={session.isWorktree}
-                latestMessageAt={session.latestMessageAt}
-                repoFullName={group.repoFullName}
-                machineName={session.machineName}
-                branchName={session.branchName}
-                prStatus={hasPr ? prStatus : undefined}
-                prCiState={session.prCiState}
-                prNumber={prNumber}
-                prUrl={prUrl}
-                onOpenPullRequest={
-                  onOpenPullRequest && prUrl
-                    ? () =>
-                        onOpenPullRequest({
-                          sessionId: session.sessionId,
-                          repoFullName: group.repoFullName,
-                          prUrl,
-                          prNumber,
-                        })
-                    : undefined
-                }
-                addedLines={hasChanges ? session.addedLines : undefined}
-                deletedLines={hasChanges ? session.deletedLines : undefined}
-                sharing={session.sharing}
-              >
-                {menuRow}
-              </SessionInfoHoverCard>
-            ) : (
-              menuRow
-            );
-
-            const rowContent =
-              !canArchive || !isMobile ? (
-                desktopRow
-              ) : (
-                <SwipeActionRow
-                  key={session.sessionId}
-                  enabled={isMobile}
-                  className="rounded-md"
-                  contentClassName="bg-sidebar"
-                  actions={[
-                    {
-                      key: 'archive',
-                      label: archiveActionLabel,
-                      ariaLabel: archiveTooltipLabel,
-                      icon: <Archive className="h-4 w-4" />,
-                      hideLabel: group.kind === 'chat',
-                      className: 'bg-sidebar-hover text-sidebar-hover-foreground',
-                      onClick: () => onArchiveSession?.(session.sessionId),
-                    },
-                  ]}
-                  onCommit={() => onArchiveSession?.(session.sessionId)}
-                >
-                  {menuRow}
-                </SwipeActionRow>
-              );
-
-            const treeRow = (
-              <SessionOpenedByTreeRow
-                key={session.sessionId}
-                depth={node.depth}
-                gutter={showTreeGutter}
-              >
-                {rowContent}
-              </SessionOpenedByTreeRow>
-            );
-            if (!canReorderSessions || node.depth !== 0) {
-              return treeRow;
-            }
-            return (
-              <SortableSessionTreeRow
-                key={session.sessionId}
-                sessionId={session.sessionId}
-                disabled={!canReorderThisRow}
-                groupRootIds={reorderRootIds}
-                reorderLabel={
-                  reorderSessionLabel ?? t('sessions.sidebar.reorder', 'Reorder session')
-                }
-              >
-                {treeRow}
-              </SortableSessionTreeRow>
-            );
-          })}
-          </SortableContext>
+            {(node, reorderRootIds) => (
+            <SessionGroupRow
+              node={node}
+              isSelected={node.id === selectedSessionId}
+              isChatSession={group.kind === 'chat'}
+              repoFullName={group.repoFullName}
+              showTreeGutter={showTreeGutter}
+              reorderRootIds={reorderRootIds}
+              beginRename={beginRename}
+              onSelectSession={onSelectSession}
+              onNavigateSessionTab={onNavigateSessionTab}
+              onArchiveSession={onArchiveSession}
+              onRenameSession={onRenameSession}
+              onTogglePinSession={onTogglePinSession}
+              onCopySessionUrl={onCopySessionUrl}
+              onShareSessionWithTeam={onShareSessionWithTeam}
+              onOpenPullRequest={onOpenPullRequest}
+              onToggleOpenedBySessions={onToggleOpenedBySessions}
+              getSessionHref={getSessionHref}
+              archiveTooltipLabel={archiveTooltipLabel}
+              archiveActionLabel={archiveActionLabel}
+              archiveConfirmLabel={archiveConfirmLabel}
+              contextMenuLabels={contextMenuLabels}
+              isMobile={isMobile}
+              canReorderSessions={canReorderSessions}
+              reorderSessionLabel={reorderSessionLabel}
+            />
+          )}
+          </SidebarSessionWindow>
           {canToggleFullList && (
             <button
               type="button"
@@ -1532,7 +1611,7 @@ export const SessionList = memo(function SessionList({
   }, [repos]);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, scrollBehavior: 'auto' })
   );
   const handleDragStart = useCallback((event: DragStartEvent) => {
     if (event.active.data.current?.type !== 'session') return;

@@ -1,3 +1,4 @@
+import { SidebarSessionWindow } from './sidebar-session-window';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   armSessionMentionDrag,
@@ -33,14 +34,14 @@ import {
   sessionOrderTouchesIds,
   sidebarProjectKey,
   sidebarProjectSortableId,
-  sidebarSessionSortableId,
 } from '@/lib/sidebar-session-order';
 import { useSidebarKeyboardNav } from '@/hooks/use-sidebar-keyboard-nav';
 import { SidebarKeyboardHighlight } from '@/components/sidebar-keyboard-highlight';
 import { useLocation, useRouter } from '@tanstack/react-router';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import {
   displaySessionTitle,
+  getSessionRoomId,
   machineSupportsLocalProjectRemovalProtocol,
   resolveProjectGitHubRepo,
   type LocalProjectId,
@@ -89,7 +90,7 @@ import {
   currentWorkspaceSlugAtom,
   setWorkspaceContextAtom,
 } from '@/atoms';
-import { docMetaCacheScopeAtom } from '@/atoms/doc-meta';
+import { docMetaCacheScopeAtom, sessionMetaAtomFamily } from '@/atoms/doc-meta';
 import { useWorkspaceRouteTargetSlug } from '../providers/workspace-route-target';
 import { resolveWorkspaceDataScope } from '@/lib/workspace-data-scope';
 
@@ -99,6 +100,7 @@ import { lodyConnectionUiStateAtom } from '@/atoms/control-connection';
 import { localMachineIdAtom } from '@/atoms/local-probe';
 import { selectAndWriteLocalProject } from '@/lib/local-project-import';
 import { importSidebarLocalProject } from '@/components/sidebar-local-project-import';
+import { useLatestRef } from '@/hooks/use-latest-ref';
 import { useLiveSessionStatuses } from '@/hooks/use-live-session-statuses';
 import { useMainBrainSession } from '@/hooks/use-main-brain-session';
 import { openJiangongPanoramaWindow } from '@/lib/jiangong-window';
@@ -208,6 +210,8 @@ import { useStableNow } from '@/hooks/use-stable-now';
 import { writePreferredWorkspaceSlug } from '@/lib/workspace';
 import {
   SessionOpenedByTreeRow,
+  sidebarRowDataEqual,
+  sidebarTreeGeometryEqual,
   SessionPrIcon,
   SessionRowAuthorAvatar,
   SessionRowLeadingSlot,
@@ -217,10 +221,10 @@ import {
   SidebarSectionHeader,
   SessionRowOpenedByMenuItems,
   buildSessionRowOpenedByTreeSlot,
-  type SessionRowOpenedByTreeSlot,
 } from '@/components/sidebar-row-shared';
 import {
   buildOpenedBySessionTree,
+  type OpenedBySessionTreeNode,
   hasOpenedByTreeNesting,
   normalizeSessionRowId,
 } from '@/lib/session-opened-by-tree';
@@ -576,7 +580,7 @@ const isElectron = typeof window !== 'undefined' && window.__LODY_ELECTRON__ ===
 // ---------------------------------------------------------------------------
 
 type LocalProjectSessionItemProps = {
-  session: SessionMeta;
+  node: OpenedBySessionTreeNode<SessionMeta>;
   isWorking: boolean;
   isWaitingPermission: boolean;
   hasUnreadMessages: boolean;
@@ -609,7 +613,7 @@ type LocalProjectSessionItemProps = {
   openerSessionId?: string | null;
   /** Root route that owns `openerSessionId` when it is a child Tab. */
   openerRootSessionId?: string | null;
-  openedByTree?: SessionRowOpenedByTreeSlot;
+  onToggleOpenedBySessions: (id: string) => void;
   sharing?: SessionSharingState;
   archiveTooltipLabel: string;
   archiveActionLabel: string;
@@ -618,8 +622,10 @@ type LocalProjectSessionItemProps = {
   html5MentionDrag?: boolean;
 };
 
+const LOCAL_PROJECT_ROW_DATA_PROPS: ReadonlySet<string> = new Set(['node', 'author', 'sharing']);
+
 const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
-  session,
+  node,
   isWorking,
   isWaitingPermission,
   hasUnreadMessages,
@@ -637,7 +643,7 @@ const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
   onShareWithTeam,
   openerSessionId,
   openerRootSessionId,
-  openedByTree,
+  onToggleOpenedBySessions,
   sharing,
   archiveTooltipLabel,
   archiveActionLabel,
@@ -646,6 +652,8 @@ const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
   html5MentionDrag = true,
 }: LocalProjectSessionItemProps) {
   const { t } = useTranslation();
+  const { item: session } = node;
+  const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () => onToggleOpenedBySessions(node.id));
   const moreActionsLabel = t('sessions.moreActions', 'More actions');
   const title = displaySessionTitle(session.title, defaultSessionTitle);
   // Self-ticking on the shared sidebar timer: a tick re-renders only this row's
@@ -707,21 +715,9 @@ const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
             ? 'share'
             : 'owner-only';
 
-  const selectedRowRef = useCallback(
-    (el: HTMLDivElement | null) => {
-      if (el && showSelectedState) {
-        requestAnimationFrame(() => {
-          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        });
-      }
-    },
-    [showSelectedState]
-  );
-
   const row = (
     <div
       key={session.id}
-      ref={selectedRowRef}
       role="button"
       tabIndex={0}
       aria-label={title}
@@ -950,7 +946,15 @@ const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
       {renameDialog}
     </>
   );
-});
+}, (previous, next) =>
+  shallowEqualExceptKeys(previous, next, LOCAL_PROJECT_ROW_DATA_PROPS) &&
+  previous.node.item === next.node.item &&
+  sidebarTreeGeometryEqual(previous.node, next.node) &&
+  (previous.author === next.author ||
+    (previous.author != null && next.author != null && sidebarRowDataEqual(previous.author, next.author))) &&
+  (previous.sharing === next.sharing ||
+    (previous.sharing != null && next.sharing != null && sidebarRowDataEqual(previous.sharing, next.sharing)))
+);
 
 export type LocalProjectItemProps = {
   machineId: MachineId;
@@ -1011,6 +1015,8 @@ export type LocalProjectItemProps = {
   onToggleCollapsed: (machineId: MachineId, localProjectId: LocalProjectId) => void;
   onRequestRemoval: (info: LocalProjectRemovalRequest) => void;
 };
+
+const getLocalProjectSessionId = (session: SessionMeta) => session.id;
 
 const LOCAL_PROJECT_SELECTION_PROP_KEYS: ReadonlySet<string> = new Set(['selectedSessionId']);
 
@@ -1077,7 +1083,7 @@ export const LocalProjectItem = memo(function LocalProjectItem({
   const reorderSessionLabel = t('sessions.sidebar.reorder', 'Reorder session');
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, scrollBehavior: 'auto' })
   );
   const handleDragStart = useCallback((event: DragStartEvent) => {
     if (event.active.data.current?.type !== 'session') return;
@@ -1120,7 +1126,7 @@ export const LocalProjectItem = memo(function LocalProjectItem({
   const sessionNodes = useMemo(
     () =>
       buildOpenedBySessionTree(sessionsForProject, {
-        getId: (session) => session.id,
+        getId: getLocalProjectSessionId,
         // Nest under the opener's sidebar ROW, not necessarily the precise
         // opener: a Session created from a child Tab belongs under that Tab's
         // root Session, because child Tabs have no row here.
@@ -1317,31 +1323,24 @@ export const LocalProjectItem = memo(function LocalProjectItem({
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
           >
-          <SortableContext
-            items={sessionNodes
-              .filter((node) => node.depth === 0)
-              .map((node) => sidebarSessionSortableId(node.item.id))}
-            strategy={verticalListSortingStrategy}
+          <SidebarSessionWindow
+            nodes={sessionNodes}
+            rowPitch={35}
+            selectedId={isMobile ? null : selectedSessionId}
           >
-          {sessionNodes.map((node) => {
+            {(node, reorderRootIds) => {
             const session = node.item;
             const activity = getEffectiveSessionActivitySummary(
               session,
               childSessionsByParent,
               liveSessionStatuses
             );
-            const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () =>
-              onToggleOpenedBySessions(session.id)
-            );
-            const reorderRootIds = sessionNodes
-              .filter((visible) => visible.depth === 0)
-              .map((visible) => visible.item.id);
             const canReorderThisRow =
               canReorderSessions && node.depth === 0 && reorderRootIds.length > 1;
             const treeRow = (
               <SessionOpenedByTreeRow key={session.id} depth={node.depth} gutter={showTreeGutter}>
                 <LocalProjectSessionItem
-                  session={session}
+                  node={node}
                   isWorking={activity.isWorking}
                   isWaitingPermission={activity.isWaitingPermission}
                   hasUnreadMessages={activity.hasUnreadMessages}
@@ -1362,7 +1361,7 @@ export const LocalProjectItem = memo(function LocalProjectItem({
                   openerRootSessionId={
                     session.openedByRootSessionId ?? resolveOpenerRowId(session.openedBySessionId)
                   }
-                  openedByTree={openedByTree}
+                  onToggleOpenedBySessions={onToggleOpenedBySessions}
                   sharing={sessionSharingById.get(session.id)}
                   archiveTooltipLabel={archiveTooltipLabel}
                   archiveActionLabel={archiveActionLabel}
@@ -1386,8 +1385,8 @@ export const LocalProjectItem = memo(function LocalProjectItem({
                 {treeRow}
               </SortableSessionTreeRow>
             );
-          })}
-          </SortableContext>
+          }}
+          </SidebarSessionWindow>
           </DndContext>
         </div>
       ) : null}
@@ -1396,6 +1395,7 @@ export const LocalProjectItem = memo(function LocalProjectItem({
 }, localProjectItemPropsEqual);
 
 export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
+  const store = useStore();
   const { t, i18n } = useTranslation();
   const router = useRouter();
   // Narrow subscription: the sidebar only derives state from pathname + search,
@@ -1492,6 +1492,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const workspaceDataReady = workspaceDataScope?.status === 'ready';
   const scopedWorkspaceId = workspaceDataReady ? workspaceDataScope.workspaceId : null;
   const { sessions, allActiveSessions } = useVisibleSessionMetas({
+    includeBackgroundMeta: false,
     workspaceId: scopedWorkspaceId,
     enabled: workspaceDataReady,
   });
@@ -1684,10 +1685,12 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     [copySessionUrl, t]
   );
 
+  const latestSessionSharing = useLatestRef({ sessionById, sessionSharingById });
   const handleRequestShareSession = useCallback(
     (sessionId: string) => {
-      const sharing = sessionSharingById.get(sessionId);
-      const session = sessionById.get(sessionId);
+      const current = latestSessionSharing.current;
+      const sharing = current.sessionSharingById.get(sessionId);
+      const session = current.sessionById.get(sessionId);
       if (!sharing || sharing.visibility !== 'private') return;
 
       if (sharing.privateReason === 'machine-not-registered') {
@@ -1706,7 +1709,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         sharing,
       });
     },
-    [defaultSessionTitle, sessionById, sessionSharingById, t]
+    [defaultSessionTitle, latestSessionSharing, t]
   );
 
   const handleConfirmSessionShare = useCallback(async () => {
@@ -2597,7 +2600,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         void openMainBrain();
         return;
       }
-      const meta = allActiveSessions.find((item) => item.id === sessionId);
+      const meta = store.get(sessionMetaAtomFamily(getSessionRoomId(sessionId as SessionId)));
       if (meta?.wf?.card) {
         setPendingMainBrainCardDrop({
           cardId: meta.wf.card,
@@ -2617,9 +2620,9 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       void openMainBrain();
     },
     [
-      allActiveSessions,
       closeMobileDrawer,
       mainBrainSession,
+      store,
       openMainBrain,
       setPendingMainBrainCardDrop,
       setPendingMainBrainSessionMention,
@@ -2864,7 +2867,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   );
   const projectSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, scrollBehavior: 'auto' })
   );
   const handleProjectDragEnd = useCallback(
     (event: DragEndEvent) => {

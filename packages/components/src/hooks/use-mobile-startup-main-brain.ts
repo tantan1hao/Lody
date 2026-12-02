@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
+import { selectAtom } from 'jotai/utils';
 import { useRouter } from '@tanstack/react-router';
 import { isElectronRenderer } from '@/lib/electron';
 import { sessionMetaCacheAtom } from '@/atoms/doc-meta';
@@ -28,12 +29,16 @@ export function useMobileStartupMainBrain({
   onLanding: boolean;
 }): void {
   const router = useRouter();
-  const sessionMetaCache = useAtomValue(sessionMetaCacheAtom);
   const savedSessionId = useAtomValue(mainBrainSessionIdAtom);
-  const target = useMemo(
-    () => resolveMobileStartupSession(Object.values(sessionMetaCache), savedSessionId),
-    [sessionMetaCache, savedSessionId]
+  const targetIdAtom = useMemo(
+    () =>
+      selectAtom(
+        sessionMetaCacheAtom,
+        (cache) => resolveMobileStartupSession(Object.values(cache), savedSessionId)?.id
+      ),
+    [savedSessionId]
   );
+  const targetId = useAtomValue(targetIdAtom);
 
   useEffect(() => {
     if (startupHandled || !enabled || !workspaceName) return;
@@ -46,11 +51,11 @@ export function useMobileStartupMainBrain({
       startupHandled = true;
       return;
     }
-    if (!target) return;
+    if (!targetId) return;
     startupHandled = true;
     void router.navigate({
       to: '/$workspaceName/sessions/$sessionId',
-      params: { workspaceName, sessionId: target.id },
+      params: { workspaceName, sessionId: targetId },
     });
-  }, [enabled, onLanding, router, target, workspaceName]);
+  }, [enabled, onLanding, router, targetId, workspaceName]);
 }

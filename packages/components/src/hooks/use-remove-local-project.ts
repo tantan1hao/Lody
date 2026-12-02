@@ -126,7 +126,7 @@ export function useRemoveLocalProject() {
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
   const workspaceId = useAtomValue(currentWorkspaceIdAtom) as WorkspaceId | null;
   const currentUserId = useAtomValue(userAtom)?.id;
-  const { allActiveSessions } = useVisibleSessionMetas();
+  const { allActiveSessions } = useVisibleSessionMetas({ includeBackgroundMeta: false });
   const { requestSessionCancel } = useSessionActions();
 
   const getRemoveLocalProjectImpact = useCallback(

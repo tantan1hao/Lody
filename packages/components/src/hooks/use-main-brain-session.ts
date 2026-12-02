@@ -1,8 +1,8 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback } from 'react';
 import { atom, useAtom, useAtomValue } from 'jotai';
 import { useRouter } from '@tanstack/react-router';
 import { toast } from 'sonner';
-import type { LocalProjectId } from '@lody/shared';
+import { getSessionRoomId, type LocalProjectId, type SessionId } from '@lody/shared';
 import { activeWorkspaceRuntimeAtom, userAtom } from '@/atoms';
 import { getAllAgentConfigAtom } from '@/atoms/agents';
 import { sessionMetaCacheAtom } from '@/atoms/doc-meta';
@@ -25,23 +25,26 @@ import { useWorkspaceRouteTargetSlug } from '../providers/workspace-route-target
 // create duplicate main brain sessions.
 const mainBrainBusyAtom = atom(false);
 
+export const resolvedMainBrainSessionAtom = atom((get) => {
+  const cache = get(sessionMetaCacheAtom);
+  const savedSessionId = get(mainBrainSessionIdAtom);
+  const saved = savedSessionId ? cache[getSessionRoomId(savedSessionId as SessionId)] : undefined;
+  if (saved && !saved.isArchived && !saved.parentSessionId) return saved;
+  return resolveMainBrainSession(Object.values(cache), savedSessionId);
+});
+
 export function useMainBrainSession() {
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
   const user = useAtomValue(userAtom);
   const localMachineId = useAtomValue(localMachineIdAtom);
   const allAgentConfigs = useAtomValue(getAllAgentConfigAtom);
-  const sessionMetaCache = useAtomValue(sessionMetaCacheAtom);
   const [savedSessionId, setSavedSessionId] = useAtom(mainBrainSessionIdAtom);
   const [isBusy, setIsBusy] = useAtom(mainBrainBusyAtom);
   const workspaceSlug = useWorkspaceRouteTargetSlug();
   const router = useRouter();
   const { createSession, archiveSession, updateSessionTitle } = useSessionActions();
 
-  const allSessions = useMemo(() => Object.values(sessionMetaCache), [sessionMetaCache]);
-  const mainBrainSession = useMemo(
-    () => resolveMainBrainSession(allSessions, savedSessionId),
-    [allSessions, savedSessionId]
-  );
+  const mainBrainSession = useAtomValue(resolvedMainBrainSessionAtom);
 
   const createFreshMainBrainSession = useCallback(async () => {
     if (!runtime || !workspaceSlug || !user?.id) {

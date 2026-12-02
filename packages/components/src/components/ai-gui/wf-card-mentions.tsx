@@ -1,16 +1,16 @@
 import { useCallback, useMemo, useState, type DragEvent } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
+import { selectAtom } from 'jotai/utils';
 import { Brain, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
 import { machineMetaCacheAtom, sessionMetaCacheAtom } from '@/atoms/doc-meta';
-import { mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
 import {
   HARNESS_STYLE,
   TONE_STYLE,
   roleLabel,
 } from '@/components/jiangong/jiangong-view';
-import { resolveMainBrainSession } from '@/lib/main-brain-session';
+import { resolvedMainBrainSessionAtom } from '@/hooks/use-main-brain-session';
 import type { SessionNavigationTarget } from '@/lib/session-navigation';
 import {
   clearWfCardDrag,
@@ -310,6 +310,29 @@ const InlineWfMentionCard = ({
   );
 };
 
+const sessionsByWfCardAtom = atom((get) => {
+  const grouped = new Map<string, SessionMeta[]>();
+  for (const session of Object.values(get(sessionMetaCacheAtom))) {
+    const id = session.wf?.card;
+    if (typeof id !== 'string') continue;
+    const key = id.trim().toLowerCase();
+    const group = grouped.get(key);
+    if (group) group.push(session);
+    else grouped.set(key, [session]);
+  }
+  return grouped;
+});
+
+const selectSessionsForWfCards = (cardIds: readonly string[]) =>
+  selectAtom(
+    sessionsByWfCardAtom,
+    (groups) => cardIds.flatMap((id) => groups.get(id.trim().toLowerCase()) ?? []),
+    (previous, next) =>
+      previous.length === next.length && previous.every((session, index) => session === next[index])
+  );
+
+const mainBrainMentionTargetAtom = atom((get) => get(resolvedMainBrainSessionAtom)?.id ?? null);
+
 const AssistantWfCardMentionsInner = ({
   cardIds,
   onOpenSession,
@@ -319,14 +342,11 @@ const AssistantWfCardMentionsInner = ({
   onOpenSession?: (target: SessionNavigationTarget) => void;
   className?: string;
 }) => {
-  const sessionMetaCache = useAtomValue(sessionMetaCacheAtom);
   const machineMetaCache = useAtomValue(machineMetaCacheAtom);
-  const savedMainBrainId = useAtomValue(mainBrainSessionIdAtom);
+  const mainBrainSessionId = useAtomValue(mainBrainMentionTargetAtom);
 
-  const allSessions = useMemo(
-    () => Object.values(sessionMetaCache) as SessionMeta[],
-    [sessionMetaCache]
-  );
+  const sessionsAtom = useMemo(() => selectSessionsForWfCards(cardIds), [cardIds]);
+  const sessions = useAtomValue(sessionsAtom);
   const boardCards = useMemo(
     () => collectMachineBoardCards(machineMetaCache as Record<string, unknown>),
     [machineMetaCache]
@@ -335,24 +355,25 @@ const AssistantWfCardMentionsInner = ({
     () =>
       resolveMentionedWfCards({
         cardIds,
-        sessions: allSessions,
+        sessions,
         boardCards,
       }),
-    [allSessions, boardCards, cardIds]
+    [sessions, boardCards, cardIds]
   );
-  const mainBrainSession = useMemo(
-    () => resolveMainBrainSession(allSessions, savedMainBrainId),
-    [allSessions, savedMainBrainId]
+  const verdictIds = useMemo(
+    () =>
+      mentions
+        .map((item) => item.wf.verdictCard?.trim())
+        .filter((id): id is string => Boolean(id)),
+    [mentions]
   );
-
+  const verdictSessionsAtom = useMemo(() => selectSessionsForWfCards(verdictIds), [verdictIds]);
+  const verdictSessions = useAtomValue(verdictSessionsAtom);
   const verdictSessionMap = useMemo(() => {
-    const verdictIds = mentions
-      .map((item) => item.wf.verdictCard?.trim())
-      .filter((id): id is string => Boolean(id));
     if (verdictIds.length === 0) return new Map<string, SessionId>();
     const resolvedVerdicts = resolveMentionedWfCards({
       cardIds: verdictIds,
-      sessions: allSessions,
+      sessions: verdictSessions,
       boardCards,
     });
     const map = new Map<string, SessionId>();
@@ -362,7 +383,7 @@ const AssistantWfCardMentionsInner = ({
       }
     }
     return map;
-  }, [allSessions, boardCards, mentions]);
+  }, [boardCards, verdictIds, verdictSessions]);
 
   if (mentions.length === 0) {
     return null;
@@ -385,7 +406,7 @@ const AssistantWfCardMentionsInner = ({
             key={item.cardId}
             item={item}
             verdictSessionId={verdictSessionMap.get(verdictKey) ?? null}
-            mainBrainSessionId={mainBrainSession?.id ?? null}
+            mainBrainSessionId={mainBrainSessionId}
             onOpenSession={onOpenSession}
           />
         );
