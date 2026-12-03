@@ -53,13 +53,18 @@ function getSessionTimestamp(session: SessionMeta): number {
   return Math.max(wfTs, lastMsg, created);
 }
 
+function fenceBody(line: string): string {
+  return line.replace(/^(?:[ \t]{0,3}>[ \t]?)*/, '');
+}
+
 function blankFencedCode(text: string): string {
   const lines = text.split('\n');
   const out: string[] = [];
   let fence: string | null = null;
   for (const line of lines) {
+    const body = fenceBody(line);
     if (fence === null) {
-      const open = /^[ \t]{0,3}(```+|~~~+)(.*)$/.exec(line);
+      const open = /^[ \t]{0,3}(```+|~~~+)(.*)$/.exec(body);
       if (open) {
         const marker = open[1]!;
         const rest = open[2] ?? '';
@@ -76,7 +81,7 @@ function blankFencedCode(text: string): string {
       continue;
     }
     out.push(' '.repeat(line.length));
-    if (new RegExp(`^[ \\t]{0,3}${fence}[ \\t]*$`).test(line)) fence = null;
+    if (new RegExp(`^[ \\t]{0,3}${fence}[ \\t]*$`).test(body)) fence = null;
   }
   return out.join('\n');
 }
@@ -87,10 +92,11 @@ function isPathOrUrlContext(text: string, start: number, end: number): boolean {
   while (from > 0 && !/\s/.test(text[from - 1]!)) from -= 1;
   while (to < text.length && !/\s/.test(text[to]!)) to += 1;
   const token = text.slice(from, to);
-  if (/[a-z][a-z0-9+.-]*:\/\//i.test(token)) return true;
-  const prev = start > 0 ? text[start - 1] : '';
-  const next = end < text.length ? text[end] : '';
-  return prev === '/' || prev === '\\' || next === '/' || next === '\\';
+  const core = token.replace(/^[\s`'"(<\[]+|[\s`'").,;:!?<>\]]+$/g, '');
+  if (/[\\/]/.test(core)) return true;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(core)) return true;
+  if (/^www\./i.test(core)) return true;
+  return false;
 }
 
 /**
@@ -120,12 +126,6 @@ export function extractWfCardIdsFromText(text: string, limit = 6): string[] {
   return result;
 }
 
-function cardsAhead(after: readonly string[] | undefined): number | null {
-  if (!Array.isArray(after)) return null;
-  const count = after.filter((id) => typeof id === 'string' && id.trim().length > 0).length;
-  return count > 0 ? count : null;
-}
-
 function runningMinutes(
   wf: Pick<WfCardMeta, 'startedAt' | 'durationSec'>,
   nowMs: number
@@ -143,20 +143,28 @@ function runningMinutes(
 }
 
 /**
- * One short sentence beside a card status. Queue count comes from `after`
- * (the cards this one is waiting on). Elapsed minutes come from `startedAt`.
+ * One short sentence beside a card status.
+ * `after` lists predecessor cards, not a queue position, so a queued card
+ * with no queue position says 「等空位」. Elapsed minutes come from `startedAt`.
+ * 「自测通过·验收中」 is the supervisor label while an independent review runs.
  */
 export function describeWfCardStatusNote(
-  wf: Pick<WfCardMeta, 'label' | 'status' | 'startedAt' | 'durationSec' | 'after'>,
+  wf: Pick<WfCardMeta, 'label' | 'status' | 'startedAt' | 'durationSec' | 'after' | 'verdictCard'>,
   nowMs: number = Date.now()
 ): string | null {
   const label = wf.label ?? '';
   const status = wf.status ?? '';
   if (label.includes('没过') || status.includes('没过')) return '验收没过，等返修';
-  if (label.includes('等验收') || status.includes('等验收')) return '做完了，在独立验收';
-  if (label.includes('排队') || status.includes('排队')) {
-    const ahead = cardsAhead(wf.after);
-    return ahead == null ? '等空位' : `等空位，前面还有 ${ahead} 张`;
+  if (
+    label.includes('等验收') ||
+    status.includes('等验收') ||
+    label.includes('验收中') ||
+    status.includes('验收中')
+  ) {
+    return '做完了，在独立验收';
+  }
+  if (label.includes('排队') || status.includes('排队') || status === 'queued') {
+    return '等空位';
   }
   if (label.includes('在跑') || status.includes('在跑') || /^running$/i.test(status)) {
     const minutes = runningMinutes(wf, nowMs);

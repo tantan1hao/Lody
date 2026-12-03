@@ -122,7 +122,7 @@ describe('plain wf card mentions', () => {
       title: '没过的卡',
     };
 
-    expect(describeWfCardStatusNote(queued, nowMs)).toBe('等空位，前面还有 2 张');
+    expect(describeWfCardStatusNote(queued, nowMs)).toBe('等空位');
     expect(describeWfCardStatusNote({ ...queued, after: undefined }, nowMs)).toBe('等空位');
     expect(describeWfCardStatusNote(running, nowMs)).toBe('已跑 12 分钟');
     expect(describeWfCardStatusNote(review, nowMs)).toBe('做完了，在独立验收');
@@ -138,10 +138,46 @@ describe('plain wf card mentions', () => {
     expect(html).toContain('data-wf-card-mention="lody-1203-r01"');
     expect(html).toContain('data-wf-card-mention="lody-1203-v01"');
     expect(html).toContain('data-wf-card-mention="lody-1203-f01"');
-    expect(html).toContain('等空位，前面还有 2 张');
+    expect(html).toContain('等空位');
+    expect(html).not.toContain('前面还有');
     expect(html).toContain('已跑 12 分钟');
     expect(html).toContain('做完了，在独立验收');
     expect(html).toContain('验收没过，等返修');
     expect(html.match(/data-wf-card-mention=/g)).toHaveLength(4);
+  });
+
+  it('does not count passed predecessor cards as people ahead in the queue', () => {
+    expect(
+      describeWfCardStatusNote({
+        status: 'queued',
+        label: '排队',
+        after: ['lody-1203-a01', 'lody-1203-a02'],
+      })
+    ).toBe('等空位');
+  });
+
+  it('explains a card whose supervisor label is 自测通过·验收中', () => {
+    const card: WfCardMeta = {
+      card: 'lody-1203-ux04',
+      status: 'pass',
+      label: '自测通过·验收中',
+      tone: 'ok',
+      verdictCard: 'lody-1203-ux04-rv',
+      title: '裸卡号实时卡片',
+    };
+    expect(describeWfCardStatusNote(card)).toBe('做完了，在独立验收');
+    const html = renderMentions('lody-1203-ux04 已派出', [], [card]);
+    expect(html).toContain('data-wf-card-mention="lody-1203-ux04"');
+    expect(html).toContain('做完了，在独立验收');
+  });
+
+  it('skips quoted code fences, relative paths, and www urls', () => {
+    expect(
+      extractWfCardIdsFromText('> ```\n> lody-1203-ux01\n> ```\n\nlody-1203-ux02 已派出')
+    ).toEqual(['lody-1203-ux02']);
+    expect(extractWfCardIdsFromText('> lody-1203-ux03 已派出')).toEqual(['lody-1203-ux03']);
+    expect(extractWfCardIdsFromText('./logs/build-lody-1203-ux01.md')).toEqual([]);
+    expect(extractWfCardIdsFromText('www.example.com/?card=lody-1203-ux01')).toEqual([]);
+    expect(extractWfCardIdsFromText('lody-1203-ux01 已派出')).toEqual(['lody-1203-ux01']);
   });
 });
