@@ -5,6 +5,7 @@ import type { MachineId, SessionId, SessionMeta, WfCardMeta } from '@lody/shared
 
 import { machineMetaCacheAtom, sessionMetaCacheAtom } from '../src/atoms/doc-meta';
 import { AssistantWfCardMentions } from '../src/components/ai-gui/wf-card-mentions';
+import { parseAssistantMarkdown } from '../src/lib/assistant-markdown';
 import { describeWfCardStatusNote, extractWfCardIdsFromText } from '../src/lib/wf-card-mentions';
 
 function makeSession(id: string, wf: WfCardMeta): SessionMeta {
@@ -197,6 +198,35 @@ describe('plain wf card mentions', () => {
     expect(extractWfCardIdsFromText('https://example.com，lody-1203-ux01 已派出')).toEqual([
       'lody-1203-ux01',
     ]);
+  });
+
+  it('reads the card id after a www autolink that swallowed a chinese comma', () => {
+    expect(extractWfCardIdsFromText('www.example.com，lody-1203-ux01 已派出')).toEqual([
+      'lody-1203-ux01',
+    ]);
+    expect(extractWfCardIdsFromText('www.example.com/lody-1203-ux01')).toEqual([]);
+  });
+
+  it('skips a file url including the fragment after the hash', () => {
+    expect(extractWfCardIdsFromText('file:///tmp/report.md#lody-1203-ux01')).toEqual([]);
+    expect(extractWfCardIdsFromText('file:///tmp/lody-1203-ux01')).toEqual([]);
+  });
+
+  it('skips a whole path token, including a chinese filename', () => {
+    expect(extractWfCardIdsFromText('请打开 /tmp/中文-lody-1203-ux01')).toEqual([]);
+    expect(extractWfCardIdsFromText('请打开 /tmp/lody-1203-ux01/card.md')).toEqual([]);
+  });
+
+  it('does not read a card id from an image alt or an image address', () => {
+    expect(extractWfCardIdsFromText('![lody-1203-ux01](report.png)')).toEqual([]);
+    expect(extractWfCardIdsFromText('![看图](lody-1203-ux01.png)')).toEqual([]);
+  });
+
+  it('keeps an explicit link destination that contains non-ascii text', () => {
+    const tree = parseAssistantMarkdown('[https://example.com/报告](https://example.com/报告)');
+    const paragraph = tree.children?.[0];
+    const link = paragraph?.children?.[0];
+    expect(link?.url).toBe('https://example.com/报告');
   });
 
   it('keeps a backtick card id when the same line later mentions a path', () => {

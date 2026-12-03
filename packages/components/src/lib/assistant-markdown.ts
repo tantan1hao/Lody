@@ -18,29 +18,25 @@ type MdastNode = {
 // the card id that follows: https://example.com，lody-1203-ux01
 const AUTOLINK_PATTERN = /(https?:\/\/[^\s<\u0080-\uFFFF]+|www\.[^\s<\u0080-\uFFFF]+)/giu;
 
-const firstNonAsciiIndex = (value: string): number => {
-  for (let index = 0; index < value.length; ) {
-    const code = value.codePointAt(index);
-    if (code === undefined) break;
-    if (code > 0x7f) return index;
-    index += code > 0xffff ? 2 : 1;
-  }
-  return -1;
-};
-
-// remark-gfm autolinks run at parse time and keep characters through the first
-// whitespace, including a following Chinese comma and card id. Trim those back
-// to the same ASCII boundary this file's own autolink uses.
-const splitAutolinkAtNonAscii = (node: MdastNode): MdastNode[] | null => {
+// GFM autolinks keep going through a Chinese comma, and `www.` links store
+// `http://` on the url while the visible text omits it. Put the comma and the
+// prose after it back into a text node. Leave an explicit link destination as
+// the author wrote it.
+const splitSwallowedComma = (node: MdastNode): MdastNode[] | null => {
   if (node.type !== 'link' || typeof node.url !== 'string') return null;
   const onlyChild = node.children?.length === 1 ? node.children[0] : undefined;
-  if (!onlyChild || onlyChild.type !== 'text' || onlyChild.value !== node.url) return null;
-  const cut = firstNonAsciiIndex(node.url);
+  if (!onlyChild || onlyChild.type !== 'text' || typeof onlyChild.value !== 'string') return null;
+  const text = onlyChild.value;
+  const url = node.url;
+  const autolink = text === url || url === `http://${text}` || url === `https://${text}`;
+  if (!autolink) return null;
+  const cut = text.indexOf('，');
   if (cut <= 0) return null;
-  const url = node.url.slice(0, cut);
-  const rest = node.url.slice(cut);
+  const visible = text.slice(0, cut);
+  const rest = text.slice(cut);
+  const nextUrl = text === url ? visible : url.slice(0, url.length - (text.length - cut));
   return [
-    { ...node, url, children: [{ type: 'text', value: url }] },
+    { ...node, url: nextUrl, children: [{ type: 'text', value: visible }] },
     { type: 'text', value: rest },
   ];
 };
@@ -126,7 +122,7 @@ const remarkLinkifyPlainUrls = () => {
 
     const nextChildren: MdastNode[] = [];
     for (const child of children) {
-      const splitAutolink = splitAutolinkAtNonAscii(child);
+      const splitAutolink = splitSwallowedComma(child);
       if (splitAutolink) {
         const [linkNode, restNode] = splitAutolink;
         nextChildren.push(linkNode!);
@@ -265,37 +261,56 @@ export function parseAssistantMarkdown(markdown: string): MdastNode {
   return processor.runSync(processor.parse(markdown)) as MdastNode;
 }
 
-function isLinkAddress(value: string, url: string): boolean {
-  return value === url || url === `https://${value}` || url === `http://${value}`;
+const PATH_BREAK = /[\s，。！？；：、]/;
+
+/** A file URL and its #fragment are one token, even when Markdown splits the hash. */
+export function maskFileUrls(markdown: string): string {
+  return markdown.replace(/file:\/\/\S+/gi, (token) => ' '.repeat(token.length));
 }
 
-/** Plain text and inline code, in document order. Code blocks and link/image addresses are omitted. */
+/** Drop a whole path or file URL, including a #fragment and a Chinese filename. */
+export function maskPathsAndFileUrls(value: string): string {
+  const skip = new Array<boolean>(value.length).fill(false);
+  const isBreak = (char: string) => PATH_BREAK.test(char);
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] !== '/') continue;
+    let start = index;
+    let end = index + 1;
+    while (start > 0 && !isBreak(value[start - 1]!)) start -= 1;
+    while (end < value.length && !isBreak(value[end]!)) end += 1;
+    for (let cursor = start; cursor < end; cursor += 1) skip[cursor] = true;
+  }
+  if (!skip.some(Boolean)) return value;
+  let masked = '';
+  for (let index = 0; index < value.length; index += 1) {
+    masked += skip[index] ? ' ' : value[index];
+  }
+  return masked;
+}
+
+/** Plain text and inline code only. Links, images (including alt), and code blocks are omitted. */
 export function collectAssistantMarkdownCardText(markdown: string): string[] {
   const parts: string[] = [];
-  const visit = (node: MdastNode, address: string | null) => {
-    if (node.type === 'code' || node.type === 'math' || node.type === 'inlineMath') return;
-    if (node.type === 'image' || node.type === 'imageReference') {
-      const url = typeof node.url === 'string' ? node.url : '';
-      if (typeof node.alt === 'string' && url && !isLinkAddress(node.alt, url)) {
-        parts.push(node.alt);
-      } else if (typeof node.alt === 'string' && !url) {
-        parts.push(node.alt);
-      }
-      return;
-    }
-    if (node.type === 'link' || node.type === 'linkReference' || node.type === 'definition') {
-      const url = typeof node.url === 'string' ? node.url : address;
-      for (const child of node.children ?? []) visit(child, url);
+  const visit = (node: MdastNode) => {
+    if (
+      node.type === 'code' ||
+      node.type === 'math' ||
+      node.type === 'inlineMath' ||
+      node.type === 'image' ||
+      node.type === 'imageReference' ||
+      node.type === 'link' ||
+      node.type === 'linkReference' ||
+      node.type === 'definition'
+    ) {
       return;
     }
     if (node.type === 'text' || node.type === 'inlineCode') {
-      const value = node.value ?? '';
-      if (address && isLinkAddress(value, address)) return;
-      if (value) parts.push(value);
+      const value = maskPathsAndFileUrls(node.value ?? '');
+      if (value.trim()) parts.push(value);
       return;
     }
-    for (const child of node.children ?? []) visit(child, address);
+    for (const child of node.children ?? []) visit(child);
   };
-  visit(parseAssistantMarkdown(markdown), null);
+  visit(parseAssistantMarkdown(maskFileUrls(markdown)));
   return parts;
 }
