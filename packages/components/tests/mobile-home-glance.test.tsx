@@ -202,6 +202,7 @@ describe('home glance', () => {
       { tone: 'warn', title: '截图没验全', updatedAtMs: Date.parse('2026-12-03T11:30:00.000Z') },
       { tone: 'ok', title: '已经通过', updatedAtMs: Date.parse('2026-12-03T12:04:00.000Z') },
     ],
+    nowMs: NOW,
   });
 
   it('counts decisions, running work, and failed or unverified cards', async () => {
@@ -239,6 +240,7 @@ describe('home glance', () => {
     const clear = buildHomeGlance({
       brainTasks: [{ id: 'done', title: '已经做完', status: '已完成' }],
       cards: [{ tone: 'ok', title: '通过了', updatedAtMs: NOW }],
+      nowMs: NOW,
     });
     expect(clear).toEqual({ kind: 'clear' });
     const view = mount(
@@ -283,6 +285,132 @@ describe('home glance', () => {
     );
     await view.unmount();
   });
+
+  it('counts one root once, and drops a family whose latest card passed or stopped', () => {
+    const open = buildHomeGlance({
+      brainTasks: [],
+      nowMs: NOW,
+      cards: [
+        { id: 'lody-1203-ux02', tone: 'bad', title: '首页还是空的', updatedAtMs: NOW - 5 * HOUR },
+        {
+          id: 'lody-1203-ux02-rv',
+          tone: 'bad',
+          title: '验收首页还是空的',
+          updatedAtMs: NOW - 4 * HOUR,
+        },
+        {
+          id: 'lody-1203-ux02-rv2',
+          tone: 'bad',
+          title: '复验首页还是空的',
+          updatedAtMs: NOW - HOUR,
+        },
+      ],
+    });
+    expect(open.kind).toBe('rows');
+    if (open.kind !== 'rows') return;
+    expect(open.rows.map((row) => [row.id, row.count, row.title])).toEqual([
+      ['decide', 0, ''],
+      ['run', 0, ''],
+      ['miss', 1, '复验首页还是空的'],
+    ]);
+
+    const passed = buildHomeGlance({
+      brainTasks: [],
+      nowMs: NOW,
+      cards: [
+        { id: 'lody-1203-ux02', tone: 'bad', title: '首页还是空的', updatedAtMs: NOW - 5 * HOUR },
+        {
+          id: 'lody-1203-ux02-rv2',
+          tone: 'ok',
+          label: '验收通过',
+          title: '首页验收通过',
+          updatedAtMs: NOW - HOUR,
+        },
+        { id: 'wf-1203-p21', tone: 'bad', title: '旧失败', updatedAtMs: NOW - 3 * HOUR },
+        {
+          id: 'wf-1203-p21h',
+          tone: 'ok',
+          label: '验收通过',
+          title: '后续已经通过',
+          updatedAtMs: NOW - 2 * HOUR,
+        },
+        { id: 'lody-1201-06', tone: 'bad', title: '早先没过', updatedAtMs: NOW - 4 * HOUR },
+        {
+          id: 'lody-1201-06c',
+          tone: 'off',
+          status: 'stopped',
+          label: '已停',
+          title: '后续已停',
+          updatedAtMs: NOW - HOUR,
+        },
+      ],
+    });
+    expect(passed).toEqual({ kind: 'clear' });
+  });
+
+  it('keeps a card that is waiting for a person, and drops a stale failure or a paused project', () => {
+    const glance = buildHomeGlance({
+      brainTasks: [
+        {
+          id: 'old-run',
+          title: '昨天还在跑',
+          status: '进行中',
+          updatedAt: new Date(NOW - 25 * HOUR).toISOString(),
+        },
+        {
+          id: 'fresh-run',
+          title: '这小时在跑',
+          status: '进行中',
+          updatedAt: new Date(NOW - HOUR).toISOString(),
+        },
+        {
+          id: 'old-ask',
+          title: '还等长官',
+          status: '等长官',
+          updatedAt: new Date(NOW - 30 * HOUR).toISOString(),
+        },
+      ],
+      nowMs: NOW,
+      pausedProjects: ['心里'],
+      cards: [
+        {
+          id: 'old-bad',
+          tone: 'bad',
+          title: '三天前没过',
+          updatedAtMs: NOW - 72 * HOUR,
+          project: 'wf',
+        },
+        {
+          id: 'old-wait',
+          tone: 'wait',
+          title: '还等你选',
+          updatedAtMs: NOW - 48 * HOUR,
+          project: 'wf',
+        },
+        {
+          id: 'held',
+          tone: 'bad',
+          title: '暂停项目里的失败',
+          updatedAtMs: NOW - HOUR,
+          project: '心里',
+        },
+        {
+          id: 'held-wait',
+          tone: 'wait',
+          title: '暂停项目里等你',
+          updatedAtMs: NOW - HOUR,
+          project: '心里',
+        },
+      ],
+    });
+    expect(glance.kind).toBe('rows');
+    if (glance.kind !== 'rows') return;
+    expect(glance.rows.map((row) => [row.id, row.count, row.title])).toEqual([
+      ['decide', 2, '还等长官'],
+      ['run', 1, '这小时在跑'],
+      ['miss', 0, ''],
+    ]);
+  });
 });
 
 describe('production home opens the supervisor route', () => {
@@ -319,8 +447,18 @@ describe('production home opens the supervisor route', () => {
         sessions: [],
         brainTasks: {
           tasks: [
-            { id: 'decide', title: '要定的事', status: '等长官' },
-            { id: 'run', title: '在跑的事', status: '进行中' },
+            {
+              id: 'decide',
+              title: '要定的事',
+              status: '等长官',
+              updatedAt: new Date(NOW).toISOString(),
+            },
+            {
+              id: 'run',
+              title: '在跑的事',
+              status: '进行中',
+              updatedAt: new Date(NOW).toISOString(),
+            },
           ],
         },
         wfBoard: {

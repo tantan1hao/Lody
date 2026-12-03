@@ -21,6 +21,7 @@ const rows = buildHomeGlance({
     { tone: 'bad', title: '登录回归没过', updatedAtMs: Date.parse('2026-12-03T07:00:00.000Z') },
     { tone: 'warn', title: '截图没验全', updatedAtMs: Date.parse('2026-12-03T11:30:00.000Z') },
   ],
+  nowMs: now,
 });
 
 const meta = {

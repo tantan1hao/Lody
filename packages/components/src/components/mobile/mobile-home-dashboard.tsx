@@ -18,11 +18,15 @@ function glanceCards(groups: readonly OwnerGroup[]): HomeGlanceCard[] {
       const wf = item.main.wf;
       if (!wf.stub) {
         out.push({
+          id: item.card,
           tone: item.tone,
           title: wf.title || wf.goal || item.card,
           updatedAtMs: item.updatedAt > 0 ? item.updatedAt * 1000 : 0,
           unverified: wf.unverified === true,
           running: item.running,
+          project: wf.project,
+          status: wf.status,
+          label: wf.label,
         });
       }
       if (item.children.length) walk(item.children);
@@ -41,7 +45,7 @@ export function MobileHomeDashboard({
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
   const { machines } = useVisibleMachineMetas({ includeMachineFlock: false });
   const machineMeta = useAtomValue(machineMetaCacheAtom);
-  const { groups } = useJiangong();
+  const { groups, holds } = useJiangong();
   const now = useStableNow().getTime();
   const radar = useMemo(() => {
     const visibleMeta = Object.values(machineMeta).filter((meta) => machines.has(meta.id));
@@ -52,8 +56,10 @@ export function MobileHomeDashboard({
       buildHomeGlance({
         brainTasks: pickBrainTasks(Object.values(machineMeta))?.tasks ?? [],
         cards: glanceCards(groups),
+        nowMs: now,
+        pausedProjects: holds.map((hold) => hold.project),
       }),
-    [groups, machineMeta]
+    [groups, holds, machineMeta, now]
   );
   const greeting = mobileGreeting(shanghaiHour(new Date(now)));
   const openCard = (card: RadarHomeCard) => {
