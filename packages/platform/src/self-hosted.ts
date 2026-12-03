@@ -52,29 +52,13 @@ const HttpsUrlSchema = z
     }
   });
 
-function parseControlOrigin(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error('URL must be a valid URL');
-  }
-  const loopbackHttp = url.protocol === 'http:' && isLoopbackHostname(url.hostname);
-  if (url.protocol !== 'https:' && !loopbackHttp) throw new Error('URL must use HTTPS');
-  if (url.username || url.password) throw new Error('URL must not contain credentials');
-  if (url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('controlOrigin must be an HTTPS origin without a path');
-  }
-  return url.origin;
-}
-
 const ControlOriginSchema = z
   .string()
   .trim()
   .min(1)
   .transform((value, ctx) => {
     try {
-      return parseControlOrigin(value);
+      return resolveSelfHostedControlOrigin(value);
     } catch (error) {
       ctx.addIssue({
         code: 'custom',
@@ -180,7 +164,19 @@ export function resolveSelfHostedControlOrigin(
 ): string {
   const candidate = configured?.trim() || fallbackOrigin?.trim();
   if (!candidate) throw new Error('Self-hosted control origin is not configured');
-  return ControlOriginSchema.parse(candidate);
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    throw new Error('URL must be a valid URL');
+  }
+  const loopbackHttp = url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  if (url.protocol !== 'https:' && !loopbackHttp) throw new Error('URL must use HTTPS');
+  if (url.username || url.password) throw new Error('URL must not contain credentials');
+  if (url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('controlOrigin must be an HTTPS origin without a path');
+  }
+  return url.origin;
 }
 
 export function getSelfHostedConfigUrl(controlOrigin: string): string {
@@ -251,7 +247,7 @@ export function createStaticLoroStreamsTokenProvider(
   config: SelfHostedStreamsConfig,
   requestOrigin = globalThis.location?.origin
 ): LoroStreamsTokenProvider {
-  const baseUrl = parseControlOrigin(config.baseUrl);
+  const baseUrl = parseHttpsUrl(config.baseUrl, 'Streams base URL').replace(/\/$/u, '');
   const token = config.token.trim();
   if (!token) throw new Error('Streams token must not be empty');
   const useSameOriginCredentials = requestOrigin === new URL(baseUrl).origin;

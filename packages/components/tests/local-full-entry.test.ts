@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { resolveSelfHostedControlOrigin } from '@lody/platform';
+import {
+  SelfHostedReleaseFileSchema,
+  createStaticLoroStreamsTokenProvider,
+  resolveSelfHostedControlOrigin,
+} from '@lody/platform';
 
 describe('resolveSelfHostedControlOrigin loopback http', () => {
   it('allows http on 127.0.0.1 and still rejects other http origins', () => {
@@ -16,5 +20,25 @@ describe('resolveSelfHostedControlOrigin loopback http', () => {
     expect(resolveSelfHostedControlOrigin('http://localhost')).toBe('http://localhost');
     expect(resolveSelfHostedControlOrigin('http://[::1]')).toBe('http://[::1]');
     expect(resolveSelfHostedControlOrigin('http://[::1]:4173')).toBe('http://[::1]:4173');
+  });
+});
+
+describe('streams and release file urls', () => {
+  it('keeps a path-bearing Streams base URL unchanged', () => {
+    const provider = createStaticLoroStreamsTokenProvider({
+      baseUrl: 'https://example.test/proxy/streams',
+      token: 'lody-oss',
+    });
+    expect(provider.getGatewayBaseUrl()).toBe('https://example.test/proxy/streams');
+  });
+
+  it('rejects a loopback HTTP release file URL', () => {
+    expect(() =>
+      SelfHostedReleaseFileSchema.parse({
+        url: 'http://127.0.0.1/update.dmg',
+        size: 1,
+        sha512: `${'A'.repeat(86)}==`,
+      })
+    ).toThrow(/HTTPS/);
   });
 });
