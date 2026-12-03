@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Provider, createStore } from 'jotai';
+import type { MachineId, SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
+
+import { machineMetaCacheAtom, sessionMetaCacheAtom } from '../src/atoms/doc-meta';
+import { AssistantWfCardMentions } from '../src/components/ai-gui/wf-card-mentions';
+import {
+  describeWfCardStatusNote,
+  extractWfCardIdsFromText,
+} from '../src/lib/wf-card-mentions';
+
+function makeSession(id: string, wf: WfCardMeta): SessionMeta {
+  return {
+    id: id as SessionId,
+    machineId: 'machine-local' as MachineId,
+    createdAt: '2026-12-03T12:00:00.000Z',
+    userId: 'user-1',
+    cliType: 'builtin',
+    agentType: 'claude',
+    wf,
+  };
+}
+
+function renderMentions(
+  text: string,
+  sessions: SessionMeta[] = [],
+  boardCards: WfCardMeta[] = []
+): string {
+  const store = createStore();
+  store.set(
+    sessionMetaCacheAtom,
+    Object.fromEntries(sessions.map((session) => [session.id, session]))
+  );
+  store.set(machineMetaCacheAtom, {
+    'machine-local': { wfBoard: { cards: boardCards } },
+  } as never);
+  return renderToStaticMarkup(
+    <Provider store={store}>
+      <AssistantWfCardMentions text={text} />
+    </Provider>
+  );
+}
+
+describe('plain wf card mentions', () => {
+  it('reads bare card ids, drops duplicates, and skips code blocks, urls, and paths', () => {
+    const text = [
+      'lody-1203-ux01 已派出，还有 wf-1203-p12g 与 agentcpm-1204-r07-rv3。',
+      '重复 LODY-1203-UX01。',
+      '反引号 `wf-1203-p12g` 仍算同一张。只写反引号的 `lody-1203-bt01` 也要。',
+      '路径 /Users/mac/wf/runs/lody-1203-ux09/card.md 不算。',
+      '网址 https://example.com/runs/wf-1203-p99g 不算。',
+      '```',
+      'agentcpm-1204-r07-rv9',
+      '```',
+    ].join('\n');
+
+    expect(extractWfCardIdsFromText(text)).toEqual([
+      'lody-1203-ux01',
+      'wf-1203-p12g',
+      'agentcpm-1204-r07-rv3',
+      'lody-1203-bt01',
+    ]);
+  });
+
+  it('keeps the six-card cap', () => {
+    const text =
+      'aa-1203-01 bb-1203-02 cc-1203-03 dd-1203-04 ee-1203-05 ff-1203-06 gg-1203-07';
+    expect(extractWfCardIdsFromText(text)).toHaveLength(6);
+    expect(extractWfCardIdsFromText(text)).not.toContain('gg-1203-07');
+  });
+
+  it('does not render a card or a hint for an unknown bare id', () => {
+    const html = renderMentions('lody-1203-zz99 已派出，`lody-1203-zz98` 也写了');
+    expect(html).not.toContain('data-wf-card-mention');
+    expect(html).not.toContain('可能还在排队');
+    expect(html).not.toContain('lody-1203-zz99');
+  });
+
+  it('does not render a card when a known id appears only inside a path or code block', () => {
+    const board: WfCardMeta[] = [
+      { card: 'lody-1203-ux01', label: '排队', status: '排队', tone: 'wait', title: '派出' },
+    ];
+    const html = renderMentions(
+      ['看 /Users/mac/wf/runs/lody-1203-ux01/card.md', '```', 'lody-1203-ux01', '```'].join('\n'),
+      [],
+      board
+    );
+    expect(html).not.toContain('data-wf-card-mention');
+  });
+
+  it('renders a live card for a known bare id and the four status notes', () => {
+    const nowMs = Date.now();
+    const queued: WfCardMeta = {
+      card: 'lody-1203-q01',
+      label: '排队',
+      status: '排队',
+      tone: 'wait',
+      title: '等空位的卡',
+      after: ['lody-1203-a01', 'lody-1203-a02'],
+    };
+    const running: WfCardMeta = {
+      card: 'lody-1203-r01',
+      label: '在跑',
+      status: 'running',
+      tone: 'run',
+      title: '正在做的卡',
+      startedAt: Math.floor(nowMs / 1000) - 12 * 60 - 30,
+    };
+    const review: WfCardMeta = {
+      card: 'lody-1203-v01',
+      label: '等验收',
+      status: '等验收',
+      tone: 'wait',
+      title: '等验收的卡',
+    };
+    const failed: WfCardMeta = {
+      card: 'lody-1203-f01',
+      label: '没过',
+      status: '没过',
+      tone: 'bad',
+      title: '没过的卡',
+    };
+
+    expect(describeWfCardStatusNote(queued, nowMs)).toBe('等空位，前面还有 2 张');
+    expect(describeWfCardStatusNote({ ...queued, after: undefined }, nowMs)).toBe('等空位');
+    expect(describeWfCardStatusNote(running, nowMs)).toBe('已跑 12 分钟');
+    expect(describeWfCardStatusNote(review, nowMs)).toBe('做完了，在独立验收');
+    expect(describeWfCardStatusNote(failed, nowMs)).toBe('验收没过，等返修');
+
+    const html = renderMentions(
+      'lody-1203-q01 已派出，lody-1203-r01 在做，lody-1203-v01 等验收，lody-1203-f01 没过',
+      [makeSession('sess-run', running)],
+      [queued, review, failed]
+    );
+
+    expect(html).toContain('data-wf-card-mention="lody-1203-q01"');
+    expect(html).toContain('data-wf-card-mention="lody-1203-r01"');
+    expect(html).toContain('data-wf-card-mention="lody-1203-v01"');
+    expect(html).toContain('data-wf-card-mention="lody-1203-f01"');
+    expect(html).toContain('等空位，前面还有 2 张');
+    expect(html).toContain('已跑 12 分钟');
+    expect(html).toContain('做完了，在独立验收');
+    expect(html).toContain('验收没过，等返修');
+    expect(html.match(/data-wf-card-mention=/g)).toHaveLength(4);
+  });
+});

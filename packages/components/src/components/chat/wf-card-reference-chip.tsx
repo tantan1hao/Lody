@@ -2,6 +2,7 @@
 
 import { X } from 'lucide-react';
 import type { WfCardDragPayload } from '@/lib/wf-card-drag';
+import { describeWfCardStatusNote } from '@/lib/wf-card-mentions';
 import { cn } from '@/lib/utils';
 
 interface WfCardReferenceChipProps {
@@ -41,6 +42,7 @@ export function WfCardReferenceChip({
   className,
 }: WfCardReferenceChipProps) {
   const preview = (card.blocker || card.title || card.goal || '').replace(/\s+/g, ' ').trim();
+  const statusNote = describeWfCardStatusNote({ label: card.status, status: card.status });
 
   return (
     <div
@@ -68,6 +70,11 @@ export function WfCardReferenceChip({
         {card.status ? (
           <span className="shrink-0 truncate max-w-16 text-[10px] text-muted-foreground">
             {card.status}
+          </span>
+        ) : null}
+        {statusNote ? (
+          <span data-wf-card-status-note="" className="min-w-0 truncate text-[10px] text-muted-foreground">
+            {statusNote}
           </span>
         ) : null}
         {onRemove ? (

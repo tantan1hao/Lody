@@ -53,18 +53,64 @@ function getSessionTimestamp(session: SessionMeta): number {
   return Math.max(wfTs, lastMsg, created);
 }
 
+function blankFencedCode(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (const line of lines) {
+    if (fence === null) {
+      const open = /^[ \t]{0,3}(```+|~~~+)(.*)$/.exec(line);
+      if (open) {
+        const marker = open[1]!;
+        const rest = open[2] ?? '';
+        const closeAt = rest.lastIndexOf(marker);
+        if (closeAt >= 0 && rest.slice(closeAt + marker.length).trim() === '') {
+          out.push(' '.repeat(line.length));
+          continue;
+        }
+        fence = marker;
+        out.push(' '.repeat(line.length));
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    out.push(' '.repeat(line.length));
+    if (new RegExp(`^[ \\t]{0,3}${fence}[ \\t]*$`).test(line)) fence = null;
+  }
+  return out.join('\n');
+}
+
+function isPathOrUrlContext(text: string, start: number, end: number): boolean {
+  let from = start;
+  let to = end;
+  while (from > 0 && !/\s/.test(text[from - 1]!)) from -= 1;
+  while (to < text.length && !/\s/.test(text[to]!)) to += 1;
+  const token = text.slice(from, to);
+  if (/[a-z][a-z0-9+.-]*:\/\//i.test(token)) return true;
+  const prev = start > 0 ? text[start - 1] : '';
+  const next = end < text.length ? text[end] : '';
+  return prev === '/' || prev === '\\' || next === '/' || next === '\\';
+}
+
 /**
  * Extracts valid `wf` card IDs (e.g. `agentcpm-1126-01`, `duo-1126-01-rv3`,
  * `duo-1125-06-demo-rv3`) from assistant message text while naturally ignoring
- * pure-numeric ISO dates like `2026-11-26`. Preserves order and deduplicates.
+ * pure-numeric ISO dates like `2026-11-26`. Bare ids and backtick-wrapped ids
+ * both count. Ids inside fenced code, URLs, or file paths do not. Preserves
+ * order and deduplicates.
  */
 export function extractWfCardIdsFromText(text: string, limit = 6): string[] {
   if (!text || limit <= 0) return [];
+  const scannable = blankFencedCode(text);
   const seen = new Set<string>();
   const result: string[] = [];
-  for (const match of text.matchAll(WF_CARD_ID_REGEX)) {
+  for (const match of scannable.matchAll(WF_CARD_ID_REGEX)) {
     const raw = match[1];
-    if (!raw) continue;
+    if (!raw || match.index === undefined) continue;
+    const idStart = match.index + match[0].indexOf(raw);
+    const idEnd = idStart + raw.length;
+    if (isPathOrUrlContext(text, idStart, idEnd)) continue;
     const key = raw.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -72,6 +118,51 @@ export function extractWfCardIdsFromText(text: string, limit = 6): string[] {
     if (result.length >= limit) break;
   }
   return result;
+}
+
+function cardsAhead(after: readonly string[] | undefined): number | null {
+  if (!Array.isArray(after)) return null;
+  const count = after.filter((id) => typeof id === 'string' && id.trim().length > 0).length;
+  return count > 0 ? count : null;
+}
+
+function runningMinutes(
+  wf: Pick<WfCardMeta, 'startedAt' | 'durationSec'>,
+  nowMs: number
+): number | null {
+  if (typeof wf.startedAt === 'number' && Number.isFinite(wf.startedAt) && wf.startedAt > 0) {
+    const startMs = wf.startedAt >= 1e12 ? wf.startedAt : wf.startedAt * 1000;
+    const elapsed = nowMs - startMs;
+    if (!Number.isFinite(elapsed) || elapsed < 0) return null;
+    return Math.floor(elapsed / 60_000);
+  }
+  if (typeof wf.durationSec === 'number' && Number.isFinite(wf.durationSec) && wf.durationSec >= 0) {
+    return Math.floor(wf.durationSec / 60);
+  }
+  return null;
+}
+
+/**
+ * One short sentence beside a card status. Queue count comes from `after`
+ * (the cards this one is waiting on). Elapsed minutes come from `startedAt`.
+ */
+export function describeWfCardStatusNote(
+  wf: Pick<WfCardMeta, 'label' | 'status' | 'startedAt' | 'durationSec' | 'after'>,
+  nowMs: number = Date.now()
+): string | null {
+  const label = wf.label ?? '';
+  const status = wf.status ?? '';
+  if (label.includes('没过') || status.includes('没过')) return '验收没过，等返修';
+  if (label.includes('等验收') || status.includes('等验收')) return '做完了，在独立验收';
+  if (label.includes('排队') || status.includes('排队')) {
+    const ahead = cardsAhead(wf.after);
+    return ahead == null ? '等空位' : `等空位，前面还有 ${ahead} 张`;
+  }
+  if (label.includes('在跑') || status.includes('在跑') || /^running$/i.test(status)) {
+    const minutes = runningMinutes(wf, nowMs);
+    return minutes == null ? null : `已跑 ${minutes} 分钟`;
+  }
+  return null;
 }
 
 /**

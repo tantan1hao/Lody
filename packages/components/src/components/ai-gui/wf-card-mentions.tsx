@@ -19,6 +19,7 @@ import {
   type WfCardDragPayload,
 } from '@/lib/wf-card-drag';
 import {
+  describeWfCardStatusNote,
   extractWfCardIdsFromText,
   resolveMentionedWfCards,
   type ResolvedWfCardMention,
@@ -75,6 +76,7 @@ const InlineWfMentionCard = ({
     ? HARNESS_STYLE[wf.harness] ?? 'bg-muted text-foreground/80'
     : '';
   const dragPayload = useMemo(() => buildPayloadFromMention(item), [item]);
+  const statusNote = describeWfCardStatusNote(wf);
 
   const handleOpenPrimary = useCallback(() => {
     if (item.noSession || !item.primarySessionId) {
@@ -149,6 +151,11 @@ const InlineWfMentionCard = ({
           <span className={cn('h-1.5 w-1.5 rounded-full', style.dot)} />
           <span>{wf.label ?? wf.status ?? '未知'}</span>
         </span>
+        {statusNote ? (
+          <span data-wf-card-status-note="" className="text-[11px] text-muted-foreground">
+            {statusNote}
+          </span>
+        ) : null}
         <code className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
           {item.cardId}
         </code>
