@@ -27,6 +27,7 @@ function glanceCards(groups: readonly OwnerGroup[]): HomeGlanceCard[] {
           project: wf.project,
           status: wf.status,
           label: wf.label,
+          of: wf.of,
         });
       }
       if (item.children.length) walk(item.children);
@@ -66,13 +67,17 @@ export function MobileHomeDashboard({
     if (!card.url || typeof window === 'undefined') return;
     window.open(card.url, '_blank', 'noopener,noreferrer');
   };
-  const openJiangong = useCallback(() => {
-    if (!workspaceSlug) return;
-    void router.navigate({
-      to: '/$workspaceName/jiangong',
-      params: { workspaceName: workspaceSlug },
-    });
-  }, [router, workspaceSlug]);
+  const openJiangong = useCallback(
+    (row: 'decide' | 'run' | 'miss') => {
+      if (!workspaceSlug) return;
+      void router.navigate({
+        to: '/$workspaceName/jiangong',
+        params: { workspaceName: workspaceSlug },
+        search: { glance: row },
+      });
+    },
+    [router, workspaceSlug]
+  );
   return (
     <section className="mobile-action-overview relative px-5 pb-6 pt-5">
       <h1 className="mobile-action-greeting text-[30px] font-semibold leading-tight tracking-tight">

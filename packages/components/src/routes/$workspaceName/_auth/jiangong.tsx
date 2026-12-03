@@ -8,6 +8,10 @@ const LazyJiangongView = lazy(async () => {
 });
 
 export const Route = createFileRoute('/$workspaceName/_auth/jiangong')({
+  validateSearch: (search: Record<string, unknown>) => {
+    const glance = search.glance;
+    return glance === 'decide' || glance === 'run' || glance === 'miss' ? { glance } : {};
+  },
   component: JiangongRoute,
 });
 

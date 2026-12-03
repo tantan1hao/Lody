@@ -88,12 +88,16 @@ export function ledgerKey(normalized) {
  * 首页停更看的是 radarCards.at，不看最新一条消息。跳过这次写入会把钟停在上次发布。
  */
 export function planWrite({ normalized, radarCards, state, force = false, now = Date.now() }) {
-  const key = ledgerKey(radarCards === undefined ? normalized : { normalized, radarCards });
-  const contentChanged = force || !state || state.key !== key;
+  const brainKey = ledgerKey(normalized);
+  const key = radarCards === undefined ? brainKey : ledgerKey({ normalized, radarCards });
+  // 上次成功同步的 key 含雷达快照。这次队列读失败时，台账没变就不能当成新内容。
+  const sameBrain =
+    !!state && (state.key === key || state.key === brainKey || state.brainKey === brainKey);
+  const contentChanged = force || !state || !sameBrain;
   const changed = contentChanged || radarCards !== undefined;
   const patch = { [META_KEY]: { ...normalized, at: now } };
   if (radarCards !== undefined) patch.radarCards = { at: now, cards: radarCards };
-  return { changed, key, patch };
+  return { changed, key, brainKey, patch };
 }
 
 export function parseArgs(argv) {
@@ -255,7 +259,12 @@ export function main(argv = process.argv.slice(2)) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  writeJsonAtomic(opts.state, { key: plan.key, at: plan.patch[META_KEY].at, room });
+  writeJsonAtomic(opts.state, {
+    key: plan.key,
+    brainKey: plan.brainKey,
+    at: plan.patch[META_KEY].at,
+    room,
+  });
   console.log(JSON.stringify({ ok: true, wrote: true, ...base }));
   return 0;
 }

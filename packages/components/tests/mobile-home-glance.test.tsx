@@ -294,12 +294,14 @@ describe('home glance', () => {
         { id: 'lody-1203-ux02', tone: 'bad', title: '首页还是空的', updatedAtMs: NOW - 5 * HOUR },
         {
           id: 'lody-1203-ux02-rv',
+          of: 'lody-1203-ux02',
           tone: 'bad',
           title: '验收首页还是空的',
           updatedAtMs: NOW - 4 * HOUR,
         },
         {
           id: 'lody-1203-ux02-rv2',
+          of: 'lody-1203-ux02',
           tone: 'bad',
           title: '复验首页还是空的',
           updatedAtMs: NOW - HOUR,
@@ -321,6 +323,7 @@ describe('home glance', () => {
         { id: 'lody-1203-ux02', tone: 'bad', title: '首页还是空的', updatedAtMs: NOW - 5 * HOUR },
         {
           id: 'lody-1203-ux02-rv2',
+          of: 'lody-1203-ux02',
           tone: 'ok',
           label: '验收通过',
           title: '首页验收通过',
@@ -329,6 +332,7 @@ describe('home glance', () => {
         { id: 'wf-1203-p21', tone: 'bad', title: '旧失败', updatedAtMs: NOW - 3 * HOUR },
         {
           id: 'wf-1203-p21h',
+          of: 'wf-1203-p21',
           tone: 'ok',
           label: '验收通过',
           title: '后续已经通过',
@@ -337,6 +341,7 @@ describe('home glance', () => {
         { id: 'lody-1201-06', tone: 'bad', title: '早先没过', updatedAtMs: NOW - 4 * HOUR },
         {
           id: 'lody-1201-06c',
+          of: 'lody-1201-06',
           tone: 'off',
           status: 'stopped',
           label: '已停',
@@ -346,6 +351,49 @@ describe('home glance', () => {
       ],
     });
     expect(passed).toEqual({ kind: 'clear' });
+  });
+
+  it('counts a failed review as resolved when of links a later pass, including -rv-final', async () => {
+    const glance = buildHomeGlance({
+      brainTasks: [],
+      nowMs: NOW,
+      cards: [
+        {
+          id: 'lody-1203-ux02-rv',
+          of: 'lody-1203-ux02',
+          tone: 'bad',
+          title: '验收没过',
+          updatedAtMs: NOW - HOUR,
+        },
+        {
+          id: 'lody-1203-ux02-rv-final',
+          of: 'lody-1203-ux02',
+          tone: 'ok',
+          label: '通过',
+          title: '终验通过',
+          updatedAtMs: NOW - HOUR / 2,
+        },
+        { id: 'still-running', tone: 'run', title: '另有一件在跑', updatedAtMs: NOW },
+      ],
+    });
+    expect(glance.kind).toBe('rows');
+    if (glance.kind !== 'rows') return;
+    expect(glance.rows.find((row) => row.id === 'miss')?.count).toBe(0);
+    const view = mount(
+      <MobileHomeFeed
+        cards={[]}
+        now={NOW}
+        sync={NOW}
+        glance={glance}
+        onOpenCard={() => {}}
+        onHandToBrain={() => {}}
+        onOpenGlance={() => {}}
+      />
+    );
+    await view.render();
+    expect(view.host.textContent).toContain('没过 / 没验全 0');
+    expect(view.host.textContent).not.toContain('没过 / 没验全 1');
+    await view.unmount();
   });
 
   it('keeps a card that is waiting for a person, and drops a stale failure or a paused project', () => {
@@ -487,11 +535,16 @@ describe('production home opens the supervisor route', () => {
     );
     await view.render();
     expect(view.host.querySelectorAll('[data-home-glance-row]')).toHaveLength(3);
-    for (const id of ['decide', 'run', 'miss']) {
+    for (const id of ['decide', 'run', 'miss'] as const) {
+      await act(async () => {
+        await router.navigate({ to: '/$workspaceName', params: { workspaceName: 'local' } });
+      });
+      expect(router.state.location.pathname).toBe('/local');
       await act(async () => {
         view.host.querySelector<HTMLButtonElement>(`[data-home-glance-row="${id}"]`)!.click();
       });
       expect(router.state.location.pathname).toBe('/local/jiangong');
+      expect(router.state.location.search).toEqual({ glance: id });
     }
     await view.unmount();
   });

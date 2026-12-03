@@ -10,8 +10,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const PASSED_LABELS = new Set(['通过', '自测通过', '验收通过']);
 
 export type HomeGlanceCard = {
-  /** 卡号。同一根卡的 -rv / -rv2 / b / c 后续卡合成一家。 */
+  /** 卡号。 */
   id?: string;
+  /** 监工里这张验收卡验的是哪张卡。同一根卡只靠这个字段合并。 */
+  of?: string;
   tone: string;
   title: string;
   updatedAtMs?: number;
@@ -57,21 +59,36 @@ function headline(entries: GlanceEntry[]): string {
   return ranked[0] ? clipTitle(ranked[0].title) : '';
 }
 
-/** 去掉验收轮次和 b/c 这种续卡字母，得到根卡号。 */
-export function glanceRootKey(cardId: string): string {
-  let key = cardId.trim().toLowerCase();
-  key = key.replace(/-rv\d*$/i, '');
-  key = key.replace(/(\d)[b-z](?=$|-)/i, '$1');
-  return key || cardId.trim().toLowerCase();
+function cardIndex(cards: readonly HomeGlanceCard[]): Map<string, HomeGlanceCard> {
+  const byId = new Map<string, HomeGlanceCard>();
+  for (const card of cards) {
+    const id = card.id?.trim();
+    if (!id) continue;
+    byId.set(id, card);
+    byId.set(id.toLowerCase(), card);
+  }
+  return byId;
 }
 
-function followRank(cardId: string): number {
-  const rv = /-rv(\d*)$/i.exec(cardId);
-  const rvN = rv ? (rv[1] ? Number(rv[1]) : 1) : 0;
-  const stem = cardId.replace(/-rv\d*$/i, '');
-  const letter = /(\d)([b-z])(?=$|-)/i.exec(stem);
-  const letterN = letter ? letter[2].toLowerCase().charCodeAt(0) - 96 : 0;
-  return rvN * 100 + letterN;
+/** 顺着 of 走到根卡。of 指向的卡不在列表里时，那个卡号就是根。 */
+function rootOf(card: HomeGlanceCard, byId: Map<string, HomeGlanceCard>): string {
+  const seen = new Set<string>();
+  let current: HomeGlanceCard | undefined = card;
+  let root = card.id?.trim() || '';
+  while (current) {
+    const id = current.id?.trim() ?? '';
+    if (id) {
+      if (seen.has(id.toLowerCase())) break;
+      seen.add(id.toLowerCase());
+      root = id;
+    }
+    const parentId = current.of?.trim();
+    if (!parentId || seen.has(parentId.toLowerCase())) break;
+    root = parentId;
+    current = byId.get(parentId) ?? byId.get(parentId.toLowerCase());
+    if (!current) break;
+  }
+  return root.toLowerCase();
 }
 
 function isPassed(card: HomeGlanceCard): boolean {
@@ -94,10 +111,11 @@ function currentCards(
   const paused = new Set(
     pausedProjects.map((project) => project.trim().toLowerCase()).filter(Boolean)
   );
+  const active = cards.filter((card) => !paused.has((card.project ?? '').trim().toLowerCase()));
+  const byId = cardIndex(active);
   const families = new Map<string, HomeGlanceCard[]>();
-  cards.forEach((card, index) => {
-    if (paused.has((card.project ?? '').trim().toLowerCase())) return;
-    const key = card.id?.trim() ? glanceRootKey(card.id) : `anon:${index}`;
+  active.forEach((card, index) => {
+    const key = card.id?.trim() ? rootOf(card, byId) : `anon:${index}`;
     const list = families.get(key);
     if (list) list.push(card);
     else families.set(key, [card]);
@@ -106,8 +124,7 @@ function currentCards(
   for (const family of families.values()) {
     const latest = [...family].sort(
       (a, b) =>
-        (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0) ||
-        followRank(b.id ?? '') - followRank(a.id ?? '')
+        (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0) || (a.id ?? '').localeCompare(b.id ?? '')
     )[0];
     if (!latest || isPassed(latest) || isStopped(latest)) continue;
     current.push(latest);
@@ -172,7 +189,7 @@ export function MobileHomeGlance({
   onOpen,
 }: {
   model: HomeGlanceModel;
-  onOpen: () => void;
+  onOpen: (row: HomeGlanceRow['id']) => void;
 }) {
   const { t } = useTranslation();
   if (model.kind === 'clear') {
@@ -187,7 +204,12 @@ export function MobileHomeGlance({
   return (
     <section className="mobile-home-glance" data-home-glance>
       {model.rows.map((row) => (
-        <button key={row.id} type="button" data-home-glance-row={row.id} onClick={onOpen}>
+        <button
+          key={row.id}
+          type="button"
+          data-home-glance-row={row.id}
+          onClick={() => onOpen(row.id)}
+        >
           <span data-home-glance-label>{glanceLabel(t, row)}</span>
           {row.title ? <span data-home-glance-title>{row.title}</span> : null}
         </button>
@@ -212,7 +234,7 @@ export function MobileHomeFeed({
   glance: HomeGlanceModel;
   onOpenCard: (card: RadarHomeCard) => void;
   onHandToBrain: (sentence: string) => void;
-  onOpenGlance: () => void;
+  onOpenGlance: (row: HomeGlanceRow['id']) => void;
 }) {
   return (
     <div data-home-feed>
