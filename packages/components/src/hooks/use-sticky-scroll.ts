@@ -405,8 +405,9 @@ export function latestReplyJumpPresentation(input: {
 }
 
 /**
- * How far a floating header covers the top of the scrollport.
- * Reads the header element's box. No fixed pixel height.
+ * How far the conversation header covers the top of the scrollport.
+ * Uses that bar's own bottom edge. Overlay mounts (the outline layer is
+ * transparent, `pointer-events: none`, and fills the page) are not headers.
  */
 export function measureCoveringHeaderHeight(scrollElement: HTMLElement): number {
   const scrollRect = scrollElement.getBoundingClientRect();
@@ -415,14 +416,12 @@ export function measureCoveringHeaderHeight(scrollElement: HTMLElement): number 
   while (node) {
     for (const child of node.children) {
       if (!(child instanceof HTMLElement)) continue;
-      if (child === scrollElement || child.contains(scrollElement)) continue;
-      const position = getComputedStyle(child).position;
-      if (position !== 'absolute' && position !== 'fixed' && position !== 'sticky') continue;
+      if (!child.hasAttribute('data-conversation-header')) continue;
       const rect = child.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
       if (rect.right <= scrollRect.left || rect.left >= scrollRect.right) continue;
       if (rect.top > scrollRect.top + 1) continue;
-      const overlap = Math.min(rect.bottom, scrollRect.bottom) - scrollRect.top;
+      const overlap = rect.bottom - scrollRect.top;
       if (overlap > covered) covered = overlap;
     }
     node = node.parentElement;

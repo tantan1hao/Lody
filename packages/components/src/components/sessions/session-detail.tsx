@@ -5118,6 +5118,7 @@ const SessionDetail = ({
           truncateTitle={false}
           hideMenuButton
           centerTitle
+          coversConversation
           className="absolute inset-x-0 top-0 z-30 border-b-0 bg-background/90 backdrop-blur-xl"
           style={{ height: mobileHeaderInset, paddingTop: 'var(--safe-area-top, 0px)' }}
           leading={<MobileSessionHeaderBackButton onBack={handleMobileSessionBack} />}

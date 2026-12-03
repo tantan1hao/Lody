@@ -10,8 +10,6 @@ import { SessionChatStreamView, type ChatStreamItem } from '../src/components/ai
 import { initI18n } from '../src/i18n';
 import { clearAllScrollPositions } from '../src/hooks/use-scroll-position-cache';
 import {
-  isLatestReplyGenerating,
-  jumpToLatestReplyLabel,
   latestReplyJumpPresentation,
   shouldShowJumpToLatestReply,
   type LatestReplyViewport,
@@ -165,7 +163,8 @@ function installLayoutStubs(): void {
 
   const bounding = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-    if (this.hasAttribute('data-floating-header')) return rect(0, HEADER_H);
+    if (this.hasAttribute('data-outline-overlay')) return rect(0, VIEWPORT_H);
+    if (this.hasAttribute('data-conversation-header')) return rect(0, HEADER_H);
     if (this.hasAttribute('data-session-conversation')) return rect(0, VIEWPORT_H);
     const scroller = this.closest('[data-session-conversation]');
     if (!(scroller instanceof HTMLElement)) return rect(0, 0);
@@ -218,9 +217,32 @@ function renderMessageRow({
   return <div data-user-row="">{text && text.type === 'text' ? text.text : ''}</div>;
 }
 
+function ConversationFrame({ children }: { children: React.ReactNode }) {
+  return (
+    <div style={{ position: 'relative', width: VIEWPORT_W, height: VIEWPORT_H }}>
+      <div
+        data-outline-overlay=""
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: VIEWPORT_W,
+          height: VIEWPORT_H,
+          pointerEvents: 'none',
+        }}
+      />
+      <div
+        data-conversation-header=""
+        style={{ position: 'absolute', top: 0, left: 0, width: VIEWPORT_W, height: HEADER_H }}
+      />
+      {children}
+    </div>
+  );
+}
+
 function firstLineFrame() {
   const line = document.querySelector('[data-latest-reply-start]');
-  const header = document.querySelector('[data-floating-header]');
+  const header = document.querySelector('[data-conversation-header]');
   if (!(line instanceof HTMLElement) || !(header instanceof HTMLElement)) {
     throw new Error('missing reply line or header');
   }
@@ -294,31 +316,63 @@ describe('jump to latest reply', () => {
     ).toBe(false);
   });
 
-  it('uses the generating label while the latest reply is still being written', () => {
-    expect(jumpToLatestReplyLabel(false)).toBe('↓ 最新答复');
-    expect(
-      jumpToLatestReplyLabel(
-        isLatestReplyGenerating({ assistantFinished: false, agentActivity: false })
-      )
-    ).toBe('↓ 正在回答');
-    expect(
-      latestReplyJumpPresentation({
-        showScrollToLatest: true,
-        frame: hiddenReply,
-        generating: true,
-      }).label
-    ).toBe('↓ 正在回答');
+  it('shows the generating and finished labels on the production button', async () => {
+    function Host() {
+      const [phase, setPhase] = useState<'idle' | 'writing' | 'done'>('idle');
+      const items =
+        phase === 'idle'
+          ? [message('short', 'assistant', 'SHORT_REPLY', true)]
+          : [
+              message('filler', 'user', 'FILLER_BLOCK', true),
+              message('short', 'assistant', 'SHORT_REPLY', true),
+              message('live', 'assistant', 'TALL_REPLY_BLOCK', phase === 'done'),
+            ];
+      return (
+        <ConversationFrame>
+          <button type="button" data-show-writing="" onClick={() => setPhase('writing')}>
+            writing
+          </button>
+          <button type="button" data-show-done="" onClick={() => setPhase('done')}>
+            done
+          </button>
+          <SessionChatStreamView
+            sessionId={'jump-label' as SessionId}
+            items={items}
+            renderMessageRow={renderMessageRow}
+          />
+        </ConversationFrame>
+      );
+    }
+
+    await mount(<Host />);
+    const scroller = document.querySelector('[data-session-conversation]');
+    if (!(scroller instanceof HTMLElement)) throw new Error('missing scroller');
+    await act(async () => {
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-show-writing]')?.click();
+    });
+    await settle();
+    expect(document.querySelector('[data-jump-to-latest-reply]')?.textContent).toContain(
+      '正在回答'
+    );
+
+    await act(async () => {
+      scroller.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      document.querySelector<HTMLButtonElement>('[data-show-done]')?.click();
+    });
+    await settle();
+    const finished = document.querySelector('[data-jump-to-latest-reply]');
+    expect(finished?.textContent).toContain('最新答复');
+    expect(finished?.textContent).not.toContain('正在回答');
   });
 
   it('clicking the button places the reply first line under the real header', async () => {
     function Host() {
       const [away, setAway] = useState(false);
       return (
-        <div style={{ position: 'relative', width: VIEWPORT_W, height: VIEWPORT_H }}>
-          <div
-            data-floating-header=""
-            style={{ position: 'absolute', top: 0, left: 0, width: VIEWPORT_W, height: HEADER_H }}
-          />
+        <ConversationFrame>
           <button type="button" onClick={() => setAway(true)}>
             grow
           </button>
@@ -335,7 +389,7 @@ describe('jump to latest reply', () => {
             }
             renderMessageRow={renderMessageRow}
           />
-        </div>
+        </ConversationFrame>
       );
     }
 
@@ -367,11 +421,7 @@ describe('jump to latest reply', () => {
     function Host() {
       const [finished, setFinished] = useState(false);
       return (
-        <div style={{ position: 'relative', width: VIEWPORT_W, height: VIEWPORT_H }}>
-          <div
-            data-floating-header=""
-            style={{ position: 'absolute', top: 0, left: 0, width: VIEWPORT_W, height: HEADER_H }}
-          />
+        <ConversationFrame>
           <button type="button" data-finish-reply="" onClick={() => setFinished(true)}>
             finish
           </button>
@@ -380,7 +430,7 @@ describe('jump to latest reply', () => {
             items={[message('streaming', 'assistant', 'TALL_REPLY_BLOCK', finished)]}
             renderMessageRow={renderMessageRow}
           />
-        </div>
+        </ConversationFrame>
       );
     }
 
@@ -399,11 +449,7 @@ describe('jump to latest reply', () => {
     function Host() {
       const [finished, setFinished] = useState(false);
       return (
-        <div style={{ position: 'relative', width: VIEWPORT_W, height: VIEWPORT_H }}>
-          <div
-            data-floating-header=""
-            style={{ position: 'absolute', top: 0, left: 0, width: VIEWPORT_W, height: HEADER_H }}
-          />
+        <ConversationFrame>
           <button type="button" data-finish-reply="" onClick={() => setFinished(true)}>
             finish
           </button>
@@ -412,7 +458,7 @@ describe('jump to latest reply', () => {
             items={[message('streaming', 'assistant', 'TALL_REPLY_BLOCK', finished)]}
             renderMessageRow={renderMessageRow}
           />
-        </div>
+        </ConversationFrame>
       );
     }
 

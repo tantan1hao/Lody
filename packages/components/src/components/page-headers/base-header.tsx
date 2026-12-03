@@ -22,6 +22,11 @@ interface BaseHeaderProps {
    * 标题这时不接收点击，所以只给纯展示的标题用。
    */
   centerTitle?: boolean;
+  /**
+   * This bar is the one that covers the conversation. Latest-reply alignment
+   * reads its box and ignores other floating layers.
+   */
+  coversConversation?: boolean;
 }
 
 /**
@@ -37,6 +42,7 @@ export function BaseHeader({
   leading,
   truncateTitle = true,
   centerTitle = false,
+  coversConversation = false,
 }: BaseHeaderProps) {
   const isMobile = useIsMobile();
   const isNativeApp = isNativeAppShell();
@@ -45,6 +51,7 @@ export function BaseHeader({
   return (
     <GlassIconButtonPlainContext.Provider value={centerTitle}>
       <div
+        data-conversation-header={coversConversation ? '' : undefined}
         className={cn(
           'flex items-center border-b border-border bg-background',
           centerTitle && 'relative',
