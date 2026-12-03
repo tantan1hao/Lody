@@ -52,6 +52,12 @@ export interface UseStickyScrollResult {
   initialScrollRestored: boolean;
   /** Pass to Virtua's onScroll prop. */
   handleScroll: (offset: number) => void;
+  /**
+   * Drop follow-output immediately. A jump to the latest reply's first line
+   * calls this before scrolling so a later resize cannot pull the viewport
+   * back to the real bottom.
+   */
+  releaseFollow: () => void;
 }
 
 /**
@@ -242,6 +248,11 @@ export function useStickyScroll({
     scrollToRealBottom();
   }, [itemCountRef, scrollToBottomWithLock, scrollToRealBottom, sessionId]);
 
+  const releaseFollow = useCallback(() => {
+    stickyBottomRef.current = false;
+    stopScroll();
+  }, [stopScroll]);
+
   const handleScroll = useCallback(
     (offset: number) => {
       const scrollOffset = scrollElementRef.current?.scrollTop ?? offset;
@@ -287,5 +298,152 @@ export function useStickyScroll({
     scrollToBottom,
     initialScrollRestored,
     handleScroll,
+    releaseFollow,
   };
+}
+
+/** One virtual row, only the fields the latest-reply jump needs. */
+export type LatestReplyRow = {
+  type: string;
+  messageIndex: number;
+};
+
+export type LatestReplyRange = {
+  /** Inclusive index of the reply's first virtual row. */
+  start: number;
+  /** Exclusive index just after the reply's last virtual row. */
+  end: number;
+};
+
+export type LatestReplyViewport = {
+  scrollOffset: number;
+  scrollSize: number;
+  viewportSize: number;
+  replyStart: number;
+  replyEnd: number;
+};
+
+export const JUMP_TO_LATEST_REPLY_LABEL = '↓ 最新答复';
+export const JUMP_TO_LATEST_REPLY_GENERATING_LABEL = '↓ 正在回答';
+
+export function findLatestAssistantReplyRange(
+  rows: readonly LatestReplyRow[]
+): LatestReplyRange | null {
+  let messageIndex = -1;
+  for (const row of rows) {
+    if (row.type === 'assistant') messageIndex = row.messageIndex;
+  }
+  if (messageIndex < 0) return null;
+  const start = rows.findIndex(
+    (row) => row.type === 'assistant' && row.messageIndex === messageIndex
+  );
+  if (start < 0) return null;
+  let end = start + 1;
+  while (
+    end < rows.length &&
+    rows[end]?.type === 'assistant' &&
+    rows[end]?.messageIndex === messageIndex
+  ) {
+    end += 1;
+  }
+  return { start, end };
+}
+
+export function measureAssistantReplyBox(input: {
+  getOffset: (index: number) => number;
+  getSize: (index: number) => number;
+  startRow: number;
+  endRow: number;
+  leadingRowCount: number;
+}): { replyStart: number; replyEnd: number; replyHeight: number } {
+  const startIndex = input.startRow + input.leadingRowCount;
+  const replyStart = input.getOffset(startIndex);
+  let replyHeight = 0;
+  for (let row = input.startRow; row < input.endRow; row += 1) {
+    replyHeight += input.getSize(row + input.leadingRowCount);
+  }
+  return { replyStart, replyEnd: replyStart + replyHeight, replyHeight };
+}
+
+export function isReplyOutsideViewport(frame: LatestReplyViewport): boolean {
+  const viewTop = frame.scrollOffset;
+  const viewBottom = frame.scrollOffset + frame.viewportSize;
+  return frame.replyEnd <= viewTop || frame.replyStart >= viewBottom;
+}
+
+export function shouldShowJumpToLatestReply(frame: LatestReplyViewport): boolean {
+  if (!(frame.viewportSize > 0) || !(frame.replyEnd > frame.replyStart)) return false;
+  const distanceFromBottom = Math.max(
+    0,
+    frame.scrollSize - frame.scrollOffset - frame.viewportSize
+  );
+  if (distanceFromBottom <= frame.viewportSize) return false;
+  return isReplyOutsideViewport(frame);
+}
+
+export function isLatestReplyGenerating(input: {
+  /** `null` when the transcript has no assistant turn yet. */
+  assistantFinished: boolean | null;
+  agentActivity: boolean;
+}): boolean {
+  if (input.agentActivity) return true;
+  return input.assistantFinished === false;
+}
+
+export function jumpToLatestReplyLabel(generating: boolean): string {
+  return generating ? JUMP_TO_LATEST_REPLY_GENERATING_LABEL : JUMP_TO_LATEST_REPLY_LABEL;
+}
+
+export function latestReplyJumpPresentation(input: {
+  showScrollToLatest: boolean;
+  frame: LatestReplyViewport | null;
+  generating: boolean;
+}): { visible: boolean; label: string } {
+  const visible =
+    input.showScrollToLatest && input.frame != null && shouldShowJumpToLatestReply(input.frame);
+  return { visible, label: jumpToLatestReplyLabel(input.generating) };
+}
+
+/** Virtua options that put a row's first line on the viewport's top edge. */
+export function replyStartScrollOptions(offset: number): { align: 'start'; offset: number } {
+  return { align: 'start', offset };
+}
+
+/**
+ * Scroll target for the latest-reply button: the first virtual row of the last
+ * assistant turn. Callers pass that index to `scrollRowToTop`.
+ */
+export function requestLatestReplyJump(input: {
+  rows: readonly LatestReplyRow[];
+  releaseFollow: () => void;
+  scrollToReplyStart: (rowIndex: number) => void;
+}): number {
+  const range = findLatestAssistantReplyRange(input.rows);
+  if (!range) return -1;
+  input.releaseFollow();
+  input.scrollToReplyStart(range.start);
+  return range.start;
+}
+
+export function shouldAutoParkAtReplyStart(input: {
+  userOwnsScroll: boolean;
+  replyJustFinished: boolean;
+  replyHeight: number;
+  viewportHeight: number;
+}): boolean {
+  if (input.userOwnsScroll || !input.replyJustFinished) return false;
+  if (!(input.viewportHeight > 0)) return false;
+  return input.replyHeight > input.viewportHeight;
+}
+
+/** Park a just-finished tall reply on its first line, unless the reader is scrolling. */
+export function parkFinishedReply(input: {
+  userOwnsScroll: boolean;
+  replyJustFinished: boolean;
+  replyHeight: number;
+  viewportHeight: number;
+  scrollToReplyStart: () => void;
+}): void {
+  if (!shouldAutoParkAtReplyStart(input)) return;
+  input.scrollToReplyStart();
 }

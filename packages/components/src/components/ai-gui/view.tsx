@@ -76,7 +76,18 @@ import { currentWorkspaceIdAtom } from '@/atoms';
 import { getAgentMetaByIdAtomFamily } from '@/atoms/agents';
 import { sessionMetaAtomFamily } from '@/atoms/doc-meta';
 import { authTokenAtom } from '@/atoms/runtime';
-import { useStickyScroll } from '@/hooks/use-sticky-scroll';
+import {
+  isLatestReplyGenerating,
+  latestReplyJumpPresentation,
+  parkFinishedReply,
+  replyStartScrollOptions,
+  requestLatestReplyJump,
+  JUMP_TO_LATEST_REPLY_GENERATING_LABEL,
+  findLatestAssistantReplyRange,
+  measureAssistantReplyBox,
+  useStickyScroll,
+  type LatestReplyViewport,
+} from '@/hooks/use-sticky-scroll';
 import { buildResendInputBlocks, isUndeliveredUserTurnEntry } from '@/lib/undelivered-user-turn';
 import { ConversationOutlineRail } from './conversation-outline-rail';
 import { useLatestRef } from '@/hooks/use-latest-ref';
@@ -92,7 +103,6 @@ import {
 } from '@/lib/conversation-outline';
 import {
   AlertCircle,
-  ArrowDown,
   BookOpen,
   Brain,
   BrushCleaning,
@@ -1137,6 +1147,34 @@ export const buildChatVirtualRows = ({
   return rows;
 };
 
+function findLatestAssistantTurn(
+  items: readonly ChatStreamItem[]
+): { id: string; finished: boolean } | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.type !== 'message' || item.message.role !== 'assistant') continue;
+    return { id: item.message.id, finished: item.message.finished === true };
+  }
+  return null;
+}
+
+/** Rounded control above the composer. Hit target stays at least 44px. */
+export function LatestReplyJumpButton({ label, onJump }: { label: string; onJump: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      data-jump-to-latest-reply=""
+      aria-label={label}
+      className="pointer-events-auto h-11 min-h-11 min-w-11 rounded-full border border-border/70 px-4 shadow-lg"
+      style={{ minHeight: 44, minWidth: 44 }}
+      onClick={onJump}
+    >
+      {label}
+    </Button>
+  );
+}
+
 /**
  * Chat virtual scroll using Virtua library.
  *
@@ -1195,6 +1233,14 @@ export const SessionChatStreamView = forwardRef<
     const [assistantExpansionVersion, setAssistantExpansionVersion] = useState(0);
     const [hoveredAssistantMessageId, setHoveredAssistantMessageId] = useState<string | null>(null);
     const pendingExpandedGroupRowKeyRef = useRef<string | null>(null);
+    const userScrollGestureRef = useRef(false);
+    const syncJumpButtonRef = useRef<() => void>(() => {});
+    const virtualRowsRef = useRef<ChatVirtualRow[]>([]);
+    const itemsRef = useRef(items);
+    const agentActivityRef = useRef(false);
+    const parkedReplyIdRef = useRef<string | null>(null);
+    const sawUnfinishedReplyIdRef = useRef<string | null>(null);
+    const [jumpUi, setJumpUi] = useState({ visible: false, label: '' });
     const groupExpansionAutoScrollSuppressedRef = useRef(false);
     const releaseGroupExpansionSuppressionRef = useRef(false);
     /**
@@ -1287,6 +1333,9 @@ export const SessionChatStreamView = forwardRef<
       messageFileDiffEntriesByTurn,
     ]);
     const leadingRowCount = leadingContent == null ? 0 : 1;
+    virtualRowsRef.current = virtualRows;
+    itemsRef.current = items;
+    agentActivityRef.current = Boolean(agentActivityLabel);
 
     /**
      * The gap between the viewport's scroll space and Virtua's item-offset
@@ -1310,9 +1359,8 @@ export const SessionChatStreamView = forwardRef<
     const scrollRowToTop = useCallback(
       (rowIndex: number, smooth = false) => {
         vlistRef.current?.scrollToIndex(rowIndex + leadingRowCount, {
-          align: 'start',
           smooth,
-          offset: itemOffsetDeltaRef.current,
+          ...replyStartScrollOptions(itemOffsetDeltaRef.current),
         });
       },
       [leadingRowCount]
@@ -1344,6 +1392,7 @@ export const SessionChatStreamView = forwardRef<
       scrollToBottom,
       initialScrollRestored,
       handleScroll,
+      releaseFollow,
     } = useStickyScroll({
       sessionId,
       vlistRef,
@@ -1439,6 +1488,7 @@ export const SessionChatStreamView = forwardRef<
       const remeasure = () => {
         measureItemOffsetDeltaRef.current();
         syncActiveOutlineIndexRef.current();
+        syncJumpButtonRef.current();
       };
       remeasure();
       return observeResizeOnAnimationFrame(scrollViewportElement, remeasure);
@@ -1517,13 +1567,24 @@ export const SessionChatStreamView = forwardRef<
       const abandon = () => {
         pendingOutlineJumpRef.current = null;
       };
+      const onTouchStart = () => {
+        userScrollGestureRef.current = true;
+        abandon();
+      };
+      const onTouchEnd = () => {
+        userScrollGestureRef.current = false;
+      };
       const options = { passive: true } as const;
       scrollViewportElement.addEventListener('wheel', abandon, options);
-      scrollViewportElement.addEventListener('touchstart', abandon, options);
+      scrollViewportElement.addEventListener('touchstart', onTouchStart, options);
+      scrollViewportElement.addEventListener('touchend', onTouchEnd, options);
+      scrollViewportElement.addEventListener('touchcancel', onTouchEnd, options);
       scrollViewportElement.addEventListener('keydown', abandon, options);
       return () => {
         scrollViewportElement.removeEventListener('wheel', abandon);
-        scrollViewportElement.removeEventListener('touchstart', abandon);
+        scrollViewportElement.removeEventListener('touchstart', onTouchStart);
+        scrollViewportElement.removeEventListener('touchend', onTouchEnd);
+        scrollViewportElement.removeEventListener('touchcancel', onTouchEnd);
         scrollViewportElement.removeEventListener('keydown', abandon);
       };
     }, [scrollViewportElement]);
@@ -1533,13 +1594,111 @@ export const SessionChatStreamView = forwardRef<
     // message while the list sits at its start. setState with an unchanged
     // boolean bails out, so per-scroll-event updates are effectively free.
     const [isScrolledFromTop, setIsScrolledFromTop] = useState(false);
+    const readLatestReplyFrame = useCallback((): LatestReplyViewport | null => {
+      const vlist = vlistRef.current;
+      const range = findLatestAssistantReplyRange(virtualRowsRef.current);
+      if (!vlist || !range || !(vlist.viewportSize > 0)) return null;
+      const box = measureAssistantReplyBox({
+        getOffset: (index) => vlist.getItemOffset(index),
+        getSize: (index) => vlist.getItemSize(index),
+        startRow: range.start,
+        endRow: range.end,
+        leadingRowCount,
+      });
+      return {
+        scrollOffset: vlist.scrollOffset,
+        scrollSize: vlist.scrollSize,
+        viewportSize: vlist.viewportSize,
+        replyStart: box.replyStart,
+        replyEnd: box.replyEnd,
+      };
+    }, [leadingRowCount]);
+
+    const syncJumpButton = useCallback(() => {
+      const latest = findLatestAssistantTurn(itemsRef.current);
+      const presentation = latestReplyJumpPresentation({
+        showScrollToLatest,
+        frame: readLatestReplyFrame(),
+        generating: isLatestReplyGenerating({
+          assistantFinished: latest ? latest.finished : null,
+          agentActivity: agentActivityRef.current,
+        }),
+      });
+      setJumpUi((current) =>
+        current.visible === presentation.visible && current.label === presentation.label
+          ? current
+          : presentation
+      );
+    }, [readLatestReplyFrame, showScrollToLatest]);
+    syncJumpButtonRef.current = syncJumpButton;
+
+    const scrollLatestReplyToStart = useCallback(
+      (rowIndex: number) => {
+        releaseFollow();
+        pendingOutlineJumpRef.current = { rowIndex, attempts: 0 };
+        scrollRowToTop(rowIndex);
+        if (outlineJumpDrift(rowIndex) <= OUTLINE_JUMP_TOLERANCE_PX) {
+          pendingOutlineJumpRef.current = null;
+        }
+        syncJumpButton();
+      },
+      [outlineJumpDrift, releaseFollow, scrollRowToTop, syncJumpButton]
+    );
+
+    const jumpToLatestReply = useCallback(() => {
+      requestLatestReplyJump({
+        rows: virtualRowsRef.current,
+        releaseFollow,
+        scrollToReplyStart: scrollLatestReplyToStart,
+      });
+    }, [releaseFollow, scrollLatestReplyToStart]);
+
+    useLayoutEffect(() => {
+      const latest = findLatestAssistantTurn(items);
+      if (!latest) return;
+      if (!latest.finished) {
+        sawUnfinishedReplyIdRef.current = latest.id;
+        return;
+      }
+      if (parkedReplyIdRef.current === latest.id) return;
+      const justFinished = sawUnfinishedReplyIdRef.current === latest.id;
+      const frame = readLatestReplyFrame();
+      if (!justFinished) {
+        parkedReplyIdRef.current = latest.id;
+        return;
+      }
+      if (!frame) return;
+      const range = findLatestAssistantReplyRange(virtualRowsRef.current);
+      if (!range) return;
+      const replyHeight = frame.replyEnd - frame.replyStart;
+      if (replyHeight <= 0) return;
+      parkFinishedReply({
+        userOwnsScroll: !isSticky || userScrollGestureRef.current,
+        replyJustFinished: true,
+        replyHeight,
+        viewportHeight: frame.viewportSize,
+        scrollToReplyStart: () => {
+          parkedReplyIdRef.current = latest.id;
+          scrollLatestReplyToStart(range.start);
+        },
+      });
+      if (parkedReplyIdRef.current !== latest.id) {
+        parkedReplyIdRef.current = latest.id;
+      }
+    }, [isSticky, items, readLatestReplyFrame, scrollLatestReplyToStart, virtualRows]);
+
+    useLayoutEffect(() => {
+      syncJumpButton();
+    }, [agentActivityLabel, items, syncJumpButton, virtualRows]);
+
     const handleStreamScroll = useCallback(
       (offset: number) => {
         handleScroll(offset);
         setIsScrolledFromTop(offset > 0);
         syncActiveOutlineIndex();
+        syncJumpButton();
       },
-      [handleScroll, syncActiveOutlineIndex]
+      [handleScroll, syncActiveOutlineIndex, syncJumpButton]
     );
 
     const scrollToIndex = useCallback(
@@ -1768,23 +1927,23 @@ export const SessionChatStreamView = forwardRef<
                 enableArrivalIntent
               />
             )}
-            {showScrollToLatest && !isSticky && (
-              /* Full-bleed overlay; ConversationColumn carries the shared
-                 horizontal gutter so the button lines up with the composer. */
-              <div className="pointer-events-none absolute inset-x-0 bottom-4">
-                <ConversationColumn className="flex justify-end">
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    className="pointer-events-auto rounded-full border border-border/70 shadow-lg"
-                    onClick={scrollToBottom}
-                    aria-label={t('sessions.scrollToLatest')}
-                  >
-                    <ArrowDown className="h-4 w-4" />
-                  </Button>
+            {jumpUi.visible ? (
+              /* Sits in the message pane, above the composer. Centered so it
+                 stays clear of the queue / guide control in the composer footer. */
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10">
+                <ConversationColumn className="flex justify-center">
+                  <LatestReplyJumpButton
+                    label={t(
+                      jumpUi.label === JUMP_TO_LATEST_REPLY_GENERATING_LABEL
+                        ? 'sessions.jumpToLatestReplyGenerating'
+                        : 'sessions.jumpToLatestReply',
+                      jumpUi.label
+                    )}
+                    onJump={jumpToLatestReply}
+                  />
                 </ConversationColumn>
               </div>
-            )}
+            ) : null}
             {addCommentReference ? (
               <ConversationSelectionToolbar
                 addCommentReference={addCommentReference}
