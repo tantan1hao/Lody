@@ -51,8 +51,8 @@ const formatUsage = (usage: SubagentTask['usage']): string | null => {
   return parts.length ? parts.join(' · ') : null;
 };
 
-const actorSource = (task: SubagentTask): string =>
-  (task.actor || task.subagentType || task.workflowName || task.taskType || '').trim();
+const namedActor = (task: SubagentTask): string =>
+  (task.actor || task.subagentType || task.workflowName || '').trim();
 
 const StatusIcon = ({ task }: { task: SubagentTask }) => {
   if (task.status === 'completed') {
@@ -69,10 +69,11 @@ const StatusIcon = ({ task }: { task: SubagentTask }) => {
 
 const SubagentTaskRow = ({ task }: { task: SubagentTask }) => {
   const { t } = useTranslation();
-  const rawActor = actorSource(task);
+  const rawActor = namedActor(task);
   const normalizedActor = rawActor.toLowerCase();
+  const taskType = task.taskType?.trim().toLowerCase() ?? '';
   const actor =
-    task.taskType === 'local_bash' || normalizedActor === 'local_bash'
+    taskType === 'local_bash' || normalizedActor === 'local_bash'
       ? t('sessions.subagentTasks.bashActor', 'Command')
       : normalizedActor === 'claude task'
         ? t('sessions.subagentTasks.subagentActor', 'Subagent')
@@ -101,15 +102,18 @@ const SubagentTaskRow = ({ task }: { task: SubagentTask }) => {
   const usageLabel = task.status === 'completed' ? formatUsage(task.usage) : null;
 
   return (
-    <div className="flex flex-col gap-0.5 py-1">
-      <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[13px] leading-tight">
+    <div>
+      <div className="flex h-8 min-w-0 items-center gap-1.5 text-[13px] leading-tight">
         <StatusIcon task={task} />
-        <span className="shrink-0 font-medium text-foreground">{actor}</span>
+        <span data-testid="subagent-task-actor" className="shrink-0 font-medium text-foreground">
+          {actor}
+        </span>
         {task.description ? (
           <>
             <span className="shrink-0 text-muted-foreground/60">·</span>
             <span
-              className="min-w-[14em] flex-1 truncate text-muted-foreground"
+              data-testid="subagent-task-description"
+              className="min-w-[14em] flex-1 basis-0 truncate text-muted-foreground"
               title={task.description}
             >
               {task.description}
@@ -121,7 +125,7 @@ const SubagentTaskRow = ({ task }: { task: SubagentTask }) => {
         {action ? (
           <span
             className={cn(
-              'min-w-0 max-w-[30%] shrink truncate text-xs',
+              'min-w-0 max-w-10 shrink basis-0 truncate text-xs',
               task.status === 'failed' ? 'text-status-danger' : 'text-muted-foreground'
             )}
             title={action}
@@ -140,7 +144,7 @@ const SubagentTaskRow = ({ task }: { task: SubagentTask }) => {
 };
 
 const TaskList = ({ tasks }: { tasks: readonly SubagentTask[] }) => (
-  <div className="divide-y divide-border/40">
+  <div>
     {tasks.map((task) => (
       <SubagentTaskRow key={task.taskId} task={task} />
     ))}
@@ -202,7 +206,8 @@ export const SubagentTaskPanel = ({ tasks }: { tasks: readonly SubagentTask[] })
       {activeTasks.length > 0 ? (
         <div
           data-testid="subagent-task-active-list"
-          className="scrollbar-pro mt-0.5 max-h-[12rem] overflow-y-auto pl-1 pr-1"
+          className="scrollbar-pro mt-0.5 overflow-y-auto pl-1 pr-1"
+          style={{ maxHeight: 'min(12rem, 10rem)' }}
         >
           <TaskList tasks={activeTasks} />
         </div>
