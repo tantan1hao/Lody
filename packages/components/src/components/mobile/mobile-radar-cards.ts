@@ -190,7 +190,15 @@ export function parseRadarCards(raw: unknown, nowMs?: number): RadarCardsBoard |
     : { at, cards: records.slice(0, RADAR_CARDS_LIMIT) };
 }
 
-export function pickRadarCards(machines: Iterable<unknown>, nowMs?: number): RadarHomeCard[] {
+/** `never`：没有一份雷达板。`unknown`：有板但没有生成时间。数字是 `radarCards.at`。 */
+export type RadarSync = 'never' | 'unknown' | number;
+
+export const RADAR_STALE_MS = 2 * 60 * 60 * 1000;
+
+export function pickRadarHome(
+  machines: Iterable<unknown>,
+  nowMs?: number
+): { cards: RadarHomeCard[]; sync: RadarSync } {
   let best: RadarCardsBoard | null = null;
   let bestKey = -1;
   for (const machine of machines) {
@@ -206,5 +214,44 @@ export function pickRadarCards(machines: Iterable<unknown>, nowMs?: number): Rad
       best = parsed;
     }
   }
-  return best?.cards ?? [];
+  if (!best) return { cards: [], sync: 'never' };
+  return { cards: best.cards, sync: typeof best.at === 'number' ? best.at : 'unknown' };
+}
+
+export function pickRadarCards(machines: Iterable<unknown>, nowMs?: number): RadarHomeCard[] {
+  return pickRadarHome(machines, nowMs).cards;
+}
+
+function syncAtMs(at: number): number {
+  if (at > 1e12) return at;
+  if (at > 1e9) return at * 1000;
+  return at;
+}
+
+/** 上海时区的 HH:MM，和雷达卡片时钟同一套。 */
+export function radarSyncClock(atMs: number): string {
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(new Date(atMs));
+}
+
+/** 没有卡片时给长官看的那一句。没有生成时间就不编钟点。 */
+export function radarEmptyCopy(sync: RadarSync, nowMs: number): { text: string; stale: boolean } {
+  if (sync === 'never') return { text: '雷达还没连上，去监工看任务', stale: false };
+  if (sync === 'unknown' || !Number.isFinite(sync)) {
+    return { text: '雷达在正常盯，暂时没有要你看的', stale: false };
+  }
+  const atMs = syncAtMs(sync);
+  const age = nowMs - atMs;
+  if (age > RADAR_STALE_MS) {
+    const hours = Math.floor(age / (60 * 60 * 1000));
+    return { text: `雷达 ${hours} 小时没更新了`, stale: true };
+  }
+  return {
+    text: `雷达在正常盯，暂时没有要你看的 · 最近同步 ${radarSyncClock(atMs)}`,
+    stale: false,
+  };
 }

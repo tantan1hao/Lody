@@ -217,7 +217,7 @@ describe('radar home list', () => {
         <RadarHomeList cards={[]} now={NOW} onOpen={() => {}} onHandToBrain={() => {}} />
       );
     });
-    expect(host.textContent).toContain('雷达还没有新消息');
+    expect(host.textContent).toContain('雷达还没连上，去监工看任务');
     expect(host.querySelectorAll('[data-radar-card]')).toHaveLength(0);
     await act(async () => root.unmount());
     host.remove();

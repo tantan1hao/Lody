@@ -1,5 +1,5 @@
-import type { RadarHomeCard } from './mobile-radar-cards';
-import { radarBrainSentence, radarClock } from './mobile-radar-cards';
+import type { RadarHomeCard, RadarSync } from './mobile-radar-cards';
+import { radarBrainSentence, radarClock, radarEmptyCopy } from './mobile-radar-cards';
 
 const KIND_LABEL: Record<RadarHomeCard['sourceKind'], string> = {
   group: '飞书群',
@@ -13,14 +13,25 @@ export function RadarHomeList({
   now,
   onOpen,
   onHandToBrain,
+  sync = 'never',
 }: {
   cards: RadarHomeCard[];
   now: number;
   onOpen: (card: RadarHomeCard) => void;
   onHandToBrain: (sentence: string) => void;
+  /** 机器信息上 radarCards 的生成时间。没传就按还没连上。 */
+  sync?: RadarSync;
 }) {
   if (!cards.length) {
-    return <p className="mobile-action-empty mobile-radar-empty">雷达还没有新消息</p>;
+    const empty = radarEmptyCopy(sync, now);
+    return (
+      <p
+        className="mobile-action-empty mobile-radar-empty"
+        data-radar-sync={empty.stale ? 'stale' : sync === 'never' ? 'never' : 'quiet'}
+      >
+        {empty.text}
+      </p>
+    );
   }
   return (
     <div className="mobile-radar-list" role="list">
