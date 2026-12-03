@@ -256,6 +256,15 @@
     box-shadow: var(--mobile-tabbar-shadow);
   }
 
+  .mobile-action-home .mobile-home-command {
+    border-color: rgba(0, 0, 0, 0.08);
+    background: rgba(255, 255, 255, 0.55);
+    box-shadow: none;
+    color: #1c1c1e;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
   html[data-glass='on'] .mobile-action-home :is(.mobile-tabbar-glass, .mobile-action-compose) {
     --mobile-glass-fill: rgba(255, 255, 255, 0.77);
     --glass-blur: 22px;
@@ -319,6 +328,12 @@
 
   .dark .mobile-action-home .mobile-action-compose {
     color: #a1a1a8;
+  }
+
+  .dark .mobile-action-home .mobile-home-command {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.08);
+    color: #f5f5f7;
   }
 
   html[data-glass='on'].dark .mobile-action-home :is(.mobile-tabbar-glass, .mobile-action-compose) {

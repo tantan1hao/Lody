@@ -5393,6 +5393,7 @@ function WorkspaceChatLanding({
     [navigate, organizations, switchOrganization]
   );
   const savedMainBrainSessionId = useAtomValue(mainBrainSessionIdAtom);
+  const [homeCommand, setHomeCommand] = useState('');
   const handleOpenMobileChatTab = useCallback(() => {
     return openMobileChatTab({
       sessions: visibleActiveSessions,
@@ -5410,7 +5411,7 @@ function WorkspaceChatLanding({
     (sentence: string) => {
       const target = resolveMainBrainSession(visibleActiveSessions, savedMainBrainSessionId);
       const text = sentence.trim();
-      if (!target || !userId || !text) return;
+      if (!target || !userId || !text) return false;
       const inputBlocks = [{ type: 'text' as const, text }];
       const inputConfig = buildSessionTurnInputConfig({
         inputBlocks,
@@ -5424,7 +5425,7 @@ function WorkspaceChatLanding({
         timestamp: new Date(getServerNow()).toISOString(),
         inputConfig,
       });
-      if (!entry) return;
+      if (!entry) return false;
       void addSessionHistory(target.id, entry, { dispatch: true })
         .then(() =>
           navigate({
@@ -5435,6 +5436,7 @@ function WorkspaceChatLanding({
         .catch((error: unknown) => {
           console.error('Failed to hand radar item to main brain', error);
         });
+      return true;
     },
     [
       addSessionHistory,
@@ -6418,9 +6420,12 @@ function WorkspaceChatLanding({
         />
         <MobileHomeScreen
           quickCompose={{
-            value: submitting ? '' : prompt,
-            onChange: setPrompt,
-            disabled: submitting,
+            value: homeCommand,
+            onChange: setHomeCommand,
+            disabled: false,
+            onSubmit: (text) => {
+              if (handleHandRadarToBrain(text)) setHomeCommand('');
+            },
           }}
           startOnHome={
             !preSelectedContext && !preSelectedRepo && !preSelectedMachine && !preSelectedProject

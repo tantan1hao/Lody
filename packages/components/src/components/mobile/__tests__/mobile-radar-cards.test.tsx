@@ -63,7 +63,7 @@ describe('radar home feed', () => {
     expect(RADAR_CARDS_LIMIT).toBe(6);
     expect(board?.cards.map((item) => item.id).slice(0, 2)).toEqual(['fresh', 'digest']);
     expect(board?.cards.some((item) => item.id === 'old')).toBe(false);
-    expect(board?.cards[0].url).toBe('https://example.com/doc');
+    expect(board?.cards[0].url).toBe('https://example.com/doc?x=1');
     expect(board?.cards.map((item) => item.lane)).toContain('digest');
   });
 

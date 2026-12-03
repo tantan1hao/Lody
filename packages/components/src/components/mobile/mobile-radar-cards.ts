@@ -56,7 +56,8 @@ function httpUrl(value: unknown): string | undefined {
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) {
       return undefined;
     }
-    return url.origin + url.pathname;
+    url.hash = '';
+    return url.origin + url.pathname + url.search;
   } catch {
     return undefined;
   }

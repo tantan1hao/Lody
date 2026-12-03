@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 
 const WINDOW_SEC = 24 * 60 * 60;
 const LIMIT = 6;
+const QUEUE_KEY = 'filter:queue';
 
 function clip(value, limit) {
   const text = String(value ?? '').replace(/\s+/gu, ' ').trim();
@@ -15,28 +16,20 @@ function clip(value, limit) {
 
 function publicSource(value) {
   try {
-    const url = new URL(String(value ?? ''));
+    const url = new URL(String(value ?? '').trim());
     if (url.protocol !== 'https:' || url.username || url.password) return '';
-    return url.origin + url.pathname;
+    url.hash = '';
+    return url.origin + url.pathname + url.search;
   } catch {
     return '';
   }
 }
 
-function safeLabel(value, limit) {
-  const text = clip(value, limit);
-  if (!text || text.startsWith('redacted-sender:') || text.includes('://') || text.includes('/')) {
-    return '';
-  }
-  return text;
-}
-
-function sourceKind(kind, url) {
-  if (kind === 'dm') return 'dm';
-  if (kind === 'doc') return 'doc';
-  if (kind === 'meeting' || kind === 'minutes') return 'meeting';
-  if (kind === 'message' || kind === 'group') return 'group';
-  return url ? 'doc' : 'group';
+function sourceKind(where) {
+  if (where.startsWith('私信')) return 'dm';
+  if (where.includes('会议') || where.includes('妙记')) return 'meeting';
+  if (where.includes('文档')) return 'doc';
+  return 'group';
 }
 
 function tableExists(db, name) {
@@ -45,74 +38,93 @@ function tableExists(db, name) {
   );
 }
 
-function fromDeliveries(db, since) {
-  if (!tableExists(db, 'deliveries') || !tableExists(db, 'candidates') || !tableExists(db, 'memory_cards')) {
-    return [];
+function hasColumn(db, table, column) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().some((row) => row.name === column);
+}
+
+/**
+ * 推给长官的正文是四行：谁、在哪、要做、链接。
+ * candidates.action_plan 和 poll_seen.reason 不是这四行。
+ */
+export function parseBossNotice(body) {
+  const fields = new Map();
+  let link = '';
+  for (const raw of String(body ?? '').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const splitAt = line.indexOf('：');
+    const key = splitAt > 0 ? line.slice(0, splitAt) : '';
+    if (key === '谁' || key === '在哪' || key === '要做') {
+      fields.set(key, line.slice(splitAt + 1).trim());
+      continue;
+    }
+    link = line;
   }
+  const action = clip(fields.get('要做'), 160);
+  if (!action) return null;
+  const where = clip(fields.get('在哪'), 40);
+  const url = link === '无链接' || link === '无' ? '' : publicSource(link);
+  return {
+    action,
+    who: clip(fields.get('谁'), 40),
+    where,
+    url,
+    sourceKind: sourceKind(where),
+  };
+}
+
+function cardFromNotice(id, notice, sentAt, lane) {
+  return {
+    id,
+    action: notice.action,
+    who: notice.who,
+    where: notice.where,
+    sourceKind: notice.sourceKind,
+    sentAt,
+    ...(notice.url ? { url: notice.url } : {}),
+    lane,
+  };
+}
+
+function fromDeliveries(db, since) {
+  if (!tableExists(db, 'deliveries') || !hasColumn(db, 'deliveries', 'message_preview')) return [];
   const rows = db
     .prepare(
       `
-      SELECT d.id, d.sent_at, c.title, c.action_plan, c.external_url, c.external_provenance
-      FROM deliveries AS d
-      JOIN candidates AS c ON c.id = d.candidate_id
-      JOIN memory_cards AS m ON m.card_key = d.card_key
-      WHERE m.confidential = 0 AND d.sent_at >= ?
-      ORDER BY d.sent_at DESC, d.id DESC
+      SELECT id, sent_at, message_preview
+      FROM deliveries
+      WHERE sent_at >= ?
+      ORDER BY sent_at DESC, id DESC
     `
     )
     .all(since);
   return rows.flatMap((row) => {
-    const action = clip(row.action_plan, 160) || clip(row.title, 160);
-    if (!action) return [];
-    const url = publicSource(row.external_url);
-    const where = safeLabel(row.external_provenance, 40);
-    return [
-      {
-        id: `d:${row.id}`,
-        action,
-        who: '',
-        where,
-        sourceKind: sourceKind('', url),
-        sentAt: row.sent_at,
-        ...(url ? { url } : {}),
-        lane: 'now',
-      },
-    ];
+    const notice = parseBossNotice(row.message_preview);
+    if (!notice) return [];
+    return [cardFromNotice(`d:${row.id}`, notice, row.sent_at, 'now')];
   });
 }
 
-function fromPoll(db, since) {
-  if (!tableExists(db, 'poll_seen')) return [];
-  const rows = db
-    .prepare(
-      `
-      SELECT dedupe_key, kind, mode, reason, sender, pushed_at
-      FROM poll_seen
-      WHERE mode IN ('push', 'pushed', 'digest')
-        AND pushed_at >= ?
-        AND length(trim(reason)) > 0
-      ORDER BY pushed_at DESC
-    `
-    )
-    .all(since);
-  return rows.flatMap((row) => {
-    const action = clip(row.reason, 160);
-    if (!action) return [];
-    const kind = sourceKind(row.kind, '');
-    const where =
-      kind === 'dm' ? '私信' : kind === 'doc' ? '文档' : kind === 'meeting' ? '会议' : '飞书群';
-    const id = `p:${createHash('sha256').update(String(row.dedupe_key)).digest('hex').slice(0, 12)}`;
-    return [
-      {
-        id,
-        action,
-        who: safeLabel(row.sender, 40),
-        where,
-        sourceKind: kind,
-        sentAt: row.pushed_at,
-        lane: row.mode === 'digest' ? 'digest' : 'now',
-      },
-    ];
+function fromQueue(db, since, at) {
+  if (!tableExists(db, 'settings')) return [];
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(QUEUE_KEY);
+  if (!row || typeof row.value !== 'string') return [];
+  let items;
+  try {
+    items = JSON.parse(row.value);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((item, index) => {
+    if (!item || typeof item !== 'object') return [];
+    const notice = parseBossNotice(item.body);
+    const noon = Date.parse(`${item.day}T12:00:00+08:00`);
+    if (!notice || !Number.isFinite(noon)) return [];
+    const sentAt = Math.min(noon, at) / 1000;
+    if (sentAt < since) return [];
+    const id = `n:${createHash('sha256').update(String(item.body)).digest('hex').slice(0, 12)}`;
+    return [{ ...cardFromNotice(id, notice, sentAt, 'digest'), rank: index }];
   });
 }
 
@@ -122,12 +134,19 @@ export function readRadarCards(databasePath, at = Date.now()) {
   try {
     const since = at / 1000 - WINDOW_SEC;
     const byId = new Map();
-    for (const card of [...fromPoll(db, since), ...fromDeliveries(db, since)]) {
+    for (const card of [...fromQueue(db, since, at), ...fromDeliveries(db, since)]) {
       if (!byId.has(card.id)) byId.set(card.id, card);
     }
     const cards = [...byId.values()]
-      .sort((a, b) => b.sentAt - a.sentAt || String(b.id).localeCompare(String(a.id)))
-      .slice(0, LIMIT);
+      .sort((a, b) => {
+        const byTime = b.sentAt - a.sentAt;
+        if (byTime) return byTime;
+        const byRank = (b.rank ?? 0) - (a.rank ?? 0);
+        if (byRank) return byRank;
+        return String(b.id).localeCompare(String(a.id));
+      })
+      .slice(0, LIMIT)
+      .map(({ rank, ...card }) => card);
     return { radarCards: { at, cards } };
   } finally {
     db.close();

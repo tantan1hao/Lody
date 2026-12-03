@@ -66,6 +66,7 @@ import { useAtom, useSetAtom } from 'jotai';
 import { atomWithStorage } from 'jotai/utils';
 import { Home, LayoutGrid, Menu } from 'lucide-react';
 import { mobileDrawerOpenAtom } from '@/atoms/ui';
+import { MobileHomeCommandBar } from './mobile-home-command';
 import { MobileMoreScreen, type MobileMoreEntry } from './mobile-more-screen';
 import './mobile-action-home.css';
 
@@ -376,6 +377,7 @@ export type MobileHomeScreenProps = {
     value: string;
     onChange: (value: string) => void;
     disabled: boolean;
+    onSubmit: (text: string) => void;
   };
   startOnHome?: boolean;
   actionOverview?: ReactNode;
@@ -1853,31 +1855,14 @@ export function MobileHomeScreen({
             of the bottom tabs. Tabs are built locally so the
             translations stay co-located with the other screen copy. */}
         </div>
-        {dashboardActive && quickCompose && onNewChat ? (
-          <form
-            className="mobile-glass-input-surface mobile-action-compose fixed inset-x-4 bottom-[calc(4.25rem+var(--k-safe-area-bottom,0px))] z-30 flex min-h-11 items-center rounded-full border"
-            onSubmit={(event) => {
-              event.preventDefault();
-              onNewChat();
-            }}
-          >
-            <button
-              type="submit"
-              aria-label={t('chat.mobileHome.newChatAriaLabel', 'New chat')}
-              className="grid size-11 shrink-0 place-items-center rounded-full"
-            >
-              <Plus className="size-5" aria-hidden="true" />
-            </button>
-            <input
-              type="text"
-              aria-label={t('mobile.action.compose', 'What’s on your mind?')}
-              placeholder={t('mobile.action.compose', 'What’s on your mind?')}
-              value={quickCompose.value}
-              disabled={quickCompose.disabled}
-              onChange={(event) => quickCompose.onChange(event.target.value)}
-              className="min-w-0 flex-1 rounded-full bg-transparent py-2 pr-11 text-center text-base text-foreground"
-            />
-          </form>
+        {dashboardActive && quickCompose ? (
+          <MobileHomeCommandBar
+            value={quickCompose.value}
+            disabled={quickCompose.disabled}
+            placeholder={t('mobile.action.compose', '交给主脑…')}
+            onChange={quickCompose.onChange}
+            onSubmit={quickCompose.onSubmit}
+          />
         ) : null}
         <MobileWorkspaceTabBar<MobileScreenTab>
           tabs={[
