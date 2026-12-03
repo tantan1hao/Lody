@@ -102,10 +102,20 @@ export function parseArgs(argv) {
     room: undefined,
     anchor: process.env.BRAIN_TASKS_ANCHOR || undefined,
     cli: path.join(home, 'cc', 'wf-lody', 'lody-cli', 'index.js'),
-    helper: '/Applications/Lody OSS.app/Contents/Frameworks/Lody OSS Helper.app/Contents/MacOS/Lody OSS Helper',
+    helper:
+      '/Applications/Lody OSS.app/Contents/Frameworks/Lody OSS Helper.app/Contents/MacOS/Lody OSS Helper',
     lodyHome: path.join(home, '.lody-oss'),
   };
-  const valued = { '--ledger': 'ledger', '--state': 'state', '--room': 'room', '--anchor': 'anchor', '--cli': 'cli', '--helper': 'helper', '--lody-home': 'lodyHome', '--radar-db': 'radarDb' };
+  const valued = {
+    '--ledger': 'ledger',
+    '--state': 'state',
+    '--room': 'room',
+    '--anchor': 'anchor',
+    '--cli': 'cli',
+    '--helper': 'helper',
+    '--lody-home': 'lodyHome',
+    '--radar-db': 'radarDb',
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') opts.dryRun = true;
@@ -156,13 +166,18 @@ function runCli(opts, args) {
     timeout: 300_000,
   });
   const line = (r.stdout || '').split('\n').find((l) => l.startsWith('{"ok"'));
-  return line ? JSON.parse(line) : { ok: false, error: `rc=${r.status} ${(r.stderr || '').slice(-200)}` };
+  return line
+    ? JSON.parse(line)
+    : { ok: false, error: `rc=${r.status} ${(r.stderr || '').slice(-200)}` };
 }
 
 function pickAnchor(opts) {
   if (opts.anchor) return opts.anchor;
   const listed = runCli(opts, ['list']);
-  const first = listed.ok && Array.isArray(listed.sessions) ? listed.sessions.find((s) => s && s.id) : undefined;
+  const first =
+    listed.ok && Array.isArray(listed.sessions)
+      ? listed.sessions.find((s) => s && s.id)
+      : undefined;
   if (!first) throw new Error('找不到可用的会话号（--anchor 或 BRAIN_TASKS_ANCHOR 指定一个）');
   return first.id;
 }
@@ -176,7 +191,9 @@ export function summarize(normalized) {
 export function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   const normalized = normalizeLedger(readFileSync(opts.ledger, 'utf8'));
-  const radarCards = opts.radarDb ? readRadarCards(opts.radarDb).radarCards.cards : undefined;
+  const radarCards = opts.radarDb
+    ? readRadarCards(opts.radarDb, Date.now(), { fetchDm: true }).radarCards.cards
+    : undefined;
   const state = readJson(opts.state, null);
   const plan = planWrite({ normalized, radarCards, state, force: opts.force });
   let room = opts.room;
@@ -187,10 +204,22 @@ export function main(argv = process.argv.slice(2)) {
       room = undefined;
     }
   }
-  const base = { key: META_KEY, room: room ?? '(未知)', changed: plan.changed, fingerprint: plan.key.slice(0, 12), ...summarize(normalized) };
+  const base = {
+    key: META_KEY,
+    room: room ?? '(未知)',
+    changed: plan.changed,
+    fingerprint: plan.key.slice(0, 12),
+    ...summarize(normalized),
+  };
   if (opts.dryRun) {
     const patchBytes = Buffer.byteLength(JSON.stringify(plan.patch));
-    console.log(JSON.stringify({ ok: true, dryRun: true, wouldWrite: plan.changed, patchBytes, ...base }, null, 1));
+    console.log(
+      JSON.stringify(
+        { ok: true, dryRun: true, wouldWrite: plan.changed, patchBytes, ...base },
+        null,
+        1
+      )
+    );
     console.log(JSON.stringify(plan.patch, null, 1));
     return 0;
   }
@@ -199,7 +228,8 @@ export function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (!room) throw new Error('读不到本机 machine-id，用 --room machine-<id> 指定');
-  if (!existsSync(opts.cli)) throw new Error(`没有 Lody 命令行副本 ${opts.cli}（先跑 make_lody_cli.py）`);
+  if (!existsSync(opts.cli))
+    throw new Error(`没有 Lody 命令行副本 ${opts.cli}（先跑 make_lody_cli.py）`);
   const anchor = pickAnchor(opts);
   const dir = mkdtempSync(path.join(tmpdir(), 'brain-tasks-'));
   try {
@@ -207,7 +237,9 @@ export function main(argv = process.argv.slice(2)) {
     writeFileSync(patchFile, JSON.stringify(plan.patch));
     const r = runCli(opts, ['put-room-meta', anchor, room, patchFile]);
     if (!r.ok) {
-      console.error(JSON.stringify({ ok: false, wrote: false, ...base, error: r.error ?? 'put-room-meta 失败' }));
+      console.error(
+        JSON.stringify({ ok: false, wrote: false, ...base, error: r.error ?? 'put-room-meta 失败' })
+      );
       return 1;
     }
   } finally {

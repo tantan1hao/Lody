@@ -13,6 +13,10 @@ export type RadarHomeCard = {
   where: string;
   sourceKind: RadarSourceKind;
   sentAt?: number;
+  /** False when the feed only knows the day, so the clock must not invent a time. */
+  timeKnown?: boolean;
+  /** Same source and same matter folded into this row. */
+  count?: number;
   url?: string;
   lane: RadarLane;
 };
@@ -75,7 +79,8 @@ function sourceKindOf(value: unknown, url: string | undefined): RadarSourceKind 
 
 function laneOf(value: unknown): RadarLane | undefined {
   if (value === 'digest') return 'digest';
-  if (value === 'now' || value === 'push' || value === 'pushed' || value === undefined) return 'now';
+  if (value === 'now' || value === 'push' || value === 'pushed' || value === undefined)
+    return 'now';
   return undefined;
 }
 
@@ -91,7 +96,24 @@ export function radarBrainSentence(card: RadarHomeCard): string {
   return place ? `${place}：${card.action}` : card.action;
 }
 
-export function radarClock(sentAt: number | undefined, nowMs: number): string {
+function shanghaiDay(ms: number): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(ms));
+}
+
+function previousShanghaiDay(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  const prior = new Date(Date.UTC(year, month - 1, date) - 86_400_000);
+  const monthText = String(prior.getUTCMonth() + 1).padStart(2, '0');
+  const dateText = String(prior.getUTCDate()).padStart(2, '0');
+  return `${prior.getUTCFullYear()}-${monthText}-${dateText}`;
+}
+
+export function radarClock(sentAt: number | undefined, nowMs: number, timeKnown = true): string {
   if (!sentAt) return '';
   const date = new Date(sentAt * 1000);
   const time = new Intl.DateTimeFormat('zh-CN', {
@@ -100,19 +122,11 @@ export function radarClock(sentAt: number | undefined, nowMs: number): string {
     minute: '2-digit',
     hourCycle: 'h23',
   }).format(date);
-  const day = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
-  const today = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(nowMs));
-  return day === today ? time : `${day.slice(5)} ${time}`;
+  const day = shanghaiDay(sentAt * 1000);
+  const today = shanghaiDay(nowMs);
+  const label = day === today ? '' : day === previousShanghaiDay(today) ? '昨天' : day.slice(5);
+  if (!timeKnown) return label;
+  return label ? `${label} ${time}` : time;
 }
 
 /**
@@ -151,6 +165,10 @@ export function parseRadarCards(raw: unknown, nowMs?: number): RadarCardsBoard |
     const url = httpUrl(row.url);
     const sentAt = sentAtSeconds(row.sentAt);
     if (!withinWindow(sentAt, nowMs)) continue;
+    const count =
+      typeof row.count === 'number' && Number.isInteger(row.count) && row.count > 1
+        ? Math.min(row.count, 99)
+        : undefined;
     records.push({
       id,
       action,
@@ -158,6 +176,8 @@ export function parseRadarCards(raw: unknown, nowMs?: number): RadarCardsBoard |
       where: clipped(row.where, LABEL_MAX) ?? clipped(row.sourceName, LABEL_MAX) ?? '',
       sourceKind: sourceKindOf(row.sourceKind ?? row.kind, url),
       ...(sentAt !== undefined ? { sentAt } : {}),
+      ...(row.timeKnown === false ? { timeKnown: false } : {}),
+      ...(count !== undefined ? { count } : {}),
       ...(url ? { url } : {}),
       lane,
     });

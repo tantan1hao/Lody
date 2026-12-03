@@ -1542,8 +1542,8 @@ export function MobileHomeScreen({
          top. Mirrors the structure on MobileProjectScreen. */}
       <div
         className={cn(
-          'mobile-home-shell relative flex h-full w-full flex-col bg-background',
-          dashboardActive && 'mobile-action-home'
+          'mobile-home-shell relative flex h-full w-full flex-col',
+          dashboardActive ? 'mobile-action-home' : 'bg-background'
         )}
       >
         {dashboardActive ? <div aria-hidden="true" className="mobile-action-aurora" /> : null}

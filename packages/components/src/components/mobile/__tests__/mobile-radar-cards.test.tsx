@@ -8,6 +8,7 @@ import {
   parseRadarCards,
   pickRadarCards,
   radarBrainSentence,
+  radarClock,
 } from '../mobile-radar-cards';
 import { mobileGreeting, mobileLinkHint, shanghaiHour } from '../mobile-patch-1202';
 
@@ -131,6 +132,8 @@ describe('radar home list', () => {
     expect(row.textContent).toContain('黑子健');
     expect(row.textContent).toContain('项目群');
     expect(row.textContent).toContain('今晚把发布日期定下来');
+    expect(row.querySelector('[data-mobile-card-icon] svg')).not.toBeNull();
+    expect(row.textContent).toContain('18:59');
     expect(row.textContent).not.toContain('去看');
     const open = row.querySelector<HTMLButtonElement>('[data-mobile-card-action="open"]')!;
     const brain = row.querySelector<HTMLButtonElement>('[data-mobile-card-action="brain"]')!;
@@ -150,12 +153,69 @@ describe('radar home list', () => {
     host.remove();
   });
 
+  it('shows Shanghai time, a count, and keeps the day when the clock is unknown', async () => {
+    const now = Date.parse('2026-12-03T01:30:00.000Z');
+    expect(radarClock(Date.parse('2026-12-03T01:15:00.000Z') / 1000, now)).toBe('09:15');
+    expect(radarClock(Date.parse('2026-12-02T14:51:00.000Z') / 1000, now)).toBe('昨天 22:51');
+    expect(radarClock(Date.parse('2026-12-01T00:05:00.000Z') / 1000, now)).toBe('12-01 08:05');
+    expect(radarClock(Date.parse('2026-12-02T04:00:00.000Z') / 1000, now, false)).toBe('昨天');
+    expect(
+      parseRadarCards(
+        {
+          cards: [
+            card({
+              id: 'folded',
+              count: 2,
+              timeKnown: false,
+              sentAt: Date.parse('2026-12-02T14:51:00.000Z') / 1000,
+            }),
+          ],
+        },
+        now
+      )?.cards[0]
+    ).toMatchObject({ count: 2, timeKnown: false });
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <RadarHomeList
+          cards={[
+            card({
+              id: 'folded',
+              who: '对方乙',
+              where: '私信',
+              action: '问明天能不能对一下范围',
+              sourceKind: 'dm',
+              count: 2,
+              sentAt: Date.parse('2026-12-02T14:51:00.000Z') / 1000,
+            }),
+          ]}
+          now={now}
+          onOpen={() => {}}
+          onHandToBrain={() => {}}
+        />
+      );
+    });
+    const row = host.querySelector('[data-radar-card="folded"]')!;
+    expect(row.querySelector('[data-source-kind="dm"] svg')).not.toBeNull();
+    expect(row.textContent).toContain('对方乙 · 私信');
+    expect(row.textContent).toContain('2 条');
+    expect(row.textContent).toContain('昨天 22:51');
+    expect(row.textContent).not.toContain('长官');
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
   it('says the radar has nothing new when the list is empty', async () => {
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
     await act(async () => {
-      root.render(<RadarHomeList cards={[]} now={NOW} onOpen={() => {}} onHandToBrain={() => {}} />);
+      root.render(
+        <RadarHomeList cards={[]} now={NOW} onOpen={() => {}} onHandToBrain={() => {}} />
+      );
     });
     expect(host.textContent).toContain('雷达还没有新消息');
     expect(host.querySelectorAll('[data-radar-card]')).toHaveLength(0);

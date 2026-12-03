@@ -3,6 +3,7 @@
     background: #f5f5f7;
     color: #1c1c1e;
     font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, sans-serif;
+    overflow-x: hidden;
   }
 
   .mobile-action-home .mobile-action-scroll {
@@ -89,9 +90,11 @@
 
   .mobile-action-home .mobile-radar-list {
     display: flex;
+    width: 100%;
     flex-direction: column;
     gap: 8px;
     margin-top: 16px;
+    background: transparent;
   }
 
   .mobile-action-home .mobile-radar-empty {
@@ -103,9 +106,12 @@
 
   .mobile-action-home .mobile-radar-row {
     display: flex;
+    width: 100%;
+    max-width: 100%;
     align-items: stretch;
     gap: 4px;
     min-height: 64px;
+    box-sizing: border-box;
     border: 1px solid rgba(0, 0, 0, 0.06);
     border-radius: 16px;
     background: #fff;
@@ -124,7 +130,7 @@
     align-items: flex-start;
     gap: 8px;
     margin: 0;
-    padding: 8px 4px 8px 10px;
+    padding: 10px 12px;
     border: 0;
     background: transparent;
     color: inherit;
@@ -175,9 +181,14 @@
     white-space: nowrap;
   }
 
+  .mobile-action-home .mobile-radar-count,
   .mobile-action-home .mobile-radar-time {
     flex: none;
+  }
+
+  .mobile-action-home .mobile-radar-time {
     margin-left: auto;
+    padding-right: 2px;
   }
 
   .mobile-action-home .mobile-radar-action {

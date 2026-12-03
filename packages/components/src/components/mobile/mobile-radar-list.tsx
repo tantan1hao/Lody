@@ -26,7 +26,7 @@ export function RadarHomeList({
     <div className="mobile-radar-list" role="list">
       {cards.map((card) => {
         const place = [card.who, card.where].filter(Boolean).join(' · ');
-        const clock = radarClock(card.sentAt, now);
+        const clock = radarClock(card.sentAt, now, card.timeKnown !== false);
         return (
           <div key={card.id} className="mobile-radar-row" data-radar-card={card.id} role="listitem">
             <button
@@ -47,6 +47,9 @@ export function RadarHomeList({
               <span className="mobile-radar-copy">
                 <span className="mobile-radar-meta">
                   <span className="mobile-radar-place">{place || KIND_LABEL[card.sourceKind]}</span>
+                  {card.count && card.count > 1 ? (
+                    <span className="mobile-radar-count">{card.count} 条</span>
+                  ) : null}
                   {clock ? <span className="mobile-radar-time">{clock}</span> : null}
                 </span>
                 <span className="mobile-radar-action">{card.action}</span>

@@ -44,7 +44,12 @@ test('exports the desensitized four-line boss notices, newest first, and skips s
         },
         {
           day: '2026-12-03',
-          body: notice('测试员', '项目群', '请定发布日期', 'https://example.invalid/chat?room=1#top'),
+          body: notice(
+            '测试员',
+            '项目群',
+            '请定发布日期',
+            'https://example.invalid/chat?room=1#top'
+          ),
         },
         { day: '2026-12-03', body: 'EP01 audio/hud 不是四行通知' },
       ];
@@ -104,6 +109,7 @@ test('exports the desensitized four-line boss notices, newest first, and skips s
         sourceKind: 'group',
         url: 'https://example.invalid/chat?room=1',
         lane: 'digest',
+        timeKnown: false,
       }
     );
     assert.equal(visible[1].who, '王五');
@@ -112,6 +118,8 @@ test('exports the desensitized four-line boss notices, newest first, and skips s
     assert.equal(visible[1].url, 'https://example.invalid/notes?id=9');
     assert.equal(visible[1].lane, 'now');
     assert.equal(visible[2].sourceKind, 'dm');
+    assert.equal(visible[2].who, '李四');
+    assert.equal(visible[2].where, '私信');
     assert.equal(visible[2].url, undefined);
     assert.ok(radarCards.cards.every((card) => card.sentAt <= AT / 1000));
     assert.ok(radarCards.cards.every((card) => card.sentAt > AT / 1000 - 86400));
@@ -146,7 +154,10 @@ test('exports the desensitized four-line boss notices, newest first, and skips s
     );
     const patch = JSON.parse(publication.slice(publication.indexOf('\n{') + 1));
     assert.equal(patch.radarCards.cards[0].action, '请定发布日期');
-    assert.equal(patch.radarCards.cards.some((card) => String(card.action).includes('tree-sitter')), false);
+    assert.equal(
+      patch.radarCards.cards.some((card) => String(card.action).includes('tree-sitter')),
+      false
+    );
     assert.equal(patch.brainTasks.tasks[0].title, 'Decision');
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -176,6 +187,108 @@ test('keeps at most six four-line notices', () => {
     assert.deepEqual(
       radarCards.cards.map((card) => card.action),
       ['第7条', '第6条', '第5条', '第4条', '第3条', '第2条']
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('uses the other person, the real ask, and merges the same matter', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'lody-radar-ask-'));
+  try {
+    const filename = join(directory, 'radar.db');
+    const db = new DatabaseSync(filename);
+    try {
+      db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)');
+      const link = (position) => `https://example.invalid/chat?position=${position}`;
+      const queue = [
+        {
+          day: '2026-12-02',
+          body: notice('长官甲', '私信 对方乙', '看这条私信并回复', link(9)),
+        },
+        {
+          day: '2026-12-02',
+          body: notice('长官甲', '私信 对方乙', '看这条私信并回复', link(10)),
+        },
+        {
+          day: '2026-12-02',
+          body: notice('对方乙', '私信 对方乙', '看这条私信并回复', link(27)),
+        },
+        {
+          day: '2026-12-02',
+          body: notice('长官甲', '私信 对方丙', '看这条私信并回复', link(3)),
+        },
+        {
+          day: '2026-12-03',
+          body: notice('测试员', '项目群', '问明天能不能对一下范围', '无链接'),
+        },
+      ];
+      db.prepare('INSERT INTO settings(key, value) VALUES (?, ?)').run(
+        'filter:queue',
+        JSON.stringify(queue)
+      );
+    } finally {
+      db.close();
+    }
+    const askedAt = Date.parse('2026-12-02T14:17:00+08:00') / 1000;
+    const { radarCards } = readRadarCards(filename, AT, {
+      lines: [
+        { chat: '对方乙', sender: '长官甲', position: '9', sentAt: askedAt + 180, text: '好' },
+        {
+          chat: '对方乙',
+          sender: '对方乙',
+          position: '8',
+          sentAt: askedAt,
+          text: '问明天能不能对一下范围。后面这句不要上卡片。',
+        },
+        {
+          chat: '对方乙',
+          sender: '长官甲',
+          position: '10',
+          sentAt: askedAt + 2500,
+          text: '我先看一下',
+        },
+        {
+          chat: '对方乙',
+          sender: '对方乙',
+          position: '27',
+          sentAt: askedAt + 8000,
+          text: '太多bug了',
+        },
+        { chat: '对方丙', sender: '对方丙', position: '1', sentAt: askedAt, text: '先等一会' },
+        {
+          chat: '对方丙',
+          sender: '对方丙',
+          position: '2',
+          sentAt: askedAt,
+          text: '看下面这条发布结论。',
+        },
+        { chat: '对方丙', sender: '长官甲', position: '3', sentAt: askedAt + 60, text: '好' },
+      ],
+    });
+    const merged = radarCards.cards.find((card) => card.count === 2);
+    assert.equal(merged.who, '对方乙');
+    assert.equal(merged.where, '私信');
+    assert.equal(merged.action, '问明天能不能对一下范围');
+    assert.equal(merged.sourceKind, 'dm');
+    assert.equal(merged.sentAt, askedAt);
+    assert.equal(merged.timeKnown, undefined);
+    assert.equal(JSON.stringify(radarCards).includes('长官甲'), false);
+    assert.equal(JSON.stringify(radarCards).includes('看这条私信并回复'), false);
+    assert.equal(JSON.stringify(radarCards).includes('后面这句不要上卡片'), false);
+    assert.equal(
+      radarCards.cards.find((card) => card.who === '对方丙')?.action,
+      '看下面这条发布结论'
+    );
+    const other = radarCards.cards.find((card) => card.action === '太多bug了');
+    assert.equal(other.who, '对方乙');
+    assert.equal(other.where, '私信');
+    assert.equal(other.count, undefined);
+    assert.equal(
+      radarCards.cards.find(
+        (card) => card.action === '问明天能不能对一下范围' && card.where === '项目群'
+      ).who,
+      '测试员'
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });
