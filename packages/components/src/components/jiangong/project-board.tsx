@@ -413,7 +413,7 @@ function cardCritical(c: CardItem, nowSec: number): string {
   return '';
 }
 
-function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCard {
+function toMobileJiangongCard(project: string, item: CardItem, superseded: boolean): MobileJiangongCard {
   const raw = item.main.wf.label || item.main.wf.status || '';
   return {
     id: item.card,
@@ -424,6 +424,7 @@ function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCa
     tone: item.tone,
     updatedAt: item.updatedAt > 0 ? item.updatedAt : undefined,
     sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
+    superseded: item.tone === 'bad' && superseded ? true : undefined,
   };
 }
 
@@ -2332,12 +2333,16 @@ export function JiangongView() {
 
   const mobileCards = useMemo<MobileJiangongCard[]>(() => {
     const brain = selectedProject === ALL_PROJECTS ? commanderCards : [];
-    const listed = visibleGroups.flatMap((group) =>
-      group.flat.map((item) => {
-        const card = toMobileJiangongCard(group.project, item);
-        return group.collapsed === true ? { ...card, folded: true } : card;
-      })
-    );
+    const rows = visibleGroups.flatMap((group) => group.flat.map((item) => ({ group, item })));
+    const replaced = new Set<string>();
+    for (const { item } of rows) {
+      const from = item.main.wf.from;
+      if (typeof from === 'string' && from && from !== item.card) replaced.add(from);
+    }
+    const listed = rows.map(({ group, item }) => {
+      const card = toMobileJiangongCard(group.project, item, replaced.has(item.card));
+      return group.collapsed === true ? { ...card, folded: true } : card;
+    });
     return [...brain, ...listed];
   }, [commanderCards, selectedProject, visibleGroups]);
 

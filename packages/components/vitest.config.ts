@@ -9,6 +9,8 @@ export default defineConfig({
     'import.meta.env.VITE_PREVIEW_PUBLIC_BASE_DOMAIN': JSON.stringify('mylody.app'),
   },
   resolve: {
+    // This checkout can load two React copies (this package and @lody/platform).
+    // JiangongView then sees a null context. One copy keeps the board tests real.
     dedupe: ['react', 'react-dom'],
   },
   plugins: [loroCrdtWasmUrlWorkaround(), tsconfigPaths(), wasm(), topLevelAwait()],

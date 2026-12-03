@@ -13,8 +13,10 @@ export type MobileJiangongCard = {
   /** 最近更新时间，Unix 秒。和 wf 卡上的 updatedAt 同一单位。 */
   updatedAt?: number;
   tone?: MobileJiangongTone;
-  /** 全项目视图里默认收起的项目。等你、在跑先不算；全部和没过要算。 */
+  /** 项目行默认收起。只说明行是收着的，不参与计数和筛选。 */
   folded?: boolean;
+  /** 没过，且已有后续卡接着做。只有这种失败卡才按七天收进「更早的」。 */
+  superseded?: boolean;
 };
 
 type FilterId = 'wait' | 'run' | 'bad' | 'all';
@@ -72,13 +74,9 @@ function countCards(cards: readonly MobileJiangongCard[]) {
   let bad = 0;
   for (const card of cards) {
     const tone = toneOf(card);
-    if (tone === 'bad') {
-      bad += 1;
-      continue;
-    }
-    if (card.folded) continue;
     if (tone === 'wait') wait += 1;
     else if (tone === 'run') run += 1;
+    else if (tone === 'bad') bad += 1;
   }
   return { wait, run, bad, all: cards.length };
 }
@@ -90,28 +88,30 @@ function hasActive(cards: readonly MobileJiangongCard[]): boolean {
   });
 }
 
-function poolFor(cards: readonly MobileJiangongCard[], mode: FilterMode): readonly MobileJiangongCard[] {
-  if (mode === 'all' || mode === 'bad') return cards;
-  return cards.filter((card) => !card.folded);
+function applyMode(cards: readonly MobileJiangongCard[], mode: FilterMode): MobileJiangongCard[] {
+  if (mode === 'wait') return cards.filter((card) => toneOf(card) === 'wait');
+  if (mode === 'run') return cards.filter((card) => toneOf(card) === 'run');
+  if (mode === 'bad') return cards.filter((card) => toneOf(card) === 'bad');
+  if (mode === 'all') return [...cards];
+  return [
+    ...cards.filter((card) => toneOf(card) === 'wait'),
+    ...cards.filter((card) => toneOf(card) === 'run'),
+  ];
 }
 
-function applyMode(cards: readonly MobileJiangongCard[], mode: FilterMode): MobileJiangongCard[] {
-  const pool = poolFor(cards, mode);
-  if (mode === 'wait') return pool.filter((card) => toneOf(card) === 'wait');
-  if (mode === 'run') return pool.filter((card) => toneOf(card) === 'run');
-  if (mode === 'bad') return pool.filter((card) => toneOf(card) === 'bad');
-  if (mode === 'all') return [...pool];
-  return [
-    ...pool.filter((card) => toneOf(card) === 'wait'),
-    ...pool.filter((card) => toneOf(card) === 'run'),
-  ];
+function foldsByAge(card: MobileJiangongCard): boolean {
+  const tone = toneOf(card);
+  if (tone === 'wait' || tone === 'run' || tone === 'warn') return false;
+  if (tone === 'ok') return true;
+  if (tone === 'bad') return card.superseded === true;
+  return !card.status.includes('排队');
 }
 
 function splitByAge(cards: readonly MobileJiangongCard[], nowMs: number, showOlder: boolean) {
   const recent: MobileJiangongCard[] = [];
   const older: MobileJiangongCard[] = [];
   for (const card of cards) {
-    if (isOlderThanWeek(card, nowMs)) older.push(card);
+    if (foldsByAge(card) && isOlderThanWeek(card, nowMs)) older.push(card);
     else recent.push(card);
   }
   return {
@@ -146,7 +146,7 @@ export function MobileJiangongScreen({
   const clock = nowMs ?? Date.now();
   const [picked, setPicked] = useState<FilterMode | null>(null);
   const [showOlder, setShowOlder] = useState(false);
-  const mode = picked ?? (hasActive(cards.filter((card) => !card.folded)) ? 'focus' : 'all');
+  const mode = picked ?? (hasActive(cards) ? 'focus' : 'all');
   const counts = countCards(cards);
 
   return (

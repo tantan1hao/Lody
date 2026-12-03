@@ -172,7 +172,9 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
       const allStatusOpen = () =>
         view === 'mobile' &&
         container.querySelector('[data-filter="all"]')?.getAttribute('aria-pressed') === 'true';
-      if (!allStatusOpen()) expect(container.textContent).not.toContain(title);
+      // 手机的状态列表不跟项目行收起走。暂停项目里仍在跑的卡，行收着也算进默认视图。
+      const staysInMobileList = view === 'mobile' && title === 'held-recent';
+      if (!allStatusOpen() && !staysInMobileList) expect(container.textContent).not.toContain(title);
       await act(async () => row.click());
       expect(row.getAttribute('aria-expanded')).toBe('true');
       if (view === 'mobile' && !container.textContent?.includes(title)) {
@@ -193,7 +195,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
       expect(
         container.querySelector(`button[data-jg-project="${project}"]`)?.getAttribute('aria-expanded')
       ).toBe('false');
-      if (!allStatusOpen()) expect(container.textContent).not.toContain(title);
+      if (!allStatusOpen() && !staysInMobileList) expect(container.textContent).not.toContain(title);
     }
   }
 );

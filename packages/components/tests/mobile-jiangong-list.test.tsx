@@ -265,12 +265,27 @@ describe('mobile jiangong list', () => {
         title: '十天前',
         status: '没过',
         tone: 'bad',
+        superseded: true,
         updatedAt: Math.floor((NOW - 10 * DAY) / 1000),
+      }),
+      card({
+        id: 'old-bad',
+        title: '仍是这张没过',
+        status: '没过',
+        tone: 'bad',
+        updatedAt: Math.floor((NOW - 9 * DAY) / 1000),
+      }),
+      card({
+        id: 'old-queue',
+        title: '仍在排队',
+        status: '排队',
+        tone: 'off',
+        updatedAt: Math.floor((NOW - 12 * DAY) / 1000),
       }),
     ]);
 
     expect(chip(view, 'all').getAttribute('aria-pressed')).toBe('true');
-    expect(titles(view)).toEqual(['六天内', '正好七天']);
+    expect(titles(view)).toEqual(['六天内', '正好七天', '仍是这张没过', '仍在排队']);
     const older = [...view.querySelectorAll('button')].find((button) =>
       button.textContent?.replace(/\s+/g, ' ').includes('更早的 2 张')
     );
@@ -280,7 +295,61 @@ describe('mobile jiangong list', () => {
     await act(async () => {
       older?.click();
     });
-    expect(titles(view)).toEqual(['六天内', '正好七天', '八天前', '十天前']);
+    expect(titles(view)).toEqual(['六天内', '正好七天', '仍是这张没过', '仍在排队', '八天前', '十天前']);
+  });
+
+  it('keeps an 8-day 等你 and 在跑 in the count, the default view, and out of 更早的', async () => {
+    const old = Math.floor((NOW - 8 * DAY) / 1000);
+    const view = await render([
+      card({
+        id: 'wait',
+        cardId: 'xinli-rv5-wait',
+        project: '心里',
+        title: '等你确认',
+        status: '等你',
+        tone: 'wait',
+        folded: true,
+        updatedAt: old,
+      }),
+      card({
+        id: 'run',
+        cardId: 'xinli-rv5-run',
+        project: '心里',
+        title: '仍在跑',
+        status: '在跑',
+        tone: 'run',
+        folded: true,
+        updatedAt: old,
+      }),
+      card({
+        id: 'ok',
+        project: 'Lody',
+        title: '近期通过',
+        status: '通过',
+        tone: 'ok',
+        updatedAt: Math.floor((NOW - 3 * MIN) / 1000),
+      }),
+    ]);
+
+    expect(chip(view, 'wait').textContent?.replace(/\s+/g, ' ').trim()).toBe('等你 1');
+    expect(chip(view, 'run').textContent?.replace(/\s+/g, ' ').trim()).toBe('在跑 1');
+    expect(chip(view, 'wait').getAttribute('aria-pressed')).toBe('true');
+    expect(chip(view, 'run').getAttribute('aria-pressed')).toBe('true');
+    expect(chip(view, 'all').getAttribute('aria-pressed')).toBe('false');
+    expect(titles(view)).toEqual(['等你确认', '仍在跑']);
+
+    await act(async () => {
+      chip(view, 'wait').click();
+    });
+    expect(titles(view)).toEqual(['等你确认']);
+
+    await act(async () => {
+      chip(view, 'all').click();
+    });
+    expect(titles(view)).toEqual(['等你确认', '仍在跑', '近期通过']);
+    expect([...view.querySelectorAll('button')].some((button) => (button.textContent ?? '').includes('更早的'))).toBe(
+      false
+    );
   });
 
   it('keeps the page from scrolling sideways at a phone width', async () => {
@@ -408,5 +477,117 @@ describe('paused project history on the mobile board', () => {
       older?.click();
     });
     expect(boardHost.textContent).toContain('xinli-old-fixture');
+  });
+
+  async function renderBoard(cards: WfCardMeta[], holds: { project: string }[]) {
+    vi.setSystemTime(boardNow);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const platform = createLocalPlatformProvider({
+      session: createStaticStore({ status: 'unauthenticated' }),
+      workspaces: createStaticStore({ status: 'ready', workspaces: [], activeWorkspaceId: null }),
+    });
+    const store = createStore();
+    const machine: MachineMeta & { wfBoard: { cards: WfCardMeta[]; holds: { project: string }[] } } = {
+      id: 'fixture-machine' as MachineMeta['id'],
+      name: 'Fixture',
+      cliVersion: '0.0.1',
+      os: 'darwin',
+      sessions: [],
+      wfBoard: { cards, holds },
+    };
+    store.set(machineMetaCacheAtom, { fixture: machine });
+    const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+    boardHost = document.createElement('div');
+    document.body.appendChild(boardHost);
+    boardRoot = createRoot(boardHost);
+    await act(async () => {
+      boardRoot?.render(
+        <Provider store={store}>
+          <PlatformContext.Provider value={platform}>
+            <LocalPlatformAuthProvider authClient={createLodyAuthClient()}>
+              <RouterContextProvider router={router}>
+                <ForceMobileLayoutProvider force>
+                  <JiangongView />
+                </ForceMobileLayoutProvider>
+              </RouterContextProvider>
+            </LocalPlatformAuthProvider>
+          </PlatformContext.Provider>
+        </Provider>
+      );
+    });
+  }
+
+  it('keeps an 8-day waiting card when its project is inactive', async () => {
+    await renderBoard(
+      [
+        { ...boardCard('心里', 'xinli-rv5-wait', 8 * boardDay), tone: 'wait', status: 'waiting', title: '等你确认' },
+        { ...boardCard('Lody', 'lody-rv5-done', 180), tone: 'ok', status: 'done', title: '近期通过' },
+      ],
+      []
+    );
+    const wait = boardHost!.querySelector<HTMLButtonElement>('button[data-filter="wait"]');
+    const ids = () => [...boardHost!.querySelectorAll('[data-card-id]')].map((node) => node.textContent?.trim());
+    expect(boardHost!.querySelector('button[data-jg-project="心里"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect({
+      chip: wait?.textContent?.replace(/\s+/g, ' ').trim(),
+      pressed: wait?.getAttribute('aria-pressed'),
+      cards: ids(),
+    }).toEqual({ chip: '等你 1', pressed: 'true', cards: ['xinli-rv5-wait'] });
+    await act(async () => {
+      wait?.click();
+    });
+    expect(ids()).toEqual(['xinli-rv5-wait']);
+    const all = boardHost!.querySelector<HTMLButtonElement>('button[data-filter="all"]');
+    await act(async () => {
+      all?.click();
+    });
+    expect(ids().slice().sort()).toEqual(['lody-rv5-done', 'xinli-rv5-wait']);
+    expect([...boardHost!.querySelectorAll('button')].some((button) => (button.textContent ?? '').includes('更早的'))).toBe(
+      false
+    );
+  });
+
+  it('counts a waiting card inside a paused project', async () => {
+    await renderBoard(
+      [
+        { ...boardCard('心里', 'xinli-paused-wait', 8 * boardDay), tone: 'wait', status: 'waiting', title: '心里等你' },
+        { ...boardCard('Lody', 'lody-rv5-done', 180), tone: 'ok', status: 'done', title: '近期通过' },
+      ],
+      [{ project: '心里' }]
+    );
+    const wait = boardHost!.querySelector<HTMLButtonElement>('button[data-filter="wait"]');
+    expect(boardHost!.querySelector('button[data-jg-project="心里"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(wait?.textContent?.replace(/\s+/g, ' ').trim()).toBe('等你 1');
+    expect(wait?.getAttribute('aria-pressed')).toBe('true');
+    expect([...boardHost!.querySelectorAll('[data-card-id]')].map((node) => node.textContent?.trim())).toEqual([
+      'xinli-paused-wait',
+    ]);
+  });
+
+  it('folds an old failed card only after a later card continues it', async () => {
+    await renderBoard(
+      [
+        { ...boardCard('心里', 'xinli-old-bad', 8 * boardDay), tone: 'bad', status: 'failed', title: '旧没过' },
+        {
+          ...boardCard('心里', 'xinli-next', 2 * boardDay),
+          tone: 'ok',
+          status: 'done',
+          title: '后续',
+          from: 'xinli-old-bad',
+        },
+        { ...boardCard('Lody', 'lody-old-bad', 9 * boardDay), tone: 'bad', status: 'failed', title: '没人接' },
+      ],
+      []
+    );
+    const ids = () => [...boardHost!.querySelectorAll('[data-card-id]')].map((node) => node.textContent?.trim());
+    expect(ids().slice().sort()).toEqual(['lody-old-bad', 'xinli-next']);
+    const older = [...boardHost!.querySelectorAll('button')].find((button) =>
+      (button.textContent ?? '').includes('更早的 1 张')
+    );
+    expect(older).toBeTruthy();
+    await act(async () => {
+      older?.click();
+    });
+    expect(ids().slice().sort()).toEqual(['lody-old-bad', 'xinli-next', 'xinli-old-bad']);
   });
 });
