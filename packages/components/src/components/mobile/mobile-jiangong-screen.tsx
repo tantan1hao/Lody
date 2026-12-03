@@ -13,7 +13,7 @@ export type MobileJiangongCard = {
   /** 最近更新时间，Unix 秒。和 wf 卡上的 updatedAt 同一单位。 */
   updatedAt?: number;
   tone?: MobileJiangongTone;
-  /** 全项目视图里默认收起的项目。只有「全部」把它们算进数量和「更早的」。 */
+  /** 全项目视图里默认收起的项目。等你、在跑先不算；全部和没过要算。 */
   folded?: boolean;
 };
 
@@ -71,11 +71,14 @@ function countCards(cards: readonly MobileJiangongCard[]) {
   let run = 0;
   let bad = 0;
   for (const card of cards) {
-    if (card.folded) continue;
     const tone = toneOf(card);
+    if (tone === 'bad') {
+      bad += 1;
+      continue;
+    }
+    if (card.folded) continue;
     if (tone === 'wait') wait += 1;
     else if (tone === 'run') run += 1;
-    else if (tone === 'bad') bad += 1;
   }
   return { wait, run, bad, all: cards.length };
 }
@@ -88,7 +91,8 @@ function hasActive(cards: readonly MobileJiangongCard[]): boolean {
 }
 
 function poolFor(cards: readonly MobileJiangongCard[], mode: FilterMode): readonly MobileJiangongCard[] {
-  return mode === 'all' ? cards : cards.filter((card) => !card.folded);
+  if (mode === 'all' || mode === 'bad') return cards;
+  return cards.filter((card) => !card.folded);
 }
 
 function applyMode(cards: readonly MobileJiangongCard[], mode: FilterMode): MobileJiangongCard[] {

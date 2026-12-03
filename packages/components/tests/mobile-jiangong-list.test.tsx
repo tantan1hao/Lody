@@ -182,6 +182,50 @@ describe('mobile jiangong list', () => {
     expect(view.querySelectorAll('[data-status="没过"]')).toHaveLength(3);
   });
 
+  it('counts a failed card from a collapsed project in 没过', async () => {
+    const recent = Math.floor(NOW / 1000);
+    const view = await render([
+      card({ id: 'run', project: 'Lody', title: 'lody-run', status: '在跑', tone: 'run', updatedAt: recent }),
+      card({
+        id: 'a',
+        cardId: 'lody-bad-a',
+        project: 'Lody',
+        title: 'lody-bad-a',
+        status: '没过',
+        tone: 'bad',
+        updatedAt: recent,
+      }),
+      card({
+        id: 'b',
+        cardId: 'lody-bad-b',
+        project: 'Lody',
+        title: 'lody-bad-b',
+        status: '没过',
+        tone: 'bad',
+        updatedAt: recent,
+      }),
+      card({
+        id: 'c',
+        cardId: 'xinli-bad-c',
+        project: '心里',
+        title: 'xinli-bad-c',
+        status: '没过',
+        tone: 'bad',
+        folded: true,
+        updatedAt: recent,
+      }),
+    ]);
+
+    expect(chip(view, 'bad').textContent?.replace(/\s+/g, ' ').trim()).toBe('没过 3');
+    expect(titles(view)).toEqual(['lody-run']);
+
+    await act(async () => {
+      chip(view, 'bad').click();
+    });
+    expect(titles(view)).toEqual(['lody-bad-a', 'lody-bad-b', 'xinli-bad-c']);
+    expect(view.querySelectorAll('[data-status="没过"].text-status-fail')).toHaveLength(3);
+  });
+
   it('defaults to 全部 when nothing is 等你 or 在跑', async () => {
     const view = await render([
       card({ id: 'bad', title: '只有没过', status: '没过', tone: 'bad', updatedAt: Math.floor(NOW / 1000) }),
