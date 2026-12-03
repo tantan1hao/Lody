@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Start the real web-oss entry for phone acceptance (home, main brain, 监工).
-# Port: WF_PORT_BASE. Board: LODY_BOARD_JSON, else $HOME/wf-lody/board.json, else a sample.
+# Port: WF_PORT_BASE when set, otherwise a free loopback port.
+# Board: LODY_BOARD_JSON, else $HOME/wf-lody/board.json, else a built-in sample.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${WF_PORT_BASE:-}"
+if [[ -z "$PORT" ]]; then
+  PORT="$(node -e 'const net=require("net"); const s=net.createServer(); s.listen(0,"127.0.0.1",()=>{ const address=s.address(); console.log(typeof address==="object"&&address?address.port:""); s.close(); });')"
+fi
 if [[ -z "$PORT" || ! "$PORT" =~ ^[0-9]+$ ]]; then
-  echo "Set WF_PORT_BASE to the port this server should bind." >&2
+  echo "Could not choose a local port." >&2
   exit 1
 fi
 
@@ -48,13 +52,16 @@ function boardBody() {
         at: 0,
         cards: [
           {
-            card: 'sample-card',
+            card: 'sample-marked-card',
             project: 'sample',
-            title: 'Sample card',
+            owner: 'sample',
+            title: 'sample-marked-card',
             status: 'running',
+            tone: 'run',
+            updatedAt: Math.floor(Date.now() / 1000),
           },
         ],
-        holds: [],
+        holds: [{ project: 'held-sample', why: 'sample hold' }],
       },
     });
   }

@@ -20,6 +20,7 @@ import {
   type WfCardDragPayload,
 } from '@/lib/wf-card-drag';
 import { useVisibleArchivedSessionMetas, useVisibleSessionMetas } from '@/hooks/use-visible-session-metas';
+import { useLocalFullBoard } from '@/lib/local-full-board';
 import { Button } from '@/ui/button';
 
 /**
@@ -653,6 +654,7 @@ function useAdaptiveIndent(ref: RefObject<HTMLElement | null>, minCard: number, 
 }
 
 export function useJiangong() {
+  useLocalFullBoard();
   const router = useRouter();
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
   const { sessions } = useVisibleSessionMetas();

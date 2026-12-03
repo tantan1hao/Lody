@@ -15,9 +15,12 @@ entry at 390×844, not a home-only preview:
 bash scripts/dev-mobile-full.sh
 ```
 
-The script listens on `WF_PORT_BASE`, prints the URL, and exits cleanly on
-Ctrl-C. Board data comes from `LODY_BOARD_JSON`, then `$HOME/wf-lody/board.json`
-when that file exists, otherwise the built-in sample. Loopback control origins
+The script prints the URL and exits cleanly on Ctrl-C. It binds `WF_PORT_BASE`
+when that variable is set, otherwise a free loopback port. Board data comes
+from `LODY_BOARD_JSON`, then `$HOME/wf-lody/board.json` when that file exists,
+otherwise the built-in sample. The phone entry reads that board from
+`/.well-known/lody-board.json` into the supervisor machine meta. Loopback
+control origins
 (`127.0.0.1`, `localhost`, `::1`) may use `http`; every other control origin
 still requires HTTPS.
 
