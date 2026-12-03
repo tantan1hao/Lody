@@ -172,9 +172,24 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
       expect(container.textContent).not.toContain(title);
       await act(async () => row.click());
       expect(row.getAttribute('aria-expanded')).toBe('true');
+      if (view === 'mobile' && !container.textContent?.includes(title)) {
+        const all = container.querySelector<HTMLButtonElement>('[data-filter="all"]');
+        await act(async () => all?.click());
+        if (!container.textContent?.includes(title)) {
+          const older = [...container.querySelectorAll('button')].find((button) =>
+            (button.textContent ?? '').includes('更早的')
+          );
+          await act(async () => older?.click());
+        }
+      }
       expect(container.textContent).toContain(title);
-      await act(async () => row.click());
-      expect(row.getAttribute('aria-expanded')).toBe('false');
+      const openRow = container.querySelector<HTMLButtonElement>(
+        `button[data-jg-project="${project}"]`
+      )!;
+      await act(async () => openRow.click());
+      expect(
+        container.querySelector(`button[data-jg-project="${project}"]`)?.getAttribute('aria-expanded')
+      ).toBe('false');
       expect(container.textContent).not.toContain(title);
     }
   }

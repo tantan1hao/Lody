@@ -53,7 +53,6 @@ import {
 import { BrainLane } from './brain-lane';
 import { pickBrainTasks } from './brain-tasks';
 import {
-  MobileJiangongCardList,
   MobileJiangongScreen,
   type MobileJiangongCard,
 } from '../mobile/mobile-jiangong-screen';
@@ -412,6 +411,20 @@ function cardCritical(c: CardItem, nowSec: number): string {
     return w.detail || w.label || w.status || '异常';
   }
   return '';
+}
+
+function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCard {
+  const raw = item.main.wf.label || item.main.wf.status || '';
+  return {
+    id: item.card,
+    cardId: item.card,
+    project,
+    title: item.main.wf.title || item.main.wf.goal || item.card,
+    status: raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),
+    tone: item.tone,
+    updatedAt: item.updatedAt > 0 ? item.updatedAt : undefined,
+    sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
+  };
 }
 
 function cardBadge(c: CardItem): { label: string; isRed: boolean; isRun: boolean; isOk: boolean } {
@@ -2301,15 +2314,29 @@ export function JiangongView() {
   const commanderCards = useMemo<MobileJiangongCard[]>(
     () => (pickBrainTasks(Object.values(machines))?.tasks ?? [])
       .filter((task) => task.status === '等长官')
-      .map((task) => ({
-        id: `brain:${task.id}`,
-        project: '主脑',
-        title: task.note && task.note !== task.title ? `${task.title} · ${task.note}` : task.title,
-        status: '等你',
-        sessionId: null,
-      })),
+      .map((task) => {
+        const updatedMs = task.updatedAt ? Date.parse(task.updatedAt) : Number.NaN;
+        return {
+          id: `brain:${task.id}`,
+          cardId: task.id,
+          project: '主脑',
+          title: task.note && task.note !== task.title ? `${task.title} · ${task.note}` : task.title,
+          status: '等你',
+          tone: 'wait' as const,
+          updatedAt: Number.isFinite(updatedMs) ? Math.floor(updatedMs / 1000) : undefined,
+          sessionId: null,
+        };
+      }),
     [machines]
   );
+
+  const mobileCards = useMemo<MobileJiangongCard[]>(() => {
+    const brain = selectedProject === ALL_PROJECTS ? commanderCards : [];
+    const listed = visibleGroups.flatMap((group) =>
+      group.collapsed === true ? [] : group.flat.map((item) => toMobileJiangongCard(group.project, item))
+    );
+    return [...brain, ...listed];
+  }, [commanderCards, selectedProject, visibleGroups]);
 
   const projectTabs = (
     <ProjectTabs
@@ -2323,7 +2350,8 @@ export function JiangongView() {
   if (isMobile) {
     return (
       <MobileJiangongScreen
-        cards={selectedProject === ALL_PROJECTS ? commanderCards : []}
+        cards={mobileCards}
+        nowMs={now.getTime()}
         projectTabs={projectTabs}
         onBack={() => {
           if (!workspaceSlug) {
@@ -2353,18 +2381,6 @@ export function JiangongView() {
                 <span>{group.project}</span>
                 {group.hold ? <span className={cn('text-sm', RED_TEXT)}>{t('jiangong.pausedShort', '停')}</span> : null}
               </Header>
-              {!group.collapsed && group.flat.length ? (
-                <MobileJiangongCardList
-                  cards={group.flat.map((item) => ({
-                    id: item.card,
-                    project: group.project,
-                    title: item.main.wf.title || item.main.wf.goal || item.card,
-                    status: mobileJiangongStatus(item.tone),
-                    sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
-                  }))}
-                  onOpen={openSession}
-                />
-              ) : null}
             </section>
           );
         })}
