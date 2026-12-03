@@ -306,10 +306,15 @@ export function useStickyScroll({
 export type LatestReplyRow = {
   type: string;
   messageIndex: number;
+  /**
+   * Process chrome for this turn: worked summary, thought, tool group, footer.
+   * The jump skips these and lands on the first body row.
+   */
+  process?: boolean;
 };
 
 export type LatestReplyRange = {
-  /** Inclusive index of the reply's first virtual row. */
+  /** Inclusive index of the reply's first body row. */
   start: number;
   /** Exclusive index just after the reply's last virtual row. */
   end: number;
@@ -334,17 +339,24 @@ export function findLatestAssistantReplyRange(
     if (row.type === 'assistant') messageIndex = row.messageIndex;
   }
   if (messageIndex < 0) return null;
-  const start = rows.findIndex(
+  const turnStart = rows.findIndex(
     (row) => row.type === 'assistant' && row.messageIndex === messageIndex
   );
-  if (start < 0) return null;
-  let end = start + 1;
+  if (turnStart < 0) return null;
+  let end = turnStart + 1;
   while (
     end < rows.length &&
     rows[end]?.type === 'assistant' &&
     rows[end]?.messageIndex === messageIndex
   ) {
     end += 1;
+  }
+  let start = turnStart;
+  for (let index = turnStart; index < end; index += 1) {
+    if (!rows[index]?.process) {
+      start = index;
+      break;
+    }
   }
   return { start, end };
 }
@@ -440,8 +452,9 @@ export function replyStartScrollOptions(offset: number): { align: 'start'; offse
 }
 
 /**
- * Scroll target for the latest-reply button: the first virtual row of the last
- * assistant turn. Callers pass that index to `scrollRowToTop`.
+ * Scroll target for the latest-reply button: the first body row of the last
+ * assistant turn, after worked summaries and thoughts. Callers pass that index
+ * to `scrollRowToTop`.
  */
 export function requestLatestReplyJump(input: {
   rows: readonly LatestReplyRow[];

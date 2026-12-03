@@ -188,6 +188,24 @@ function installLayoutStubs(): void {
   });
 }
 
+function thoughtThenAnswer(id: string, answer: string): ChatStreamItem {
+  return {
+    type: 'message',
+    sessionId: 'jump-session' as SessionId,
+    message: {
+      id,
+      role: 'assistant',
+      timestamp: '2026-12-03T12:00:00.000Z',
+      finished: true,
+      items: [
+        { type: 'text', text: 'hidden progress' },
+        { type: 'thought', text: 'hidden thought' },
+        { type: 'text', text: answer },
+      ],
+    } as SessionHistoryParsed,
+  };
+}
+
 function message(
   id: string,
   role: 'user' | 'assistant',
@@ -246,16 +264,35 @@ function firstLineFrame() {
   if (!(line instanceof HTMLElement) || !(header instanceof HTMLElement)) {
     throw new Error('missing reply line or header');
   }
-  return { line: line.getBoundingClientRect(), header: header.getBoundingClientRect() };
+  let item: HTMLElement = line;
+  while (item.parentElement && item.style.position !== 'absolute') {
+    item = item.parentElement;
+  }
+  return {
+    line: line.getBoundingClientRect(),
+    reply: item.getBoundingClientRect(),
+    header: header.getBoundingClientRect(),
+  };
 }
 
-function expectFirstLineFullyVisible() {
-  const { line, header } = firstLineFrame();
-  const viewportBottom = header.top + VIEWPORT_H;
+/**
+ * 按 cc 裁决：整条答复都在一屏里完整可见即达标。
+ * 只有超过一屏的长答复，才要求正文第一行贴在页头下面。
+ */
+function expectReplyLanded() {
+  const { line, reply, header } = firstLineFrame();
+  const visibleTop = header.bottom;
+  const visibleBottom = header.top + VIEWPORT_H;
+  const screen = visibleBottom - visibleTop;
+  const fullyVisible = reply.top >= visibleTop - 2 && reply.bottom <= visibleBottom + 2;
+  if (reply.height <= screen) {
+    expect(fullyVisible).toBe(true);
+    return;
+  }
   expect(line.height).toBeGreaterThan(0);
-  expect(line.top).toBeGreaterThanOrEqual(header.bottom - 2);
-  expect(line.top).toBeLessThan(header.bottom + 2);
-  expect(line.bottom).toBeLessThanOrEqual(viewportBottom);
+  expect(line.top).toBeGreaterThanOrEqual(visibleTop - 2);
+  expect(line.top).toBeLessThan(visibleTop + 2);
+  expect(line.bottom).toBeLessThanOrEqual(visibleBottom);
 }
 
 async function settle() {
@@ -413,8 +450,78 @@ describe('jump to latest reply', () => {
     });
     await settle();
 
-    expectFirstLineFullyVisible();
+    expectReplyLanded();
     expect(document.querySelector('[data-jump-to-latest-reply]')).toBeNull();
+  });
+
+  it('lands a reply that includes a thinking process on the answer body', async () => {
+    function Host() {
+      const [away, setAway] = useState(false);
+      return (
+        <ConversationFrame>
+          <button type="button" onClick={() => setAway(true)}>
+            grow
+          </button>
+          <SessionChatStreamView
+            sessionId={'jump-thought' as SessionId}
+            items={
+              away
+                ? [
+                    message('filler', 'user', 'FILLER_BLOCK', true),
+                    thoughtThenAnswer('thought', 'TALL_REPLY_BLOCK'),
+                  ]
+                : [message('short', 'assistant', 'SHORT_REPLY', true)]
+            }
+            renderMessageRow={renderMessageRow}
+          />
+        </ConversationFrame>
+      );
+    }
+
+    await mount(<Host />);
+    const scroller = document.querySelector('[data-session-conversation]');
+    if (!(scroller instanceof HTMLElement)) throw new Error('missing scroller');
+    await act(async () => {
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector('button')?.click();
+    });
+    await settle();
+
+    const jump = document.querySelector('[data-jump-to-latest-reply]');
+    expect(jump?.textContent).toContain('最新答复');
+    await act(async () => {
+      (jump as HTMLButtonElement).click();
+    });
+    await settle();
+
+    const marker = document.querySelector('[data-latest-reply-start]');
+    expect(marker?.textContent).toContain('TALL_REPLY_BLOCK');
+    expect(marker?.textContent).not.toContain('Finished working');
+    expect(document.body.textContent).toContain('Finished working');
+    expectReplyLanded();
+  });
+
+  it('accepts a short reply that fits on one screen without pinning it to the header', async () => {
+    await mount(
+      <ConversationFrame>
+        <SessionChatStreamView
+          sessionId={'jump-short' as SessionId}
+          items={[message('short', 'assistant', 'SHORT_REPLY', true)]}
+          renderMessageRow={renderMessageRow}
+        />
+      </ConversationFrame>
+    );
+
+    const { line, reply, header } = firstLineFrame();
+    const screen = header.top + VIEWPORT_H - header.bottom;
+    expect(reply.height).toBeLessThanOrEqual(screen);
+    expect(reply.top).toBeGreaterThanOrEqual(header.bottom - 2);
+    expect(reply.bottom).toBeLessThanOrEqual(header.top + VIEWPORT_H + 2);
+    // 按 cc 裁决：整段都在一屏里即达标，第一行不必贴在页头下沿。
+    expect(line.top).toBeGreaterThanOrEqual(header.bottom + 2);
+    expectReplyLanded();
   });
 
   it('parks a finished tall reply on its first line unless a touch gesture owns the scroll', async () => {
@@ -442,7 +549,7 @@ describe('jump to latest reply', () => {
       document.querySelector<HTMLButtonElement>('[data-finish-reply]')?.click();
     });
     await settle();
-    expectFirstLineFullyVisible();
+    expectReplyLanded();
   });
 
   it('a touch on the conversation keeps a just-finished tall reply from jumping', async () => {

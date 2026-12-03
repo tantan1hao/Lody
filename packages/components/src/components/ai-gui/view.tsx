@@ -88,6 +88,7 @@ import {
   findLatestAssistantReplyRange,
   measureAssistantReplyBox,
   useStickyScroll,
+  type LatestReplyRow,
   type LatestReplyViewport,
 } from '@/hooks/use-sticky-scroll';
 import { buildResendInputBlocks, isUndeliveredUserTurnEntry } from '@/lib/undelivered-user-turn';
@@ -1160,6 +1161,16 @@ function findLatestAssistantTurn(
   return null;
 }
 
+/** Worked summaries, thoughts, and the footer are not the answer's first line. */
+function asLatestReplyRows(rows: readonly ChatVirtualRow[]): LatestReplyRow[] {
+  return rows.map((row) => ({
+    type: row.type,
+    messageIndex: row.messageIndex,
+    process:
+      row.type === 'assistant' && (row.isWorkedDetail === true || row.content.kind !== 'content'),
+  }));
+}
+
 /** Rounded control above the composer. Hit target stays at least 44px. */
 export function LatestReplyJumpButton({ label, onJump }: { label: string; onJump: () => void }) {
   return (
@@ -1610,7 +1621,7 @@ export const SessionChatStreamView = forwardRef<
     const [isScrolledFromTop, setIsScrolledFromTop] = useState(false);
     const readLatestReplyFrame = useCallback((): LatestReplyViewport | null => {
       const vlist = vlistRef.current;
-      const range = findLatestAssistantReplyRange(virtualRowsRef.current);
+      const range = findLatestAssistantReplyRange(asLatestReplyRows(virtualRowsRef.current));
       if (!vlist || !range || !(vlist.viewportSize > 0)) return null;
       const box = measureAssistantReplyBox({
         getOffset: (index) => vlist.getItemOffset(index),
@@ -1664,7 +1675,7 @@ export const SessionChatStreamView = forwardRef<
 
     const jumpToLatestReply = useCallback(() => {
       requestLatestReplyJump({
-        rows: virtualRowsRef.current,
+        rows: asLatestReplyRows(virtualRowsRef.current),
         releaseFollow,
         scrollToReplyStart: scrollLatestReplyToStart,
       });
@@ -1685,7 +1696,7 @@ export const SessionChatStreamView = forwardRef<
         return;
       }
       if (!frame) return;
-      const range = findLatestAssistantReplyRange(virtualRowsRef.current);
+      const range = findLatestAssistantReplyRange(asLatestReplyRows(virtualRowsRef.current));
       if (!range) return;
       const replyHeight = frame.replyEnd - frame.replyStart;
       if (replyHeight <= 0) return;
@@ -1825,7 +1836,9 @@ export const SessionChatStreamView = forwardRef<
       );
     }
 
-    const latestReplyStartRow = findLatestAssistantReplyRange(virtualRows)?.start;
+    const latestReplyStartRow = findLatestAssistantReplyRange(
+      asLatestReplyRows(virtualRows)
+    )?.start;
 
     return (
       <SessionChatActionContext.Provider value={chatActionContextValue}>
