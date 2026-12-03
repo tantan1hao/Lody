@@ -238,20 +238,20 @@ export function radarSyncClock(atMs: number): string {
   }).format(new Date(atMs));
 }
 
-/** 没有卡片时给长官看的那一句。没有生成时间就不编钟点。 */
-export function radarEmptyCopy(sync: RadarSync, nowMs: number): { text: string; stale: boolean } {
-  if (sync === 'never') return { text: '雷达还没连上，去监工看任务', stale: false };
-  if (sync === 'unknown' || !Number.isFinite(sync)) {
-    return { text: '雷达在正常盯，暂时没有要你看的', stale: false };
-  }
+/** 没有卡片时该显示哪一种空态。文案在组件里走 i18n，这里只决定种类和钟点。 */
+export type RadarEmptyState =
+  | { kind: 'never'; stale: false }
+  | { kind: 'watching'; stale: false }
+  | { kind: 'watchingAt'; time: string; stale: false }
+  | { kind: 'stale'; hours: number; stale: true };
+
+export function radarEmptyState(sync: RadarSync, nowMs: number): RadarEmptyState {
+  if (sync === 'never') return { kind: 'never', stale: false };
+  if (sync === 'unknown' || !Number.isFinite(sync)) return { kind: 'watching', stale: false };
   const atMs = syncAtMs(sync);
   const age = nowMs - atMs;
   if (age > RADAR_STALE_MS) {
-    const hours = Math.floor(age / (60 * 60 * 1000));
-    return { text: `雷达 ${hours} 小时没更新了`, stale: true };
+    return { kind: 'stale', hours: Math.floor(age / (60 * 60 * 1000)), stale: true };
   }
-  return {
-    text: `雷达在正常盯，暂时没有要你看的 · 最近同步 ${radarSyncClock(atMs)}`,
-    stale: false,
-  };
+  return { kind: 'watchingAt', time: radarSyncClock(atMs), stale: false };
 }

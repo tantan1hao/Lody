@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { MAX_TASKS, ledgerKey, main, normalizeLedger, parseArgs, planWrite } from './brain-tasks-sync.mjs';
 
@@ -76,6 +77,44 @@ void test('planWrite refreshes the radar sync clock when the same empty feed is 
   assert.equal(again.key, first.key);
   assert.equal(again.patch.radarCards.at, 20_05);
   assert.deepEqual(again.patch.radarCards.cards, []);
+});
+
+void test('a broken radar queue does not refresh the sync clock', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'brain-sync-broken-'));
+  try {
+    const ledgerFile = path.join(dir, 'ledger.json');
+    const stateFile = path.join(dir, 'state.json');
+    const radarDb = path.join(dir, 'radar.db');
+    const normalized = normalizeLedger(ledger);
+    writeFileSync(ledgerFile, JSON.stringify(ledger));
+    writeFileSync(stateFile, JSON.stringify({ key: ledgerKey(normalized) }));
+    const db = new DatabaseSync(radarDb);
+    try {
+      db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)');
+      db.prepare('INSERT INTO settings(key, value) VALUES (?, ?)').run('filter:queue', '{broken');
+    } finally {
+      db.close();
+    }
+    const logs = [];
+    const orig = console.log;
+    console.log = (line) => logs.push(String(line));
+    let rc;
+    try {
+      rc = main([
+        '--dry-run', '--ledger', ledgerFile, '--state', stateFile, '--radar-db', radarDb,
+        '--room', 'machine-test', '--cli', path.join(dir, 'missing.js'),
+        '--helper', path.join(dir, 'missing-helper'),
+      ]);
+    } finally {
+      console.log = orig;
+    }
+    assert.equal(rc, 0);
+    const head = JSON.parse(logs[0]);
+    assert.equal(head.wouldWrite, false);
+    assert.equal(JSON.parse(logs[1]).radarCards, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 void test('parseArgs reads flags and rejects unknown ones', () => {

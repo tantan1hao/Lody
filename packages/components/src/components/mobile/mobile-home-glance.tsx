@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next';
+import { useTranslation } from 'react-i18next';
 import type { BrainTask } from '../jiangong/brain-tasks';
 import { timeOf } from '../jiangong/brain-tasks';
 import type { RadarHomeCard, RadarSync } from './mobile-radar-cards';
@@ -15,13 +17,24 @@ export type HomeGlanceCard = {
 
 export type HomeGlanceRow = {
   id: 'decide' | 'run' | 'miss';
-  label: string;
+  count: number;
   title: string;
 };
 
 export type HomeGlanceModel = { kind: 'clear' } | { kind: 'rows'; rows: HomeGlanceRow[] };
 
 type GlanceEntry = { title: string; updatedAtMs: number; rank: number };
+
+function glanceLabel(t: TFunction, row: HomeGlanceRow): string {
+  switch (row.id) {
+    case 'decide':
+      return t('mobile.home.glance.decide', 'Needs you {{count}}', { count: row.count });
+    case 'run':
+      return t('mobile.home.glance.run', 'Running {{count}}', { count: row.count });
+    case 'miss':
+      return t('mobile.home.glance.miss', 'Failed or unchecked {{count}}', { count: row.count });
+  }
+}
 
 function clipTitle(title: string): string {
   const text = title.replace(/\s+/gu, ' ').trim();
@@ -75,9 +88,9 @@ export function buildHomeGlance({
   return {
     kind: 'rows',
     rows: [
-      { id: 'decide', label: `要你定 ${decide.length}`, title: headline(decide) },
-      { id: 'run', label: `在跑 ${run.length}`, title: headline(run) },
-      { id: 'miss', label: `没过 / 没验全 ${miss.length}`, title: headline(miss) },
+      { id: 'decide', count: decide.length, title: headline(decide) },
+      { id: 'run', count: run.length, title: headline(run) },
+      { id: 'miss', count: miss.length, title: headline(miss) },
     ],
   };
 }
@@ -89,11 +102,12 @@ export function MobileHomeGlance({
   model: HomeGlanceModel;
   onOpen: () => void;
 }) {
+  const { t } = useTranslation();
   if (model.kind === 'clear') {
     return (
       <section className="mobile-home-glance" data-home-glance>
         <p className="mobile-action-empty" data-home-glance-empty>
-          现在没有要你处理的事
+          {t('mobile.home.glance.clear', 'Nothing needs you right now.')}
         </p>
       </section>
     );
@@ -102,7 +116,7 @@ export function MobileHomeGlance({
     <section className="mobile-home-glance" data-home-glance>
       {model.rows.map((row) => (
         <button key={row.id} type="button" data-home-glance-row={row.id} onClick={onOpen}>
-          <span data-home-glance-label>{row.label}</span>
+          <span data-home-glance-label>{glanceLabel(t, row)}</span>
           {row.title ? <span data-home-glance-title>{row.title}</span> : null}
         </button>
       ))}

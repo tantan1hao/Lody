@@ -1,14 +1,47 @@
 // @vitest-environment jsdom
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router';
+import { createLocalPlatformProvider, createStaticStore } from '@lody/platform';
+import { PlatformContext } from '@lody/platform/react';
+import type { MachineMeta } from '@lody/shared';
+import { createInstance } from 'i18next';
+import { createStore, Provider } from 'jotai';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { describe, expect, it } from 'vitest';
+import { I18nextProvider, initReactI18next } from 'react-i18next';
+import { beforeAll, describe, expect, it } from 'vitest';
+import zhCN from '../../../locales/zh_CN.json';
+import { currentWorkspaceSlugAtom } from '../src/atoms';
+import { machineMetaCacheAtom } from '../src/atoms/doc-meta';
+import { MobileHomeDashboard } from '../src/components/mobile/mobile-home-dashboard';
 import { buildHomeGlance, MobileHomeFeed } from '../src/components/mobile/mobile-home-glance';
 import { RadarHomeList } from '../src/components/mobile/mobile-radar-list';
 import { pickRadarHome } from '../src/components/mobile/mobile-radar-cards';
 import type { RadarHomeCard } from '../src/components/mobile/mobile-radar-cards';
+import { createLodyAuthClient } from '../src/lib/auth';
+import { LocalPlatformAuthProvider } from '../src/providers/local-platform-auth-provider';
+import { Route as JiangongRoute } from '../src/routes/$workspaceName/_auth/jiangong';
+
+const i18n = createInstance();
 
 const NOW = Date.parse('2026-12-03T12:05:00.000Z');
 const HOUR = 60 * 60 * 1000;
+
+beforeAll(async () => {
+  await i18n.use(initReactI18next).init({
+    lng: 'zh_CN',
+    fallbackLng: 'zh_CN',
+    keySeparator: false,
+    resources: { zh_CN: { translation: zhCN } },
+    interpolation: { escapeValue: false },
+    initImmediate: false,
+  });
+});
 
 function mount(node: React.ReactNode) {
   const host = document.createElement('div');
@@ -18,7 +51,7 @@ function mount(node: React.ReactNode) {
     host,
     async render() {
       await act(async () => {
-        root.render(node);
+        root.render(<I18nextProvider i18n={i18n}>{node}</I18nextProvider>);
       });
     },
     async unmount() {
@@ -171,16 +204,19 @@ describe('home glance', () => {
     ],
   });
 
-  it('counts decisions, running work, and failed or unverified cards, and opens jiangong', async () => {
+  it('counts decisions, running work, and failed or unverified cards', async () => {
     expect(glance.kind).toBe('rows');
     if (glance.kind !== 'rows') return;
-    expect(glance.rows.map((row) => row.label)).toEqual(['要你定 3', '在跑 2', '没过 / 没验全 2']);
+    expect(glance.rows.map((row) => [row.id, row.count])).toEqual([
+      ['decide', 3],
+      ['run', 2],
+      ['miss', 2],
+    ]);
     expect(glance.rows[0].title).toBe('需要你拍板的发布日期和范围说明啊');
     expect(glance.rows[0].title).toHaveLength(16);
     expect(glance.rows[1].title).toBe('首页空态');
     expect(glance.rows[2].title).toBe('登录回归没过');
 
-    let opened = 0;
     const view = mount(
       <MobileHomeFeed
         cards={[]}
@@ -189,18 +225,13 @@ describe('home glance', () => {
         glance={glance}
         onOpenCard={() => {}}
         onHandToBrain={() => {}}
-        onOpenGlance={() => {
-          opened += 1;
-        }}
+        onOpenGlance={() => {}}
       />
     );
     await view.render();
-    for (const id of ['decide', 'run', 'miss']) {
-      await act(async () => {
-        view.host.querySelector<HTMLButtonElement>(`[data-home-glance-row="${id}"]`)!.click();
-      });
-    }
-    expect(opened).toBe(3);
+    expect(view.host.textContent).toContain('要你定 3');
+    expect(view.host.textContent).toContain('在跑 2');
+    expect(view.host.textContent).toContain('没过 / 没验全 2');
     await view.unmount();
   });
 
@@ -240,6 +271,9 @@ describe('home glance', () => {
       />
     );
     await view.render();
+    expect(view.host.textContent).toContain('要你定 3');
+    expect(view.host.textContent).toContain('在跑 2');
+    expect(view.host.textContent).toContain('没过 / 没验全 2');
     expect(view.host.textContent).toContain('请看这条结论');
     expect(view.host.textContent).not.toContain('没更新了');
     const card = view.host.querySelector('[data-radar-card="lead"]')!;
@@ -247,6 +281,80 @@ describe('home glance', () => {
     expect(card.compareDocumentPosition(glanceNode) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     );
+    await view.unmount();
+  });
+});
+
+describe('production home opens the supervisor route', () => {
+  const platform = createLocalPlatformProvider({
+    session: createStaticStore({ status: 'unauthenticated' }),
+    workspaces: createStaticStore({ status: 'ready', workspaces: [], activeWorkspaceId: null }),
+  });
+  const authClient = createLodyAuthClient();
+
+  it('loads the production home and the real router, then each glance row opens jiangong', async () => {
+    const history = createMemoryHistory({ initialEntries: ['/local'] });
+    const rootRoute = createRootRoute();
+    const workspaceRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '$workspaceName',
+    });
+    const jiangongRoute = JiangongRoute.update({
+      id: '/jiangong',
+      path: '/jiangong',
+      getParentRoute: () => workspaceRoute,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([workspaceRoute.addChildren([jiangongRoute])]),
+      history,
+    });
+    const store = createStore();
+    store.set(currentWorkspaceSlugAtom, 'local');
+    store.set(machineMetaCacheAtom, {
+      mac: {
+        id: 'mac',
+        name: 'macpro',
+        cliVersion: '0.0.0',
+        os: 'darwin',
+        sessions: [],
+        brainTasks: {
+          tasks: [
+            { id: 'decide', title: '要定的事', status: '等长官' },
+            { id: 'run', title: '在跑的事', status: '进行中' },
+          ],
+        },
+        wfBoard: {
+          cards: [
+            {
+              card: 'miss',
+              title: '没过的事',
+              tone: 'bad',
+              status: 'review_fail',
+              updatedAt: NOW / 1000,
+            },
+          ],
+        },
+      } as MachineMeta,
+    });
+    const view = mount(
+      <Provider store={store}>
+        <PlatformContext.Provider value={platform}>
+          <LocalPlatformAuthProvider authClient={authClient}>
+            <RouterContextProvider router={router}>
+              <MobileHomeDashboard onHandToBrain={() => {}} />
+            </RouterContextProvider>
+          </LocalPlatformAuthProvider>
+        </PlatformContext.Provider>
+      </Provider>
+    );
+    await view.render();
+    expect(view.host.querySelectorAll('[data-home-glance-row]')).toHaveLength(3);
+    for (const id of ['decide', 'run', 'miss']) {
+      await act(async () => {
+        view.host.querySelector<HTMLButtonElement>(`[data-home-glance-row="${id}"]`)!.click();
+      });
+      expect(router.state.location.pathname).toBe('/local/jiangong');
+    }
     await view.unmount();
   });
 });

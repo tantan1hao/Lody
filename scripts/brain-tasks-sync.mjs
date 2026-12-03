@@ -195,9 +195,15 @@ export function summarize(normalized) {
 export function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   const normalized = normalizeLedger(readFileSync(opts.ledger, 'utf8'));
-  const radarCards = opts.radarDb
-    ? readRadarCards(opts.radarDb, Date.now(), { fetchDm: true }).radarCards.cards
-    : undefined;
+  let radarCards;
+  if (opts.radarDb) {
+    try {
+      radarCards = readRadarCards(opts.radarDb, Date.now(), { fetchDm: true }).radarCards.cards;
+    } catch {
+      // 队列读不到或解析不了时，不能把「最近同步」写成现在。
+      radarCards = undefined;
+    }
+  }
   const state = readJson(opts.state, null);
   const plan = planWrite({ normalized, radarCards, state, force: opts.force });
   let room = opts.room;

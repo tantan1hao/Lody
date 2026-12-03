@@ -166,8 +166,10 @@ function fromQueue(db, since, at) {
   let items;
   try {
     items = JSON.parse(row.value);
-  } catch {
-    return [];
+  } catch (error) {
+    throw new Error(
+      `radar queue is not valid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
   if (!Array.isArray(items)) return [];
   return items.flatMap((item, index) => {
