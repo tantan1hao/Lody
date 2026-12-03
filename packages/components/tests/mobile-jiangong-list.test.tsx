@@ -1,7 +1,22 @@
 // @vitest-environment jsdom
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router';
+import { createLocalPlatformProvider, createStaticStore } from '@lody/platform';
+import { PlatformContext } from '@lody/platform/react';
+import type { MachineMeta, WfCardMeta } from '@lody/shared';
+import { createStore, Provider } from 'jotai';
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { machineMetaCacheAtom } from '../src/atoms/doc-meta';
+import { JiangongView } from '../src/components/jiangong/project-board';
+import { ForceMobileLayoutProvider } from '../src/hooks/use-mobile';
+import { createLodyAuthClient } from '../src/lib/auth';
+import { LocalPlatformAuthProvider } from '../src/providers/local-platform-auth-provider';
 import {
   MobileJiangongScreen,
   type MobileJiangongCard,
@@ -244,5 +259,110 @@ describe('mobile jiangong list', () => {
     const filters = view.querySelector('[data-jiangong-filters]');
     expect(filters).toBeTruthy();
     expect((filters as HTMLElement).style.overflowX).toBe('auto');
+  });
+});
+
+const boardNow = new Date('2026-12-03T08:00:00Z');
+const boardNowSec = boardNow.getTime() / 1000;
+const boardDay = 86400;
+
+function boardCard(project: string, id: string, age: number, running = false): WfCardMeta {
+  return {
+    card: id,
+    project,
+    owner: `${project} PM`,
+    title: id,
+    status: running ? 'running' : 'done',
+    tone: running ? 'run' : 'ok',
+    updatedAt: boardNowSec - age,
+  };
+}
+
+describe('paused project history on the mobile board', () => {
+  let boardHost: HTMLDivElement | undefined;
+  let boardRoot: Root | undefined;
+
+  afterEach(async () => {
+    await act(async () => {
+      boardRoot?.unmount();
+    });
+    boardHost?.remove();
+    boardHost = undefined;
+    boardRoot = undefined;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('counts a paused 心里 project in 全部 and folds its 8-day card', async () => {
+    vi.setSystemTime(boardNow);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const platform = createLocalPlatformProvider({
+      session: createStaticStore({ status: 'unauthenticated' }),
+      workspaces: createStaticStore({ status: 'ready', workspaces: [], activeWorkspaceId: null }),
+    });
+    const store = createStore();
+    const machine: MachineMeta & { wfBoard: { cards: WfCardMeta[]; holds: { project: string }[] } } = {
+      id: 'fixture-machine' as MachineMeta['id'],
+      name: 'Fixture',
+      cliVersion: '0.0.1',
+      os: 'darwin',
+      sessions: [],
+      wfBoard: {
+        cards: [
+          boardCard('Lody', 'lody-running-fixture', 180, true),
+          boardCard('心里', 'xinli-recent-fixture', 300),
+          boardCard('心里', 'xinli-old-fixture', 8 * boardDay),
+        ],
+        holds: [{ project: '心里' }],
+      },
+    };
+    store.set(machineMetaCacheAtom, { fixture: machine });
+    const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+    boardHost = document.createElement('div');
+    document.body.appendChild(boardHost);
+    boardRoot = createRoot(boardHost);
+    await act(async () => {
+      boardRoot?.render(
+        <Provider store={store}>
+          <PlatformContext.Provider value={platform}>
+            <LocalPlatformAuthProvider authClient={createLodyAuthClient()}>
+              <RouterContextProvider router={router}>
+                <ForceMobileLayoutProvider force>
+                  <JiangongView />
+                </ForceMobileLayoutProvider>
+              </RouterContextProvider>
+            </LocalPlatformAuthProvider>
+          </PlatformContext.Provider>
+        </Provider>
+      );
+    });
+
+    const buttons = () => [...boardHost!.querySelectorAll('button')];
+    expect(boardHost.textContent).toContain('lody-running-fixture');
+    expect(boardHost.textContent).not.toContain('xinli-recent-fixture');
+    expect(boardHost.textContent).not.toContain('xinli-old-fixture');
+    expect(boardHost.querySelector('button[data-jg-project="心里"]')?.getAttribute('aria-expanded')).toBe(
+      'false'
+    );
+
+    const all = buttons().find((button) => button.getAttribute('data-filter') === 'all');
+    expect(all?.textContent?.replace(/\s+/g, ' ').trim()).toBe('全部 3');
+    expect(
+      buttons()
+        .find((button) => button.getAttribute('data-filter') === 'run')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim()
+    ).toBe('在跑 1');
+    await act(async () => {
+      all?.click();
+    });
+    expect(boardHost.textContent).toContain('xinli-recent-fixture');
+    expect(boardHost.textContent).not.toContain('xinli-old-fixture');
+    const older = buttons().find((button) => /^更早的 \d+ 张$/.test(button.textContent ?? ''));
+    expect(older?.textContent?.replace(/\s+/g, ' ').trim()).toBe('更早的 1 张');
+    await act(async () => {
+      older?.click();
+    });
+    expect(boardHost.textContent).toContain('xinli-old-fixture');
   });
 });

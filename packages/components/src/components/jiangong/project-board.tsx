@@ -2333,7 +2333,10 @@ export function JiangongView() {
   const mobileCards = useMemo<MobileJiangongCard[]>(() => {
     const brain = selectedProject === ALL_PROJECTS ? commanderCards : [];
     const listed = visibleGroups.flatMap((group) =>
-      group.collapsed === true ? [] : group.flat.map((item) => toMobileJiangongCard(group.project, item))
+      group.flat.map((item) => {
+        const card = toMobileJiangongCard(group.project, item);
+        return group.collapsed === true ? { ...card, folded: true } : card;
+      })
     );
     return [...brain, ...listed];
   }, [commanderCards, selectedProject, visibleGroups]);

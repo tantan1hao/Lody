@@ -169,7 +169,10 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
         `button[data-jg-project="${project}"]`
       )!;
       expect(row.getAttribute('aria-expanded')).toBe('false');
-      expect(container.textContent).not.toContain(title);
+      const allStatusOpen = () =>
+        view === 'mobile' &&
+        container.querySelector('[data-filter="all"]')?.getAttribute('aria-pressed') === 'true';
+      if (!allStatusOpen()) expect(container.textContent).not.toContain(title);
       await act(async () => row.click());
       expect(row.getAttribute('aria-expanded')).toBe('true');
       if (view === 'mobile' && !container.textContent?.includes(title)) {
@@ -190,7 +193,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
       expect(
         container.querySelector(`button[data-jg-project="${project}"]`)?.getAttribute('aria-expanded')
       ).toBe('false');
-      expect(container.textContent).not.toContain(title);
+      if (!allStatusOpen()) expect(container.textContent).not.toContain(title);
     }
   }
 );

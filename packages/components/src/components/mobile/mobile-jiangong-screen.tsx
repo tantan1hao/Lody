@@ -13,6 +13,8 @@ export type MobileJiangongCard = {
   /** 最近更新时间，Unix 秒。和 wf 卡上的 updatedAt 同一单位。 */
   updatedAt?: number;
   tone?: MobileJiangongTone;
+  /** 全项目视图里默认收起的项目。只有「全部」把它们算进数量和「更早的」。 */
+  folded?: boolean;
 };
 
 type FilterId = 'wait' | 'run' | 'bad' | 'all';
@@ -69,6 +71,7 @@ function countCards(cards: readonly MobileJiangongCard[]) {
   let run = 0;
   let bad = 0;
   for (const card of cards) {
+    if (card.folded) continue;
     const tone = toneOf(card);
     if (tone === 'wait') wait += 1;
     else if (tone === 'run') run += 1;
@@ -84,14 +87,19 @@ function hasActive(cards: readonly MobileJiangongCard[]): boolean {
   });
 }
 
+function poolFor(cards: readonly MobileJiangongCard[], mode: FilterMode): readonly MobileJiangongCard[] {
+  return mode === 'all' ? cards : cards.filter((card) => !card.folded);
+}
+
 function applyMode(cards: readonly MobileJiangongCard[], mode: FilterMode): MobileJiangongCard[] {
-  if (mode === 'wait') return cards.filter((card) => toneOf(card) === 'wait');
-  if (mode === 'run') return cards.filter((card) => toneOf(card) === 'run');
-  if (mode === 'bad') return cards.filter((card) => toneOf(card) === 'bad');
-  if (mode === 'all') return [...cards];
+  const pool = poolFor(cards, mode);
+  if (mode === 'wait') return pool.filter((card) => toneOf(card) === 'wait');
+  if (mode === 'run') return pool.filter((card) => toneOf(card) === 'run');
+  if (mode === 'bad') return pool.filter((card) => toneOf(card) === 'bad');
+  if (mode === 'all') return [...pool];
   return [
-    ...cards.filter((card) => toneOf(card) === 'wait'),
-    ...cards.filter((card) => toneOf(card) === 'run'),
+    ...pool.filter((card) => toneOf(card) === 'wait'),
+    ...pool.filter((card) => toneOf(card) === 'run'),
   ];
 }
 
@@ -134,7 +142,7 @@ export function MobileJiangongScreen({
   const clock = nowMs ?? Date.now();
   const [picked, setPicked] = useState<FilterMode | null>(null);
   const [showOlder, setShowOlder] = useState(false);
-  const mode = picked ?? (hasActive(cards) ? 'focus' : 'all');
+  const mode = picked ?? (hasActive(cards.filter((card) => !card.folded)) ? 'focus' : 'all');
   const counts = countCards(cards);
 
   return (

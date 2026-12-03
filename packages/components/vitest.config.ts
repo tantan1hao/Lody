@@ -8,6 +8,9 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_PREVIEW_PUBLIC_BASE_DOMAIN': JSON.stringify('mylody.app'),
   },
+  resolve: {
+    dedupe: ['react', 'react-dom'],
+  },
   plugins: [loroCrdtWasmUrlWorkaround(), tsconfigPaths(), wasm(), topLevelAwait()],
   test: {
     // `src/**` is included so a test written next to its module runs instead of
