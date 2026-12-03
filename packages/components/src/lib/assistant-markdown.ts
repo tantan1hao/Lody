@@ -14,7 +14,36 @@ type MdastNode = {
   title?: string | null;
 };
 
-const AUTOLINK_PATTERN = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/giu;
+// Stop at the first non-ASCII character so a Chinese comma does not swallow
+// the card id that follows: https://example.com，lody-1203-ux01
+const AUTOLINK_PATTERN = /(https?:\/\/[^\s<\u0080-\uFFFF]+|www\.[^\s<\u0080-\uFFFF]+)/giu;
+
+const firstNonAsciiIndex = (value: string): number => {
+  for (let index = 0; index < value.length; ) {
+    const code = value.codePointAt(index);
+    if (code === undefined) break;
+    if (code > 0x7f) return index;
+    index += code > 0xffff ? 2 : 1;
+  }
+  return -1;
+};
+
+// remark-gfm autolinks run at parse time and keep characters through the first
+// whitespace, including a following Chinese comma and card id. Trim those back
+// to the same ASCII boundary this file's own autolink uses.
+const splitAutolinkAtNonAscii = (node: MdastNode): MdastNode[] | null => {
+  if (node.type !== 'link' || typeof node.url !== 'string') return null;
+  const onlyChild = node.children?.length === 1 ? node.children[0] : undefined;
+  if (!onlyChild || onlyChild.type !== 'text' || onlyChild.value !== node.url) return null;
+  const cut = firstNonAsciiIndex(node.url);
+  if (cut <= 0) return null;
+  const url = node.url.slice(0, cut);
+  const rest = node.url.slice(cut);
+  return [
+    { ...node, url, children: [{ type: 'text', value: url }] },
+    { type: 'text', value: rest },
+  ];
+};
 
 const countChar = (value: string, char: string) =>
   Array.from(value).reduce((count, current) => count + (current === char ? 1 : 0), 0);
@@ -97,6 +126,16 @@ const remarkLinkifyPlainUrls = () => {
 
     const nextChildren: MdastNode[] = [];
     for (const child of children) {
+      const splitAutolink = splitAutolinkAtNonAscii(child);
+      if (splitAutolink) {
+        const [linkNode, restNode] = splitAutolink;
+        nextChildren.push(linkNode!);
+        if (restNode?.type === 'text' && typeof restNode.value === 'string') {
+          nextChildren.push(...linkifyTextValue(restNode.value));
+        }
+        continue;
+      }
+
       if (child.type === 'text' && typeof child.value === 'string') {
         const linkified = linkifyTextValue(child.value);
         nextChildren.push(...linkified);

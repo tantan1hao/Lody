@@ -191,6 +191,14 @@ describe('plain wf card mentions', () => {
     expect(extractWfCardIdsFromText('[打开日志](lody-1203-ux01.md)')).toEqual([]);
   });
 
+  it('does not read a bare filename, a file url, and still reads the id after a chinese comma', () => {
+    expect(extractWfCardIdsFromText('请打开 lody-1203-ux01.md')).toEqual([]);
+    expect(extractWfCardIdsFromText('打开 file:///tmp/lody-1203-ux01')).toEqual([]);
+    expect(extractWfCardIdsFromText('https://example.com，lody-1203-ux01 已派出')).toEqual([
+      'lody-1203-ux01',
+    ]);
+  });
+
   it('keeps a backtick card id when the same line later mentions a path', () => {
     expect(extractWfCardIdsFromText('见 `lody-1203-ux01`，详见/tmp/card.md')).toEqual([
       'lody-1203-ux01',
