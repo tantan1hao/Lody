@@ -19,6 +19,11 @@ const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const SHA512_PATTERN = /^[A-Za-z0-9+/]{86}==$/u;
 const CONFIG_PATH = '/.well-known/lody-oss.json';
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
 function parseHttpsUrl(value: string, label: string): string {
   let url: URL;
   try {
@@ -26,7 +31,8 @@ function parseHttpsUrl(value: string, label: string): string {
   } catch {
     throw new Error(`${label} must be a valid URL`);
   }
-  if (url.protocol !== 'https:') throw new Error(`${label} must use HTTPS`);
+  const loopbackHttp = url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  if (url.protocol !== 'https:' && !loopbackHttp) throw new Error(`${label} must use HTTPS`);
   if (url.username || url.password) throw new Error(`${label} must not contain credentials`);
   return url.href;
 }
@@ -47,17 +53,37 @@ const HttpsUrlSchema = z
     }
   });
 
-const ControlOriginSchema = HttpsUrlSchema.transform((value, ctx) => {
-  const url = new URL(value);
+function parseControlOrigin(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('URL must be a valid URL');
+  }
+  const loopbackHttp = url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  if (url.protocol !== 'https:' && !loopbackHttp) throw new Error('URL must use HTTPS');
+  if (url.username || url.password) throw new Error('URL must not contain credentials');
   if (url.pathname !== '/' || url.search || url.hash) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'controlOrigin must be an HTTPS origin without a path',
-    });
-    return z.NEVER;
+    throw new Error('controlOrigin must be an HTTPS origin without a path');
   }
   return url.origin;
-});
+}
+
+const ControlOriginSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .transform((value, ctx) => {
+    try {
+      return parseControlOrigin(value);
+    } catch (error) {
+      ctx.addIssue({
+        code: 'custom',
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return z.NEVER;
+    }
+  });
 
 export const SelfHostedConfigSchema = z
   .object({
