@@ -80,6 +80,8 @@ import {
   isLatestReplyGenerating,
   latestReplyJumpPresentation,
   parkFinishedReply,
+  measureCoveringHeaderHeight,
+  replyStartAlignmentOffset,
   replyStartScrollOptions,
   requestLatestReplyJump,
   JUMP_TO_LATEST_REPLY_GENERATING_LABEL,
@@ -1248,7 +1250,11 @@ export const SessionChatStreamView = forwardRef<
      * state, because `autoScrollSuppressedRef` below reads it — see
      * `handleOutlineJump` for what maintains it.
      */
-    const pendingOutlineJumpRef = useRef<{ rowIndex: number; attempts: number } | null>(null);
+    const pendingOutlineJumpRef = useRef<{
+      rowIndex: number;
+      attempts: number;
+      clearance: number;
+    } | null>(null);
     /**
      * Every reason this component has to stop follow-output. Group expansion
      * releases in the layout effect of its own commit; an outline jump releases
@@ -1355,12 +1361,18 @@ export const SessionChatStreamView = forwardRef<
      * `offset` compensation a jump settles a padding's worth low, and the
      * outline rail then reports the round BEFORE the one that was asked for.
      * (`scrollViewportToRealBottom` compensates the bottom padding the same way.)
+     *
+     * `clearance` is only for the latest-reply jump: pixels a floating header
+     * covers at the top of this scrollport, measured from the header element.
+     * Outline and group jumps pass 0 so their coordinate space stays put.
      */
     const scrollRowToTop = useCallback(
-      (rowIndex: number, smooth = false) => {
+      (rowIndex: number, smooth = false, clearance = 0) => {
         vlistRef.current?.scrollToIndex(rowIndex + leadingRowCount, {
           smooth,
-          ...replyStartScrollOptions(itemOffsetDeltaRef.current),
+          ...replyStartScrollOptions(
+            replyStartAlignmentOffset(itemOffsetDeltaRef.current, clearance)
+          ),
         });
       },
       [leadingRowCount]
@@ -1527,7 +1539,7 @@ export const SessionChatStreamView = forwardRef<
       (outlineIndex: number) => {
         const anchor = outlineAnchors.find((item) => item.outlineIndex === outlineIndex);
         if (!anchor) return;
-        pendingOutlineJumpRef.current = { rowIndex: anchor.rowIndex, attempts: 0 };
+        pendingOutlineJumpRef.current = { rowIndex: anchor.rowIndex, attempts: 0, clearance: 0 };
         scrollRowToTop(anchor.rowIndex);
         // Clicking the round already at the top scrolls nowhere, so no
         // `onScrollEnd` will arrive to clear the pending jump — and suppression
@@ -1544,7 +1556,8 @@ export const SessionChatStreamView = forwardRef<
       const pending = pendingOutlineJumpRef.current;
       if (!pending) return;
       if (
-        outlineJumpDrift(pending.rowIndex) <= OUTLINE_JUMP_TOLERANCE_PX ||
+        Math.abs(outlineJumpDrift(pending.rowIndex) - pending.clearance) <=
+          OUTLINE_JUMP_TOLERANCE_PX ||
         pending.attempts >= OUTLINE_JUMP_MAX_CORRECTIONS
       ) {
         // Not settling within the bound means the target simply cannot reach the
@@ -1556,8 +1569,9 @@ export const SessionChatStreamView = forwardRef<
       pendingOutlineJumpRef.current = {
         rowIndex: pending.rowIndex,
         attempts: pending.attempts + 1,
+        clearance: pending.clearance,
       };
-      scrollRowToTop(pending.rowIndex);
+      scrollRowToTop(pending.rowIndex, false, pending.clearance);
     }, [outlineJumpDrift, scrollRowToTop]);
 
     // Any real input abandons the correction: a reader who starts scrolling
@@ -1635,14 +1649,17 @@ export const SessionChatStreamView = forwardRef<
     const scrollLatestReplyToStart = useCallback(
       (rowIndex: number) => {
         releaseFollow();
-        pendingOutlineJumpRef.current = { rowIndex, attempts: 0 };
-        scrollRowToTop(rowIndex);
-        if (outlineJumpDrift(rowIndex) <= OUTLINE_JUMP_TOLERANCE_PX) {
+        const clearance = scrollViewportElement
+          ? measureCoveringHeaderHeight(scrollViewportElement)
+          : 0;
+        pendingOutlineJumpRef.current = { rowIndex, attempts: 0, clearance };
+        scrollRowToTop(rowIndex, false, clearance);
+        if (Math.abs(outlineJumpDrift(rowIndex) - clearance) <= OUTLINE_JUMP_TOLERANCE_PX) {
           pendingOutlineJumpRef.current = null;
         }
         syncJumpButton();
       },
-      [outlineJumpDrift, releaseFollow, scrollRowToTop, syncJumpButton]
+      [outlineJumpDrift, releaseFollow, scrollRowToTop, scrollViewportElement, syncJumpButton]
     );
 
     const jumpToLatestReply = useCallback(() => {
@@ -1808,6 +1825,8 @@ export const SessionChatStreamView = forwardRef<
       );
     }
 
+    const latestReplyStartRow = findLatestAssistantReplyRange(virtualRows)?.start;
+
     return (
       <SessionChatActionContext.Provider value={chatActionContextValue}>
         <SessionImagePreviewContext.Provider value={imagePreviewContextValue}>
@@ -1852,7 +1871,7 @@ export const SessionChatStreamView = forwardRef<
                 {leadingContent == null ? null : (
                   <div data-conversation-leading-content="">{leadingContent}</div>
                 )}
-                {virtualRows.map((row) => {
+                {virtualRows.map((row, rowIndex) => {
                   if (row.type === 'standard') {
                     // Standard rows are only ever system or user messages
                     // (assistant turns are flattened into `assistant` rows below),
@@ -1899,6 +1918,7 @@ export const SessionChatStreamView = forwardRef<
                       isTurnHovered={hoveredAssistantMessageId === row.item.message.id}
                       onTurnHoverChange={handleAssistantTurnHoverChange}
                       conversationFontSize={conversationFontSize}
+                      isLatestReplyStart={latestReplyStartRow === rowIndex}
                     />
                   );
                 })}
@@ -3992,6 +4012,7 @@ interface AssistantChatItemProps {
   isTurnHovered: boolean;
   onTurnHoverChange: (messageId: string, hovered: boolean) => void;
   conversationFontSize: ConversationFontSize;
+  isLatestReplyStart?: boolean;
 }
 
 // Rows for unchanged turns are reference-stable via `assistantTurnRowsCache`,
@@ -4070,7 +4091,8 @@ const areAssistantChatItemPropsEqual = (
   prev.isForking === next.isForking &&
   prev.isTurnHovered === next.isTurnHovered &&
   prev.onTurnHoverChange === next.onTurnHoverChange &&
-  prev.conversationFontSize === next.conversationFontSize;
+  prev.conversationFontSize === next.conversationFontSize &&
+  prev.isLatestReplyStart === next.isLatestReplyStart;
 
 const AssistantChatItem = memo(function AssistantChatItem({
   row,
@@ -4087,6 +4109,7 @@ const AssistantChatItem = memo(function AssistantChatItem({
   isTurnHovered,
   onTurnHoverChange,
   conversationFontSize,
+  isLatestReplyStart = false,
 }: AssistantChatItemProps) {
   const message = row.item.message;
   const { content } = row;
@@ -4260,6 +4283,7 @@ const AssistantChatItem = memo(function AssistantChatItem({
           data-native-selection-allow
           data-session-turn-id={message.id}
           data-session-turn-role="assistant"
+          data-latest-reply-start={isLatestReplyStart ? '' : undefined}
         >
           {rowBody}
         </div>

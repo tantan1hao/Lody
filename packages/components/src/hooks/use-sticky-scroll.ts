@@ -404,6 +404,37 @@ export function latestReplyJumpPresentation(input: {
   return { visible, label: jumpToLatestReplyLabel(input.generating) };
 }
 
+/**
+ * How far a floating header covers the top of the scrollport.
+ * Reads the header element's box. No fixed pixel height.
+ */
+export function measureCoveringHeaderHeight(scrollElement: HTMLElement): number {
+  const scrollRect = scrollElement.getBoundingClientRect();
+  let covered = 0;
+  let node: HTMLElement | null = scrollElement.parentElement;
+  while (node) {
+    for (const child of node.children) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === scrollElement || child.contains(scrollElement)) continue;
+      const position = getComputedStyle(child).position;
+      if (position !== 'absolute' && position !== 'fixed' && position !== 'sticky') continue;
+      const rect = child.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (rect.right <= scrollRect.left || rect.left >= scrollRect.right) continue;
+      if (rect.top > scrollRect.top + 1) continue;
+      const overlap = Math.min(rect.bottom, scrollRect.bottom) - scrollRect.top;
+      if (overlap > covered) covered = overlap;
+    }
+    node = node.parentElement;
+  }
+  return Math.max(0, covered);
+}
+
+/** Virtua offset that puts the row's first line below a covering header. */
+export function replyStartAlignmentOffset(itemOffsetDelta: number, headerHeight: number): number {
+  return itemOffsetDelta - Math.max(0, headerHeight);
+}
+
 /** Virtua options that put a row's first line on the viewport's top edge. */
 export function replyStartScrollOptions(offset: number): { align: 'start'; offset: number } {
   return { align: 'start', offset };
