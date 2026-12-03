@@ -1,4 +1,4 @@
-import { normalizeWorktreePath } from './worktree-path';
+import { normalizeWorktreePath } from './worktree-path.ts';
 
 const normalizePathSeparators = (value: string): string => value.replace(/\\/g, '/');
 const HIERARCHICAL_URI_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;

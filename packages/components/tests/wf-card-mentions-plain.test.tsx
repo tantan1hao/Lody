@@ -5,10 +5,7 @@ import type { MachineId, SessionId, SessionMeta, WfCardMeta } from '@lody/shared
 
 import { machineMetaCacheAtom, sessionMetaCacheAtom } from '../src/atoms/doc-meta';
 import { AssistantWfCardMentions } from '../src/components/ai-gui/wf-card-mentions';
-import {
-  describeWfCardStatusNote,
-  extractWfCardIdsFromText,
-} from '../src/lib/wf-card-mentions';
+import { describeWfCardStatusNote, extractWfCardIdsFromText } from '../src/lib/wf-card-mentions';
 
 function makeSession(id: string, wf: WfCardMeta): SessionMeta {
   return {
@@ -64,8 +61,7 @@ describe('plain wf card mentions', () => {
   });
 
   it('keeps the six-card cap', () => {
-    const text =
-      'aa-1203-01 bb-1203-02 cc-1203-03 dd-1203-04 ee-1203-05 ff-1203-06 gg-1203-07';
+    const text = 'aa-1203-01 bb-1203-02 cc-1203-03 dd-1203-04 ee-1203-05 ff-1203-06 gg-1203-07';
     expect(extractWfCardIdsFromText(text)).toHaveLength(6);
     expect(extractWfCardIdsFromText(text)).not.toContain('gg-1203-07');
   });
@@ -179,5 +175,67 @@ describe('plain wf card mentions', () => {
     expect(extractWfCardIdsFromText('./logs/build-lody-1203-ux01.md')).toEqual([]);
     expect(extractWfCardIdsFromText('www.example.com/?card=lody-1203-ux01')).toEqual([]);
     expect(extractWfCardIdsFromText('lody-1203-ux01 已派出')).toEqual(['lody-1203-ux01']);
+  });
+
+  it('skips an indented code block', () => {
+    expect(extractWfCardIdsFromText('请查看日志：\n\n    lody-1203-ux01')).toEqual([]);
+  });
+
+  it('reads a card id after a fence closed by a longer backtick run', () => {
+    expect(extractWfCardIdsFromText('```text\n用法示例\n````\n\nlody-1203-ux01 已派出')).toEqual([
+      'lody-1203-ux01',
+    ]);
+  });
+
+  it('skips a card id that is only a markdown link address', () => {
+    expect(extractWfCardIdsFromText('[打开日志](lody-1203-ux01.md)')).toEqual([]);
+  });
+
+  it('keeps a backtick card id when the same line later mentions a path', () => {
+    expect(extractWfCardIdsFromText('见 `lody-1203-ux01`，详见/tmp/card.md')).toEqual([
+      'lody-1203-ux01',
+    ]);
+  });
+
+  it('says 等空位 for a capacity wait projected as waiting with no unfinished predecessor', () => {
+    const card: WfCardMeta = {
+      card: 'lody-1203-ux01',
+      status: 'waiting',
+      label: '等前置',
+      tone: 'off',
+      after: [],
+      title: '等空位',
+    };
+    expect(describeWfCardStatusNote(card)).toBe('等空位');
+    const html = renderMentions('lody-1203-ux01 已派出', [], [card]);
+    expect(html).toContain('data-wf-card-status-note');
+    expect(html).toContain('等空位');
+    expect(html).not.toContain('等前置卡');
+    expect(html).not.toContain('前面还有');
+  });
+
+  it('says 等前置卡 only when a known predecessor is still unfinished', () => {
+    const waiting: WfCardMeta = {
+      card: 'lody-1203-ux01',
+      status: 'waiting',
+      label: '等前置',
+      tone: 'off',
+      after: ['lody-1203-prev'],
+      title: '等前置',
+    };
+    const running: WfCardMeta = {
+      card: 'lody-1203-prev',
+      status: 'running',
+      label: '在跑',
+      tone: 'run',
+      title: '前置',
+    };
+    const passed: WfCardMeta = { ...running, status: 'pass', label: '通过' };
+    expect(describeWfCardStatusNote(waiting, Date.now(), [waiting, running])).toBe('等前置卡');
+    expect(describeWfCardStatusNote(waiting, Date.now(), [waiting, passed])).toBe('等空位');
+    expect(describeWfCardStatusNote({ ...waiting, after: ['lody-1203-missing'] })).toBe('等空位');
+    const html = renderMentions('lody-1203-ux01 已派出', [], [waiting, running]);
+    expect(html).toContain('等前置卡');
+    expect(html).not.toContain('前面还有');
   });
 });

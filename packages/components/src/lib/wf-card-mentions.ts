@@ -1,5 +1,7 @@
 import type { SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
 
+import { collectAssistantMarkdownCardText } from './assistant-markdown.ts';
+
 const WF_CARD_ID_REGEX = /\b([a-z][a-z0-9]{1,15}-\d{4}(?:-[a-z0-9]+)+)\b/gi;
 const ROLE_ORDER = ['执行', '分块', '验收', '写手', '写卡', '工程师'] as const;
 
@@ -24,11 +26,7 @@ export type ResolvedWfCardMention = {
 };
 
 function normalizeTone(tone: string | undefined): WfCardTone {
-  return tone === 'run' ||
-    tone === 'wait' ||
-    tone === 'warn' ||
-    tone === 'bad' ||
-    tone === 'ok'
+  return tone === 'run' || tone === 'wait' || tone === 'warn' || tone === 'bad' || tone === 'ok'
     ? tone
     : 'off';
 }
@@ -46,84 +44,72 @@ function getSessionTimestamp(session: SessionMeta): number {
       : typeof session.wf?.startedAt === 'number'
         ? session.wf.startedAt * 1000
         : 0;
-  const lastMsg =
-    typeof session.lastMessageAt === 'number' ? session.lastMessageAt : 0;
-  const created =
-    typeof session.createdAt === 'string' ? Date.parse(session.createdAt) || 0 : 0;
+  const lastMsg = typeof session.lastMessageAt === 'number' ? session.lastMessageAt : 0;
+  const created = typeof session.createdAt === 'string' ? Date.parse(session.createdAt) || 0 : 0;
   return Math.max(wfTs, lastMsg, created);
-}
-
-function fenceBody(line: string): string {
-  return line.replace(/^(?:[ \t]{0,3}>[ \t]?)*/, '');
-}
-
-function blankFencedCode(text: string): string {
-  const lines = text.split('\n');
-  const out: string[] = [];
-  let fence: string | null = null;
-  for (const line of lines) {
-    const body = fenceBody(line);
-    if (fence === null) {
-      const open = /^[ \t]{0,3}(```+|~~~+)(.*)$/.exec(body);
-      if (open) {
-        const marker = open[1]!;
-        const rest = open[2] ?? '';
-        const closeAt = rest.lastIndexOf(marker);
-        if (closeAt >= 0 && rest.slice(closeAt + marker.length).trim() === '') {
-          out.push(' '.repeat(line.length));
-          continue;
-        }
-        fence = marker;
-        out.push(' '.repeat(line.length));
-        continue;
-      }
-      out.push(line);
-      continue;
-    }
-    out.push(' '.repeat(line.length));
-    if (new RegExp(`^[ \\t]{0,3}${fence}[ \\t]*$`).test(body)) fence = null;
-  }
-  return out.join('\n');
-}
-
-function isPathOrUrlContext(text: string, start: number, end: number): boolean {
-  let from = start;
-  let to = end;
-  while (from > 0 && !/\s/.test(text[from - 1]!)) from -= 1;
-  while (to < text.length && !/\s/.test(text[to]!)) to += 1;
-  const token = text.slice(from, to);
-  const core = token.replace(/^[\s`'"(<\[]+|[\s`'").,;:!?<>\]]+$/g, '');
-  if (/[\\/]/.test(core)) return true;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(core)) return true;
-  if (/^www\./i.test(core)) return true;
-  return false;
 }
 
 /**
  * Extracts valid `wf` card IDs (e.g. `agentcpm-1126-01`, `duo-1126-01-rv3`,
  * `duo-1125-06-demo-rv3`) from assistant message text while naturally ignoring
- * pure-numeric ISO dates like `2026-11-26`. Bare ids and backtick-wrapped ids
- * both count. Ids inside fenced code, URLs, or file paths do not. Preserves
- * order and deduplicates.
+ * pure-numeric ISO dates like `2026-11-26`. The scan uses the same remark tree
+ * as assistant markdown: only plain text and inline code. Fenced and indented
+ * code, link addresses, and image addresses are skipped. Preserves order and
+ * deduplicates.
  */
 export function extractWfCardIdsFromText(text: string, limit = 6): string[] {
   if (!text || limit <= 0) return [];
-  const scannable = blankFencedCode(text);
   const seen = new Set<string>();
   const result: string[] = [];
-  for (const match of scannable.matchAll(WF_CARD_ID_REGEX)) {
-    const raw = match[1];
-    if (!raw || match.index === undefined) continue;
-    const idStart = match.index + match[0].indexOf(raw);
-    const idEnd = idStart + raw.length;
-    if (isPathOrUrlContext(text, idStart, idEnd)) continue;
-    const key = raw.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(key);
-    if (result.length >= limit) break;
+  for (const part of collectAssistantMarkdownCardText(text)) {
+    WF_CARD_ID_REGEX.lastIndex = 0;
+    for (const match of part.matchAll(WF_CARD_ID_REGEX)) {
+      const raw = match[1];
+      if (!raw) continue;
+      const key = raw.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(key);
+      if (result.length >= limit) return result;
+    }
   }
   return result;
+}
+
+type KnownWfCard = Pick<WfCardMeta, 'card' | 'status' | 'label'>;
+
+function predecessorStillOpen(
+  after: readonly string[] | undefined,
+  knownCards: readonly KnownWfCard[] | undefined
+): boolean {
+  if (!after?.length || !knownCards?.length) return false;
+  const byId = new Map<string, KnownWfCard>();
+  for (const card of knownCards) {
+    const key = card.card?.trim().toLowerCase();
+    if (key) byId.set(key, card);
+  }
+  return after.some((id) => {
+    const card = byId.get(id.trim().toLowerCase());
+    if (!card) return false;
+    const status = (card.status ?? '').trim().toLowerCase();
+    const label = card.label ?? '';
+    if (
+      label.includes('验收中') ||
+      label.includes('在跑') ||
+      label.includes('排队') ||
+      label.includes('等前置')
+    ) {
+      return true;
+    }
+    return (
+      status === 'running' ||
+      status === 'queued' ||
+      status === 'waiting' ||
+      status === 'frozen' ||
+      status === 'needs_input' ||
+      status === 'blocked'
+    );
+  });
 }
 
 function runningMinutes(
@@ -136,7 +122,11 @@ function runningMinutes(
     if (!Number.isFinite(elapsed) || elapsed < 0) return null;
     return Math.floor(elapsed / 60_000);
   }
-  if (typeof wf.durationSec === 'number' && Number.isFinite(wf.durationSec) && wf.durationSec >= 0) {
+  if (
+    typeof wf.durationSec === 'number' &&
+    Number.isFinite(wf.durationSec) &&
+    wf.durationSec >= 0
+  ) {
     return Math.floor(wf.durationSec / 60);
   }
   return null;
@@ -144,16 +134,19 @@ function runningMinutes(
 
 /**
  * One short sentence beside a card status.
- * `after` lists predecessor cards, not a queue position, so a queued card
- * with no queue position says 「等空位」. Elapsed minutes come from `startedAt`.
+ * Supervisor data has no queue rank, so `waiting` / `queued` says 「等空位」.
+ * 「等前置卡」 is only used when a known predecessor is still unfinished.
+ * Elapsed minutes come from `startedAt`.
  * 「自测通过·验收中」 is the supervisor label while an independent review runs.
  */
 export function describeWfCardStatusNote(
   wf: Pick<WfCardMeta, 'label' | 'status' | 'startedAt' | 'durationSec' | 'after' | 'verdictCard'>,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  knownCards?: readonly KnownWfCard[]
 ): string | null {
   const label = wf.label ?? '';
   const status = wf.status ?? '';
+  const statusKey = status.trim().toLowerCase();
   if (label.includes('没过') || status.includes('没过')) return '验收没过，等返修';
   if (
     label.includes('等验收') ||
@@ -163,10 +156,17 @@ export function describeWfCardStatusNote(
   ) {
     return '做完了，在独立验收';
   }
-  if (label.includes('排队') || status.includes('排队') || status === 'queued') {
-    return '等空位';
+  const waitingForSlot =
+    statusKey === 'waiting' ||
+    statusKey === 'queued' ||
+    label.includes('排队') ||
+    status.includes('排队') ||
+    label.includes('等前置') ||
+    status.includes('等前置');
+  if (waitingForSlot) {
+    return predecessorStillOpen(wf.after, knownCards) ? '等前置卡' : '等空位';
   }
-  if (label.includes('在跑') || status.includes('在跑') || /^running$/i.test(status)) {
+  if (label.includes('在跑') || status.includes('在跑') || statusKey === 'running') {
     const minutes = runningMinutes(wf, nowMs);
     return minutes == null ? null : `已跑 ${minutes} 分钟`;
   }
@@ -218,7 +218,8 @@ export function resolveMentionedWfCards({
 
     if (matchedSessions && matchedSessions.length > 0) {
       const sorted = [...matchedSessions].sort((a, b) => {
-        const archivedDiff = Number(Boolean(a.session.isArchived)) - Number(Boolean(b.session.isArchived));
+        const archivedDiff =
+          Number(Boolean(a.session.isArchived)) - Number(Boolean(b.session.isArchived));
         if (archivedDiff !== 0) return archivedDiff;
         const roleDiff = getRoleRank(a.wf.role) - getRoleRank(b.wf.role);
         if (roleDiff !== 0) return roleDiff;
