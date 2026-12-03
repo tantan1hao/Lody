@@ -61,6 +61,46 @@ describe('radar empty copy', () => {
     await view.unmount();
   });
 
+  it('shows the sync clock, not the latest message time, when a poll finds nothing new', async () => {
+    const home = pickRadarHome(
+      [
+        {
+          id: 'm',
+          radarCards: {
+            at: NOW,
+            cards: [
+              {
+                id: 'old',
+                action: '三小时前的一条',
+                who: '甲',
+                where: '群',
+                sourceKind: 'group',
+                sentAt: (NOW - 30 * HOUR) / 1000,
+                lane: 'now',
+              },
+            ],
+          },
+        },
+      ],
+      NOW
+    );
+    expect(home.cards).toEqual([]);
+    expect(home.sync).toBe(NOW);
+    const view = mount(
+      <RadarHomeList
+        cards={home.cards}
+        now={NOW}
+        sync={home.sync}
+        onOpen={() => {}}
+        onHandToBrain={() => {}}
+      />
+    );
+    await view.render();
+    expect(view.host.textContent).toBe('雷达在正常盯，暂时没有要你看的 · 最近同步 20:05');
+    expect(view.host.textContent).not.toContain('没更新了');
+    await view.unmount();
+  });
+
   it('drops the clock when a board has no generation time', async () => {
     expect(pickRadarHome([{ id: 'm', radarCards: { cards: [] } }], NOW).sync).toBe('unknown');
     const view = mount(

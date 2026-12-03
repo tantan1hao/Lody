@@ -83,10 +83,14 @@ export function ledgerKey(normalized) {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
-/** 决定要不要写：内容和上次写成功的一样且没 --force 就不写。 */
+/**
+ * 台账内容没变就不重写。雷达读成功则例外：即使卡片仍是空的，也要写下这次同步时间。
+ * 首页停更看的是 radarCards.at，不看最新一条消息。跳过这次写入会把钟停在上次发布。
+ */
 export function planWrite({ normalized, radarCards, state, force = false, now = Date.now() }) {
   const key = ledgerKey(radarCards === undefined ? normalized : { normalized, radarCards });
-  const changed = force || !state || state.key !== key;
+  const contentChanged = force || !state || state.key !== key;
+  const changed = contentChanged || radarCards !== undefined;
   const patch = { [META_KEY]: { ...normalized, at: now } };
   if (radarCards !== undefined) patch.radarCards = { at: now, cards: radarCards };
   return { changed, key, patch };

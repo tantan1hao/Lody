@@ -65,6 +65,19 @@ void test('planWrite writes only when content changed (or forced)', () => {
   assert.notEqual(ledgerKey(edited), first.key);
 });
 
+void test('planWrite refreshes the radar sync clock when the same empty feed is read again', () => {
+  const n = normalizeLedger(ledger);
+  const first = planWrite({ normalized: n, radarCards: [], state: null, now: 17_05 });
+  assert.equal(first.changed, true);
+  assert.equal(first.patch.radarCards.at, 17_05);
+  assert.deepEqual(first.patch.radarCards.cards, []);
+  const again = planWrite({ normalized: n, radarCards: [], state: { key: first.key }, now: 20_05 });
+  assert.equal(again.changed, true);
+  assert.equal(again.key, first.key);
+  assert.equal(again.patch.radarCards.at, 20_05);
+  assert.deepEqual(again.patch.radarCards.cards, []);
+});
+
 void test('parseArgs reads flags and rejects unknown ones', () => {
   const o = parseArgs(['--dry-run', '--ledger', '/x.json', '--room', 'machine-1']);
   assert.equal(o.dryRun, true);
