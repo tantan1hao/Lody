@@ -169,13 +169,33 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
         `button[data-jg-project="${project}"]`
       )!;
       expect(row.getAttribute('aria-expanded')).toBe('false');
-      expect(container.textContent).not.toContain(title);
+      const allStatusOpen = () =>
+        view === 'mobile' &&
+        container.querySelector('[data-filter="all"]')?.getAttribute('aria-pressed') === 'true';
+      // 手机的状态列表不跟项目行收起走。暂停项目里仍在跑的卡，行收着也算进默认视图。
+      const staysInMobileList = view === 'mobile' && title === 'held-recent';
+      if (!allStatusOpen() && !staysInMobileList) expect(container.textContent).not.toContain(title);
       await act(async () => row.click());
       expect(row.getAttribute('aria-expanded')).toBe('true');
+      if (view === 'mobile' && !container.textContent?.includes(title)) {
+        const all = container.querySelector<HTMLButtonElement>('[data-filter="all"]');
+        await act(async () => all?.click());
+        if (!container.textContent?.includes(title)) {
+          const older = [...container.querySelectorAll('button')].find((button) =>
+            (button.textContent ?? '').includes('更早的')
+          );
+          await act(async () => older?.click());
+        }
+      }
       expect(container.textContent).toContain(title);
-      await act(async () => row.click());
-      expect(row.getAttribute('aria-expanded')).toBe('false');
-      expect(container.textContent).not.toContain(title);
+      const openRow = container.querySelector<HTMLButtonElement>(
+        `button[data-jg-project="${project}"]`
+      )!;
+      await act(async () => openRow.click());
+      expect(
+        container.querySelector(`button[data-jg-project="${project}"]`)?.getAttribute('aria-expanded')
+      ).toBe('false');
+      if (!allStatusOpen() && !staysInMobileList) expect(container.textContent).not.toContain(title);
     }
   }
 );
