@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
@@ -53,9 +53,11 @@ import {
 import { BrainLane } from './brain-lane';
 import { pickBrainTasks } from './brain-tasks';
 import {
+  MobileJiangongCardList,
   MobileJiangongScreen,
   type MobileJiangongCard,
 } from '../mobile/mobile-jiangong-screen';
+import { latestWfCards } from '../mobile/latest-wf-cards';
 import { mobileJiangongStatus } from '../mobile/mobile-patch-1202';
 
 /**
@@ -411,6 +413,25 @@ function cardCritical(c: CardItem, nowSec: number): string {
     return w.detail || w.label || w.status || '异常';
   }
   return '';
+}
+
+function needsYouCards(cards: CardItem[], nowSec: number): CardItem[] {
+  const rows = cards.map((item) => ({
+    id: item.card,
+    of: item.main.wf.of || item.main.wf.from,
+    item,
+  }));
+  return latestWfCards(rows, (row) => row.item.updatedAt)
+    .map(({ item }) => item)
+    .filter((item) => {
+      const { status, label, autoFix, unverified } = item.main.wf;
+      if (item.running) return false;
+      if (status === 'needs_input' && item.tone === 'wait') return true;
+      if (item.updatedAt < nowSec - 86400 || item.tone !== 'bad' || unverified || autoFix === 'done') {
+        return false;
+      }
+      return status === 'fail' || status === 'review_fail' || (status === 'pass' && label === '验收没过');
+    });
 }
 
 function toMobileJiangongCard(project: string, item: CardItem, superseded: boolean): MobileJiangongCard {
@@ -2062,6 +2083,8 @@ export function JiangongView() {
   const send = useSendCommand();
   const archiveCards = useArchiveCards();
 
+  const [needsYouOnly, setNeedsYouOnly] = useState(false);
+  const needsYouHintId = useId();
   const [showDone, setShowDone] = useState(true);
   const [compactDone, setCompactDone] = useState(true);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -2175,7 +2198,7 @@ export function JiangongView() {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [clampZoom]);
+  }, [clampZoom, needsYouOnly]);
 
   // 键盘缩放快捷键（Cmd/Ctrl + = / - / 0）
   useEffect(() => {
@@ -2296,20 +2319,51 @@ export function JiangongView() {
     [archiveCards]
   );
 
-  // 统计各项目 Tab 角标
-  const tabStats = useMemo(() => {
-    const fresh = nowSec - 24 * 3600;
-    const lookCounts = new Map<string, number>();
-    let totalRun = 0;
-    let totalLook = 0;
-    for (const g of allGroups) {
-      const l = g.flat.filter((c) => !c.running && Boolean(cardCritical(c, nowSec)) && c.updatedAt >= fresh).length;
-      lookCounts.set(g.project, l);
-      totalRun += g.running;
-      totalLook += l;
-    }
-    return { lookCounts, totalRun, totalLook };
-  }, [allGroups, nowSec]);
+  const needsYouByProject = useMemo(
+    () => new Map(allGroups.map((group) => [
+      group.project,
+      group.hold ? [] : needsYouCards(group.flat, nowSec),
+    ])),
+    [allGroups, nowSec]
+  );
+  const lookCounts = new Map([...needsYouByProject].map(([project, cards]) => [project, cards.length]));
+  const selectedNeedsYouCards = visibleGroups.flatMap(({ project }) =>
+    (needsYouByProject.get(project) ?? []).map((item) => ({
+      ...toMobileJiangongCard(project, item, false),
+      status: item.main.wf.label || mobileJiangongStatus(item.tone),
+    }))
+  );
+  const needsYouCount = selectedNeedsYouCards.length;
+  const totalRun = allGroups.reduce((total, group) => total + group.running, 0);
+  const needsYouLabel = needsYouCount
+    ? t('jiangong.needsYouCount', { defaultValue: `${needsYouCount} 要你看`, count: needsYouCount })
+    : t('jiangong.needsYouEmpty', '没有要你看的');
+  const needsYouSummary = (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs">
+      <button
+        type="button"
+        aria-pressed={needsYouOnly}
+        aria-describedby={needsYouHintId}
+        disabled={!needsYouCount && !needsYouOnly}
+        onClick={() => setNeedsYouOnly((only) => !only)}
+        className={cn(
+          'shrink-0 rounded-full border px-2.5 py-1 font-medium tabular-nums enabled:hover:bg-hover',
+          needsYouOnly ? 'border-current bg-selection' : 'border-transparent',
+          needsYouCount > 0 && RED_TEXT
+        )}
+      >
+        {needsYouLabel}
+      </button>
+      <span id={needsYouHintId} className="text-muted-foreground">
+        {t('jiangong.needsYouHint', '等你定，或近 24 小时验收没过、失败停线')}
+      </span>
+    </div>
+  );
+  const needsYouList = needsYouOnly ? (
+    <div className="mx-auto w-full max-w-3xl">
+      <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} />
+    </div>
+  ) : null;
 
   const isMobile = useIsMobile();
   const router = useRouter();
@@ -2351,17 +2405,25 @@ export function JiangongView() {
     <ProjectTabs
       groups={allGroups}
       selected={selectedProject}
-      onSelect={setSelectedProject}
-      lookCounts={tabStats.lookCounts}
+      onSelect={(project) => {
+        setSelectedProject(project);
+        if (project === ALL_PROJECTS) setNeedsYouOnly(false);
+      }}
+      lookCounts={lookCounts}
     />
   );
 
   if (isMobile) {
     return (
       <MobileJiangongScreen
-        cards={mobileCards}
+        cards={needsYouOnly ? [] : mobileCards}
         nowMs={now.getTime()}
-        projectTabs={projectTabs}
+        projectTabs={
+          <>
+            {projectTabs}
+            <div className="py-1">{needsYouSummary}</div>
+          </>
+        }
         onBack={() => {
           if (!workspaceSlug) {
             router.history.back();
@@ -2374,7 +2436,7 @@ export function JiangongView() {
         }}
         onOpen={openSession}
       >
-        {visibleGroups.map((group) => {
+        {needsYouList ?? visibleGroups.map((group) => {
           const Header = group.collapsed === undefined ? 'div' : 'button';
           return (
             <section key={group.project} className="space-y-2">
@@ -2402,112 +2464,126 @@ export function JiangongView() {
   const activePmBot = activeProjectGroup ? PM_BOTS[activeProjectGroup.owner] : undefined;
   const activeHold = activeProjectGroup?.hold;
 
-  return (
-    <div className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">
-      {/* 顶栏：项目 Tab + 并行数 + 含已完成开关 */}
-      <div
-        className={cn(
-          'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/90 px-4 text-xs text-muted-foreground backdrop-blur-sm',
-          hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
-        )}
-      >
-        {!isStandaloneWindow && isLeftSidebarCollapsed ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7 shrink-0 rounded-lg"
-            onClick={() => setLeftSidebarCollapsed(false)}
-            aria-label="打开侧栏"
-          >
-            <PanelLeft className="h-4 w-4" />
-          </Button>
-        ) : null}
+  const desktopHeader = (
+    <div
+      className={cn(
+        'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/90 px-4 text-xs text-muted-foreground backdrop-blur-sm',
+        hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
+      )}
+    >
+      {!isStandaloneWindow && isLeftSidebarCollapsed ? (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 shrink-0 rounded-lg"
+          onClick={() => setLeftSidebarCollapsed(false)}
+          aria-label="打开侧栏"
+        >
+          <PanelLeft className="h-4 w-4" />
+        </Button>
+      ) : null}
 
-        <span className="shrink-0 text-[14px] font-semibold text-foreground">监工</span>
-        {isStandaloneWindow ? (
-          <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            全景窗口
-          </span>
-        ) : null}
+      <span className="shrink-0 text-[14px] font-semibold text-foreground">监工</span>
+      {isStandaloneWindow ? (
+        <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+          全景窗口
+        </span>
+      ) : null}
 
-        {projectTabs}
+      {projectTabs}
 
-        <div className="ml-auto flex shrink-0 items-center gap-2.5">
-          <span className="hidden tabular-nums sm:inline">
-            {tabStats.totalRun} 在跑
-            {tabStats.totalLook > 0 ? (
-              <>
-                {' · '}
-                <span className={RED_TEXT}>{tabStats.totalLook} 要你看</span>
-              </>
-            ) : null}
-          </span>
+      <div className="ml-auto flex shrink-0 items-center gap-2.5">
+        <span className="hidden tabular-nums sm:inline">{totalRun} 在跑</span>
 
-          <button
-            type="button"
-            onClick={() => setCompactDone((v) => !v)}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
-              compactDone ? 'text-foreground' : 'text-muted-foreground'
-            )}
-            title="紧凑全览：已完成节点收成紧凑条，在跑/异常节点完整展开"
-          >
-            {compactDone ? '紧凑全览' : '全部展开'}
-          </button>
-
-          {doneCount > 0 ? (
+        {!needsYouOnly ? (
+          <>
             <button
               type="button"
-              onClick={() => setShowDone((v) => !v)}
+              onClick={() => setCompactDone((v) => !v)}
               className={cn(
                 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
-                showDone ? 'text-foreground' : 'text-muted-foreground'
+                compactDone ? 'text-foreground' : 'text-muted-foreground'
               )}
+              title="紧凑全览：已完成节点收成紧凑条，在跑/异常节点完整展开"
             >
-              {showDone ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-              已完成 ({doneCount})
+              {compactDone ? '紧凑全览' : '全部展开'}
             </button>
-          ) : null}
 
-          <span className="inline-flex items-center text-[12px] text-muted-foreground">
-            <button
-              type="button"
-              onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? "")}
-              className="inline-flex items-center gap-1 rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted/60 hover:text-foreground"
-              title="在独立窗口打开监工全景图（不占主窗口侧栏，可与主脑并排对照）"
-            >
-              <ExternalLink className="h-3 w-3" />
-              <span>新窗口</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              className="w-10 text-center tabular-nums hover:text-foreground"
-              title="重置 100%（⌘0）"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => stepZoom(0.1)}
-              className="flex h-6 w-6 items-center justify-center hover:text-foreground"
-              aria-label="放大"
-              title="放大（⌘+）"
-            >
-              <Plus className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={fitToView}
-              className="flex h-6 items-center gap-1 px-1.5 text-[10.5px] hover:text-foreground"
-              aria-label="适配全图"
-              title="一键缩放适配全图"
-            >
-              <Maximize2 className="h-3 w-3" />
-            </button>
-          </span>
-        </div>
+            {doneCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowDone((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
+                  showDone ? 'text-foreground' : 'text-muted-foreground'
+                )}
+              >
+                {showDone ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                已完成 ({doneCount})
+              </button>
+            ) : null}
+
+            <span className="inline-flex items-center text-[12px] text-muted-foreground">
+              <button
+                type="button"
+                onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? "")}
+                className="inline-flex items-center gap-1 rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted/60 hover:text-foreground"
+                title="在独立窗口打开监工全景图（不占主窗口侧栏，可与主脑并排对照）"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>新窗口</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="w-10 text-center tabular-nums hover:text-foreground"
+                title="重置 100%（⌘0）"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => stepZoom(0.1)}
+                className="flex h-6 w-6 items-center justify-center hover:text-foreground"
+                aria-label="放大"
+                title="放大（⌘+）"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={fitToView}
+                className="flex h-6 items-center gap-1 px-1.5 text-[10.5px] hover:text-foreground"
+                aria-label="适配全图"
+                title="一键缩放适配全图"
+              >
+                <Maximize2 className="h-3 w-3" />
+              </button>
+            </span>
+          </>
+        ) : null}
       </div>
+    </div>
+  );
+
+  const desktopSummary = (
+    <div className="shrink-0 border-b border-border/45 px-4 py-1">{needsYouSummary}</div>
+  );
+  const desktopClass = 'flex h-full w-full min-w-0 flex-col overflow-hidden bg-background';
+  if (needsYouList) {
+    return (
+      <div className={desktopClass}>
+        {desktopHeader}
+        {desktopSummary}
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">{needsYouList}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={desktopClass}>
+      {desktopHeader}
+      {desktopSummary}
 
       {/* 项目冻结提示条（仅冻结时出现一行） */}
       {activeHold ? (
@@ -2756,7 +2832,12 @@ export function JiangongView() {
                       <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/80">
                         {!pm.collapsed && pm.totalCount > 0 ? <span>{pm.totalCount} 条任务线</span> : null}
                         {pm.runCount > 0 ? <span className="text-status-running">{pm.runCount} 在跑</span> : null}
-                        {pm.lookCount > 0 ? <span className={RED_TEXT}>{pm.lookCount} 要你看</span> : null}
+                        {(lookCounts.get(pm.project) ?? 0) > 0 ? (
+                          <span className={RED_TEXT}>{t('jiangong.needsYouCount', {
+                            defaultValue: `${lookCounts.get(pm.project)} 要你看`,
+                            count: lookCounts.get(pm.project),
+                          })}</span>
+                        ) : null}
                         {held ? <span className={RED_TEXT}>已暂停</span> : null}
                       </div>
                     </button>

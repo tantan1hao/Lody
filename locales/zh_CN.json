@@ -1,4 +1,7 @@
 {
+  "jiangong.needsYouCount": "{{count}} 要你看",
+  "jiangong.needsYouEmpty": "没有要你看的",
+  "jiangong.needsYouHint": "等你定，或近 24 小时验收没过、失败停线",
   "agents.acpCapabilities.refreshError": "刷新失败",
   "agents.acpCapabilities.refreshModelsAndModes": "刷新模型和模式",
   "agents.acpCapabilities.refreshSuccess": "能力已刷新：{{modelCount}} 个模型，{{modeCount}} 个模式",
