@@ -66,10 +66,7 @@ import {
 import { AskUserQuestionCard } from '@/components/sessions/ask-user-question-card';
 import { PermissionRequestCard } from '@/components/sessions/floating-permission-request';
 import { CommentReferenceCard } from './comment-reference-card';
-import {
-  AddAsCommentButton,
-  ConversationSelectionToolbar,
-} from './conversation-selection-toolbar';
+import { AddAsCommentButton, ConversationSelectionToolbar } from './conversation-selection-toolbar';
 import { resolveConversationQuotePayload } from './conversation-selection';
 import { VisualAnnotationReferenceCard } from './visual-annotation-reference-card';
 import { currentWorkspaceIdAtom } from '@/atoms';
@@ -1001,10 +998,10 @@ export const buildChatVirtualRows = ({
           break;
         }
       }
+      // Background-task summaries stay on the finished turn. Folding them into
+      // the worked group hid the count line once the answer arrived.
       const shouldUseWorkedGroup =
-        isTurnFinished &&
-        (segment.workBlockKeys.size > 0 || segmentSubagentTasks.length > 0) &&
-        hasVisibleFinalContent;
+        isTurnFinished && segment.workBlockKeys.size > 0 && hasVisibleFinalContent;
 
       const workedSearchEntries: { itemIndex: number }[] = [];
       for (let blockIndex = segmentStart; blockIndex < segmentEnd; blockIndex += 1) {
@@ -1055,9 +1052,6 @@ export const buildChatVirtualRows = ({
             appendBlockRows(workedRows, block, blockIndex, true);
           }
         }
-        if (segmentSubagentTasks.length > 0) {
-          appendSubagentTasksRow(workedRows, true);
-        }
       }
 
       const insertWorkedGroup = () => {
@@ -1097,6 +1091,9 @@ export const buildChatVirtualRows = ({
       }
       if (!didInsertWorkedGroup) {
         insertWorkedGroup();
+      }
+      if (segmentSubagentTasks.length > 0) {
+        appendSubagentTasksRow(assistantRows, false);
       }
     }
 
@@ -1620,13 +1617,7 @@ export const SessionChatStreamView = forwardRef<
         ...(onRoomWidgetSelect ? { selectRoomWidget: onRoomWidgetSelect } : {}),
         ...(onNavigateSession ? { navigateSession: onNavigateSession } : {}),
       }),
-      [
-        addCommentReference,
-        onNavigateSession,
-        onOpenHtmlFile,
-        onRoomWidgetSelect,
-        sendMessage,
-      ]
+      [addCommentReference, onNavigateSession, onOpenHtmlFile, onRoomWidgetSelect, sendMessage]
     );
     const hasOnlyEmptyItem = items.length === 1 && items[0]?.type === 'empty';
 
@@ -1892,9 +1883,7 @@ const RoomSpeechView = ({
           </span>
         ) : null}
       </div>
-      {item.replyTo ? (
-        <div className="mb-1 text-[11px] text-muted-foreground">Reply</div>
-      ) : null}
+      {item.replyTo ? <div className="mb-1 text-[11px] text-muted-foreground">Reply</div> : null}
       <div className="whitespace-pre-wrap text-sm">{item.text}</div>
       {item.images && item.images.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-2">
@@ -1928,9 +1917,7 @@ const RoomSpeechView = ({
         </div>
       ) : null}
       {item.secretRequest ? (
-        <div className="mt-2 text-xs text-muted-foreground">
-          Secret: {item.secretRequest.label}
-        </div>
+        <div className="mt-2 text-xs text-muted-foreground">Secret: {item.secretRequest.label}</div>
       ) : null}
     </div>
   );
@@ -1976,11 +1963,7 @@ const SystemMessageRowView = ({
             onNavigateSession={onNavigateSession}
           />
         ) : item.type === 'room_speech' ? (
-          <RoomSpeechView
-            key={`room-speech-${itemIndex}`}
-            item={item}
-            entryId={message.id}
-          />
+          <RoomSpeechView key={`room-speech-${itemIndex}`} item={item} entryId={message.id} />
         ) : item.type === 'agent_message' ? (
           <div
             key={`agent-message-${itemIndex}`}
@@ -3018,8 +3001,7 @@ const UserMessageRowView = ({
               <AddAsCommentButton
                 className={cn(
                   'transition-opacity',
-                  !isMobile &&
-                    'opacity-0 group-hover/usermsg:opacity-100 focus-visible:opacity-100'
+                  !isMobile && 'opacity-0 group-hover/usermsg:opacity-100 focus-visible:opacity-100'
                 )}
                 onClick={handleAddAsComment}
               />

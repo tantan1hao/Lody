@@ -46,7 +46,9 @@
   the last region may show a duration, while earlier regions say "Finished
   working".
 - `shouldUseWorkedGroup` requires a finished turn, foldable work, and visible
-  final content outside `workBlockKeys`. A cancelled/interrupted or tool-only
+  final content outside `workBlockKeys`. Subagent task summaries are not
+  foldable work: after the answer arrives they stay in the default view, one
+  visible row, whether or not the earlier work is collapsed. A cancelled/interrupted or tool-only
   turn with no answer stays expanded. `message.finished` also marks teardown and
   cannot prove completion alone. When a reused assistant entry reopens upstream,
   it must clear `finished` and `endedAt` (see `apps/cli/src/session/AGENTS.md`).
