@@ -65,6 +65,21 @@ export function visibleNativeLiveEntries(
   return visible;
 }
 
+/**
+ * The live strip is for a card that is still running. Once the card has a final
+ * status and the session document holds the imported history, the strip would
+ * replay the whole rollout under the same conversation, so it is hidden.
+ * A finished card with an empty document keeps the strip: it is the only copy.
+ */
+export function nativeLiveStripVisible(input: {
+  cardStatus: string | null | undefined;
+  historyText: string;
+}): boolean {
+  if (!input.cardStatus || RUNNING_CARD_STATUSES.has(input.cardStatus)) return true;
+  const history = input.historyText.trim();
+  return history === '' || history === '[]';
+}
+
 export function applyNativeSessionText(
   cursor: NativeLiveCursor,
   unread: string,
