@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { BrainTask } from '../jiangong/brain-tasks';
 import { timeOf } from '../jiangong/brain-tasks';
+import { isShelvedFailure } from '../jiangong/wf-card-activity';
 import type { RadarHomeCard, RadarSync } from './mobile-radar-cards';
 import { RadarHomeList } from './mobile-radar-list';
 import { latestWfCards } from './latest-wf-cards';
@@ -19,6 +20,7 @@ export type HomeGlanceCard = {
   tone: string;
   title: string;
   updatedAtMs?: number;
+  lastOutputAtMs?: number;
   unverified?: boolean;
   running?: boolean;
   project?: string;
@@ -110,6 +112,8 @@ export function buildHomeGlance({
   }
   for (const card of currentCards(cards, pausedProjects)) {
     const entry = { title: card.title, updatedAtMs: card.updatedAtMs ?? 0, rank: 0 };
+    const activityMs = Math.max(entry.updatedAtMs, card.lastOutputAtMs ?? 0);
+    if (isShelvedFailure(card, activityMs / 1000, nowMs / 1000)) continue;
     const waiting = card.tone === 'wait';
     if (!waiting && !isFresh(entry.updatedAtMs, nowMs)) continue;
     if (card.running || card.tone === 'run') {

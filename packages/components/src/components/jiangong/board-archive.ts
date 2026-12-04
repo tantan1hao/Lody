@@ -8,6 +8,7 @@ import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { LOCAL_FULL_MACHINE_ID } from '@/lib/local-full-board';
 import { boardSyncingAtom } from './board-freshness';
 import { latestWfCards } from '../mobile/latest-wf-cards';
+import { isShelvedFailure } from './wf-card-activity';
 import { flattenCards, type CardItem, type ProjectGroup } from './jiangong-view';
 
 const DAY_SECONDS = 24 * 3600;
@@ -81,9 +82,10 @@ export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
     for (const row of rows) {
       const { item, activity, id } = row;
       const { status, label } = item.main.wf;
-      if (item.running || item.tone === 'run' || item.tone === 'wait') continue;
+      const shelved = !item.running && isShelvedFailure(item.main.wf, activity, nowSec);
+      if (!shelved && (item.running || item.tone === 'run' || item.tone === 'wait')) continue;
       const bulkEligible =
-        item.tone === 'ok' || status === 'stopped' || status === '已停' || label === '已停' || !current.has(row);
+        shelved || item.tone === 'ok' || status === 'stopped' || status === '已停' || label === '已停' || !current.has(row);
       if (!bulkEligible && !individuallyFinishedStatuses.has(status ?? '')) continue;
       archivable.set(id, item);
       if (bulkEligible) finished.add(id);

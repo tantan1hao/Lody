@@ -31,8 +31,8 @@ const fixtures = [
   ['mirrored-review', 'agentCPM', 'pass', '验收没过', 'bad', 13],
   ['review-incomplete', 'dot-radar', 'pass', '验收没验全', 'warn', 12],
   ['incomplete', 'dot-radar', 'review_fail', '没验全', 'warn', 18],
-  ['decision', 'dot-radar', 'needs_input', '等你', 'wait', 65],
-  ['decision-archived', 'dot-radar', 'needs_input', '等你', 'wait', 66],
+  ['decision', 'dot-radar', 'needs_input', '等你', 'wait', 25],
+  ['decision-archived', 'dot-radar', 'needs_input', '等你', 'wait', 26],
   ['failure', '心里', 'fail', '没过', 'bad', 19],
   ['success', 'agentCPM', 'pass', '验收通过', 'ok', 12],
   ['self-check', 'agentCPM', 'pass', '自测通过', 'ok', 13],
@@ -48,6 +48,7 @@ const fixtures = [
 
 const cards: WfCardMeta[] = fixtures.map(([card, project, status, label, tone, hours]) => ({
   card, project, status, label, tone, title: `测试卡 ${card}`, updatedAt: nowSec - hours * 3600,
+  lastOutputAt: status === 'running' ? nowSec : undefined,
 }));
 
 const platform = createLocalPlatformProvider({

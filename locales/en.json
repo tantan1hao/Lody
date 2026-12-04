@@ -1,6 +1,7 @@
 {
   "jiangong.brainLedgerStale": "Brain ledger last updated {{count}} days ago",
   "jiangong.archiveCard": "Archive",
+  "jiangong.shelved": "Shelved",
   "jiangong.archiveEmpty": "No archived cards",
   "jiangong.archiveError": "Could not save archive status",
   "jiangong.archiveFinished": "Archive finished",
