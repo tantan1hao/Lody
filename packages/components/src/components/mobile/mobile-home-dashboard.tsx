@@ -1,35 +1,97 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
+import { useRouter } from '@tanstack/react-router';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
+import { currentWorkspaceSlugAtom } from '@/atoms';
 import { useVisibleMachineMetas } from '@/hooks/use-visible-machine-metas';
 import { useStableNow } from '@/hooks/use-stable-now';
+import { pickBrainTasks } from '../jiangong/brain-tasks';
+import { useJiangong, type CardItem, type OwnerGroup } from '../jiangong/jiangong-view';
 import { mobileGreeting, shanghaiHour } from './mobile-patch-1202';
-import { pickRadarCards, type RadarHomeCard } from './mobile-radar-cards';
-import { RadarHomeList } from './mobile-radar-list';
+import { pickRadarHome, type RadarHomeCard } from './mobile-radar-cards';
+import { buildHomeGlance, MobileHomeFeed, type HomeGlanceCard } from './mobile-home-glance';
+
+function glanceCards(groups: readonly OwnerGroup[]): HomeGlanceCard[] {
+  const out: HomeGlanceCard[] = [];
+  const walk = (items: readonly CardItem[]) => {
+    for (const item of items) {
+      const wf = item.main.wf;
+      if (!wf.stub) {
+        out.push({
+          id: item.card,
+          tone: item.tone,
+          title: wf.title || wf.goal || item.card,
+          updatedAtMs: item.updatedAt > 0 ? item.updatedAt * 1000 : 0,
+          unverified: wf.unverified === true,
+          running: item.running,
+          project: wf.project,
+          status: wf.status,
+          label: wf.label,
+          of: wf.of,
+        });
+      }
+      if (item.children.length) walk(item.children);
+    }
+  };
+  for (const group of groups) walk(group.cards);
+  return out;
+}
 
 export function MobileHomeDashboard({
   onHandToBrain,
 }: {
   onHandToBrain: (sentence: string) => void;
 }) {
+  const router = useRouter();
+  const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
   const { machines } = useVisibleMachineMetas({ includeMachineFlock: false });
   const machineMeta = useAtomValue(machineMetaCacheAtom);
+  const { groups, holds } = useJiangong();
   const now = useStableNow().getTime();
-  const cards = useMemo(() => {
+  const radar = useMemo(() => {
     const visibleMeta = Object.values(machineMeta).filter((meta) => machines.has(meta.id));
-    return pickRadarCards(visibleMeta, now);
+    return pickRadarHome(visibleMeta, now);
   }, [machines, machineMeta, now]);
+  const glance = useMemo(
+    () =>
+      buildHomeGlance({
+        brainTasks: pickBrainTasks(Object.values(machineMeta))?.tasks ?? [],
+        cards: glanceCards(groups),
+        nowMs: now,
+        pausedProjects: holds.map((hold) => hold.project),
+      }),
+    [groups, holds, machineMeta, now]
+  );
   const greeting = mobileGreeting(shanghaiHour(new Date(now)));
   const openCard = (card: RadarHomeCard) => {
     if (!card.url || typeof window === 'undefined') return;
     window.open(card.url, '_blank', 'noopener,noreferrer');
   };
+  const openJiangong = useCallback(
+    (row: 'decide' | 'run' | 'miss') => {
+      if (!workspaceSlug) return;
+      void router.navigate({
+        to: '/$workspaceName/jiangong',
+        params: { workspaceName: workspaceSlug },
+        search: { glance: row },
+      });
+    },
+    [router, workspaceSlug]
+  );
   return (
     <section className="mobile-action-overview relative px-5 pb-6 pt-5">
       <h1 className="mobile-action-greeting text-[30px] font-semibold leading-tight tracking-tight">
         {greeting.title}
       </h1>
-      <RadarHomeList cards={cards} now={now} onOpen={openCard} onHandToBrain={onHandToBrain} />
+      <MobileHomeFeed
+        cards={radar.cards}
+        now={now}
+        sync={radar.sync}
+        glance={glance}
+        onOpenCard={openCard}
+        onHandToBrain={onHandToBrain}
+        onOpenGlance={openJiangong}
+      />
     </section>
   );
 }

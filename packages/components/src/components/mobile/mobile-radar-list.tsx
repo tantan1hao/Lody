@@ -1,5 +1,26 @@
-import type { RadarHomeCard } from './mobile-radar-cards';
-import { radarBrainSentence, radarClock } from './mobile-radar-cards';
+import type { TFunction } from 'i18next';
+import { useTranslation } from 'react-i18next';
+import type { RadarEmptyState, RadarHomeCard, RadarSync } from './mobile-radar-cards';
+import { radarBrainSentence, radarClock, radarEmptyState } from './mobile-radar-cards';
+
+function radarEmptyText(t: TFunction, empty: RadarEmptyState): string {
+  switch (empty.kind) {
+    case 'never':
+      return t('mobile.home.radar.never', 'Radar is not connected yet. Open the supervisor board.');
+    case 'watching':
+      return t('mobile.home.radar.watching', 'Radar is watching. Nothing needs you right now.');
+    case 'watchingAt':
+      return t(
+        'mobile.home.radar.watchingAt',
+        'Radar is watching. Nothing needs you right now. Last sync {{time}}.',
+        { time: empty.time }
+      );
+    case 'stale':
+      return t('mobile.home.radar.stale', 'Radar has not updated for {{hours}} hours.', {
+        hours: empty.hours,
+      });
+  }
+}
 
 const KIND_LABEL: Record<RadarHomeCard['sourceKind'], string> = {
   group: '飞书群',
@@ -13,14 +34,26 @@ export function RadarHomeList({
   now,
   onOpen,
   onHandToBrain,
+  sync = 'never',
 }: {
   cards: RadarHomeCard[];
   now: number;
   onOpen: (card: RadarHomeCard) => void;
   onHandToBrain: (sentence: string) => void;
+  /** 机器信息上 radarCards 的生成时间。没传就按还没连上。 */
+  sync?: RadarSync;
 }) {
+  const { t } = useTranslation();
   if (!cards.length) {
-    return <p className="mobile-action-empty mobile-radar-empty">雷达还没有新消息</p>;
+    const empty = radarEmptyState(sync, now);
+    return (
+      <p
+        className="mobile-action-empty mobile-radar-empty"
+        data-radar-sync={empty.stale ? 'stale' : sync === 'never' ? 'never' : 'quiet'}
+      >
+        {radarEmptyText(t, empty)}
+      </p>
+    );
   }
   return (
     <div className="mobile-radar-list" role="list">

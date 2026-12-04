@@ -83,13 +83,21 @@ export function ledgerKey(normalized) {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
-/** 决定要不要写：内容和上次写成功的一样且没 --force 就不写。 */
+/**
+ * 台账内容没变就不重写。雷达读成功则例外：即使卡片仍是空的，也要写下这次同步时间。
+ * 首页停更看的是 radarCards.at，不看最新一条消息。跳过这次写入会把钟停在上次发布。
+ */
 export function planWrite({ normalized, radarCards, state, force = false, now = Date.now() }) {
-  const key = ledgerKey(radarCards === undefined ? normalized : { normalized, radarCards });
-  const changed = force || !state || state.key !== key;
+  const brainKey = ledgerKey(normalized);
+  const key = radarCards === undefined ? brainKey : ledgerKey({ normalized, radarCards });
+  // 上次成功同步的 key 含雷达快照。这次队列读失败时，台账没变就不能当成新内容。
+  const sameBrain =
+    !!state && (state.key === key || state.key === brainKey || state.brainKey === brainKey);
+  const contentChanged = force || !state || !sameBrain;
+  const changed = contentChanged || radarCards !== undefined;
   const patch = { [META_KEY]: { ...normalized, at: now } };
   if (radarCards !== undefined) patch.radarCards = { at: now, cards: radarCards };
-  return { changed, key, patch };
+  return { changed, key, brainKey, patch };
 }
 
 export function parseArgs(argv) {
@@ -191,9 +199,15 @@ export function summarize(normalized) {
 export function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   const normalized = normalizeLedger(readFileSync(opts.ledger, 'utf8'));
-  const radarCards = opts.radarDb
-    ? readRadarCards(opts.radarDb, Date.now(), { fetchDm: true }).radarCards.cards
-    : undefined;
+  let radarCards;
+  if (opts.radarDb) {
+    try {
+      radarCards = readRadarCards(opts.radarDb, Date.now(), { fetchDm: true }).radarCards.cards;
+    } catch {
+      // 队列读不到或解析不了时，不能把「最近同步」写成现在。
+      radarCards = undefined;
+    }
+  }
   const state = readJson(opts.state, null);
   const plan = planWrite({ normalized, radarCards, state, force: opts.force });
   let room = opts.room;
@@ -245,7 +259,12 @@ export function main(argv = process.argv.slice(2)) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  writeJsonAtomic(opts.state, { key: plan.key, at: plan.patch[META_KEY].at, room });
+  writeJsonAtomic(opts.state, {
+    key: plan.key,
+    brainKey: plan.brainKey,
+    at: plan.patch[META_KEY].at,
+    room,
+  });
   console.log(JSON.stringify({ ok: true, wrote: true, ...base }));
   return 0;
 }

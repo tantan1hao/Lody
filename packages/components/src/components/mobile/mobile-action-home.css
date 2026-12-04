@@ -104,6 +104,53 @@
     font-size: 15px;
   }
 
+  .mobile-action-home .mobile-radar-empty[data-radar-sync='stale'] {
+    color: hsl(var(--status-warning, 40.1 100% 30.2%));
+    font-weight: 600;
+  }
+
+  .mobile-action-home .mobile-home-glance {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 20px;
+  }
+
+  .mobile-action-home .mobile-home-glance [data-home-glance-empty] {
+    margin: 8px 0 0;
+    padding: 12px 4px;
+    text-align: center;
+    font-size: 15px;
+  }
+
+  .mobile-action-home .mobile-home-glance button {
+    display: flex;
+    width: 100%;
+    min-height: 44px;
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+    border-radius: 16px;
+    background: #fff;
+    padding: 10px 14px;
+    color: #1c1c1e;
+    font: inherit;
+    font-size: 15px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mobile-action-home .mobile-home-glance [data-home-glance-title] {
+    min-width: 0;
+    overflow: hidden;
+    color: #8a8a8f;
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .mobile-action-home .mobile-radar-row {
     display: flex;
     width: 100%;
@@ -299,6 +346,10 @@
   .dark .mobile-action-home .mobile-action-subtitle,
   .dark .mobile-action-home .mobile-action-empty {
     color: #9a9aa0;
+  }
+
+  .dark .mobile-action-home .mobile-radar-empty[data-radar-sync='stale'] {
+    color: hsl(var(--status-warning, 42.2 74.3% 57.3%));
   }
 
   .dark .mobile-action-home .mobile-action-card,

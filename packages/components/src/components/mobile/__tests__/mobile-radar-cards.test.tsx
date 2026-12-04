@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { createInstance } from 'i18next';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { describe, expect, it, vi } from 'vitest';
+import { I18nextProvider, initReactI18next } from 'react-i18next';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import zhCN from '../../../../../../locales/zh_CN.json';
 import { RadarHomeList } from '../mobile-radar-list';
 import {
   RADAR_CARDS_LIMIT,
@@ -14,6 +17,18 @@ import { mobileGreeting, mobileLinkHint, shanghaiHour } from '../mobile-patch-12
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.parse('2026-12-02T11:00:00.000Z');
+const i18n = createInstance();
+
+beforeAll(async () => {
+  await i18n.use(initReactI18next).init({
+    lng: 'zh_CN',
+    fallbackLng: 'zh_CN',
+    keySeparator: false,
+    resources: { zh_CN: { translation: zhCN } },
+    interpolation: { escapeValue: false },
+    initImmediate: false,
+  });
+});
 
 function card(over: Record<string, unknown> = {}) {
   return {
@@ -214,10 +229,12 @@ describe('radar home list', () => {
     const root = createRoot(host);
     await act(async () => {
       root.render(
-        <RadarHomeList cards={[]} now={NOW} onOpen={() => {}} onHandToBrain={() => {}} />
+        <I18nextProvider i18n={i18n}>
+          <RadarHomeList cards={[]} now={NOW} onOpen={() => {}} onHandToBrain={() => {}} />
+        </I18nextProvider>
       );
     });
-    expect(host.textContent).toContain('雷达还没有新消息');
+    expect(host.textContent).toContain('雷达还没连上，去监工看任务');
     expect(host.querySelectorAll('[data-radar-card]')).toHaveLength(0);
     await act(async () => root.unmount());
     host.remove();

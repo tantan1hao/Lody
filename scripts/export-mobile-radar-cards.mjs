@@ -166,10 +166,14 @@ function fromQueue(db, since, at) {
   let items;
   try {
     items = JSON.parse(row.value);
-  } catch {
-    return [];
+  } catch (error) {
+    throw new Error(
+      `radar queue is not valid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
-  if (!Array.isArray(items)) return [];
+  if (!Array.isArray(items)) {
+    throw new Error(`radar queue is not an array: ${items === null ? 'null' : typeof items}`);
+  }
   return items.flatMap((item, index) => {
     if (!item || typeof item !== 'object') return [];
     const notice = parseBossNotice(item.body);
