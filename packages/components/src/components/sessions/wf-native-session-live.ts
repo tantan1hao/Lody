@@ -127,7 +127,10 @@ function parseCodexRow(row: Record<string, unknown>): Array<Omit<NativeLiveEntry
   const payload = row.payload as Record<string, unknown>;
   if (payload.type === 'message') {
     if (payload.role !== 'user' && payload.role !== 'assistant') return [];
-    const text = contentText(payload.content);
+    const text =
+      payload.role === 'user'
+        ? contentText(withoutCodexInjectedParts(payload.content))
+        : contentText(payload.content);
     if (!text) return [];
     return [{ role: payload.role, text, toolName: null }];
   }
@@ -142,6 +145,31 @@ function parseCodexRow(row: Record<string, unknown>): Array<Omit<NativeLiveEntry
     return [{ role: 'tool', text, toolName: null }];
   }
   return [];
+}
+
+/**
+ * Codex stores context it injects itself (AGENTS.md, environment, sub-agent
+ * notices) as user-role rows. Nobody typed them, so they are not user speech.
+ */
+const CODEX_INJECTED_USER_TEXT =
+  /^(?:# AGENTS\.md instructions\b|<(?:INSTRUCTIONS|user_instructions|environment_context|subagent_notification|turn_aborted|user_shell_command|skills_instructions|permissions instructions|collaboration_mode|system-reminder)[\s>])/;
+
+export function isCodexInjectedUserText(text: string): boolean {
+  return CODEX_INJECTED_USER_TEXT.test(text.trimStart());
+}
+
+function withoutCodexInjectedParts(content: unknown): unknown {
+  if (typeof content === 'string') return isCodexInjectedUserText(content) ? '' : content;
+  if (!Array.isArray(content)) return content;
+  return content.filter((part) => {
+    const text =
+      typeof part === 'string'
+        ? part
+        : part && typeof part === 'object'
+          ? ((part as Record<string, unknown>).text ?? (part as Record<string, unknown>).content)
+          : null;
+    return typeof text !== 'string' || !isCodexInjectedUserText(text);
+  });
 }
 
 function parseGrokRow(row: Record<string, unknown>): Array<Omit<NativeLiveEntry, 'id'>> {
