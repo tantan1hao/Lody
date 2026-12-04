@@ -1,0 +1,82 @@
+[
+  {
+    "id": 12,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796350790.308979,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 配额重置后应复验本机读数（匹配 9/10）\n轨道: 外网机会匹配\n截止: 2026-12-03 15:47\n建议: 复验任务执行机的配额读数。\n内部出处: bot:示例项目经理\n外部来源: 示例服务公告（截断"
+  },
+  {
+    "id": 11,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796350672.084394,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 状态索引可用 SQLite WAL 加速读取（匹配 9/10）\n轨道: 外网机会匹配\n建议: 对照文件存储和索引两条读取路径。\n内部出处: session:示例会话 (2026-12-02T11:35:00)\n外部来源: 示例工程博客"
+  },
+  {
+    "id": 10,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796275392.780389,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 流式客户端更新了空闲超时机制（匹配 8/10）\n轨道: 外网机会匹配\n建议: 先核对锁文件，再验证客户端收尾。"
+  },
+  {
+    "id": 9,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796275377.031117,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 候选全部冷却后默认暂停派发（匹配 9/10）\n轨道: 外网机会匹配\n建议: 验证默认策略和显式开关。\n内部出处: run:示例任务\n外部来源: 示例官方文档 | https://example.invalid/cooldowns"
+  },
+  {
+    "id": 8,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796177219.25739,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 时间线编辑器支持静帧时长（匹配 8/10）\n轨道: 外网机会匹配\n截止: 无报名截止\n建议: 按静帧时长排入时间线。\n内部出处: workspace:示例项目\n外部来源: 示例发行记录 | https://example.invalid/releases\n汇报要求：用简短文字报告结论与来源。"
+  },
+  {
+    "id": 7,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796177197.050816,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 解析器更新了拼接表达式处理（匹配 9/10）\n轨道: 外网机会匹配\n建议: 在测试输入上复验拼接节点。\n内部出处: run:示例验收\n外部来源: 示例发布说明 | https://example.invalid/parser\n汇报要求：用简短文字报告结论与来源。"
+  },
+  {
+    "id": 6,
+    "track": "track_a",
+    "urgent": 1,
+    "sent_at": 1796091528.382358,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 短片征集仍开放且时长符合要求（匹配 8/10）\n轨道: 外网机会匹配\n截止: 2026-12-02\n建议: 完成试映和字幕复核后再准备投稿。\n内部出处: workspace:示例短片\n外部来源: 示例电影节官网 | https://example.invalid/festival\n汇报要求：用简短文字报告结论与来源。"
+  },
+  {
+    "id": 5,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796091361.620173,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 桌面工具升级后需要重新检查权限（匹配 8/10）\n轨道: 外网机会匹配\n建议: 在固定安装路径下验证权限提示。\n内部出处: session:示例会话 (2026-11-30T08:24:00)\n外"
+  },
+  {
+    "id": 4,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796031305.981313,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 幻灯片时间线的尾帧应显式列出（匹配 9/10）\n轨道: 外网机会匹配\n截止: 无报名截止\n建议: 按示例复验末帧时长。\n内部出处: workspace:示例时间线\n外部来源: 示例幻灯片文档（截"
+  },
+  {
+    "id": 3,
+    "track": "track_a",
+    "urgent": 0,
+    "sent_at": 1796031283.302397,
+    "destination": "bot-1",
+    "message_preview": "[主动雷达] 字幕工具支持批量导出（匹配 8/10）\n轨道: 外网机会匹配\n截止: 无报名截止\n建议: 只在样片上试跑批量导出。\n内部出处: workspace:示例字幕\n外部来源: 示例包文档 | htt"
+  }
+]

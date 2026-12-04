@@ -126,6 +126,34 @@ export function parseBossNotice(body) {
   };
 }
 
+function parseProactiveNotice(body) {
+  const [header, ...lines] = String(body ?? '')
+    .trim()
+    .split('\n');
+  const title = /^\[主动雷达\]\s*(.+)$/u.exec(header)?.[1];
+  if (!title || SECRET.test(body)) return null;
+
+  const fields = new Map();
+  for (const line of lines) {
+    const field = /^\s*(轨道|建议|内部出处|外部来源|关联出处)[:：]\s*(.*?)\s*$/u.exec(line);
+    if (field) fields.set(field[1], field[2]);
+  }
+  const action = clip(title.replace(/\s*[（(]匹配\s+\d+\/10[）)]\s*$/u, ''), 160);
+  const track = fields.get('轨道');
+  if (!action || !track || !fields.get('建议')) return null;
+
+  const [source, link] = (fields.get('外部来源') || fields.get('关联出处') || '').split('|');
+  const where = clip(fields.get('内部出处') || track, 40);
+  const url = publicSource(link);
+  return {
+    action,
+    who: clip(source, 40),
+    where,
+    url,
+    sourceKind: source ? 'doc' : sourceKind(where),
+  };
+}
+
 function cardFromNotice(id, notice, sentAt, lane, timeKnown) {
   return {
     id,
@@ -141,22 +169,36 @@ function cardFromNotice(id, notice, sentAt, lane, timeKnown) {
 }
 
 function fromDeliveries(db, since) {
-  if (!tableExists(db, 'deliveries') || !hasColumn(db, 'deliveries', 'message_preview')) return [];
+  const cards = [];
+  let skipped = 0;
+  if (!tableExists(db, 'deliveries') || !hasColumn(db, 'deliveries', 'message_preview'))
+    return { cards, skipped };
+  const urgent = hasColumn(db, 'deliveries', 'urgent') ? 'urgent' : 'NULL AS urgent';
   const rows = db
     .prepare(
       `
-      SELECT id, sent_at, message_preview
+      SELECT id, sent_at, message_preview, ${urgent}
       FROM deliveries
       WHERE sent_at >= ?
       ORDER BY sent_at DESC, id DESC
     `
     )
     .all(since);
-  return rows.flatMap((row) => {
-    const notice = parseBossNotice(row.message_preview);
-    if (!notice) return [];
-    return [cardFromNotice(`d:${row.id}`, notice, row.sent_at, 'now', true)];
-  });
+  for (const row of rows) {
+    const proactive = String(row.message_preview ?? '')
+      .trimStart()
+      .startsWith('[主动雷达]');
+    const notice = proactive
+      ? parseProactiveNotice(row.message_preview)
+      : parseBossNotice(row.message_preview);
+    if (!notice) {
+      skipped += 1;
+      continue;
+    }
+    const lane = proactive && row.urgent === 0 ? 'digest' : 'now';
+    cards.push(cardFromNotice(`d:${row.id}`, notice, row.sent_at, lane, true));
+  }
+  return { cards, skipped };
 }
 
 function fromQueue(db, since, at) {
@@ -353,8 +395,9 @@ export function readRadarCards(databasePath, at = Date.now(), options = {}) {
   const db = new DatabaseSync(databasePath, { readOnly: true });
   try {
     const since = at / 1000 - WINDOW_SEC;
+    const deliveries = fromDeliveries(db, since);
     const byId = new Map();
-    for (const card of [...fromQueue(db, since, at), ...fromDeliveries(db, since)]) {
+    for (const card of [...fromQueue(db, since, at), ...deliveries.cards]) {
       if (!byId.has(card.id)) byId.set(card.id, card);
     }
     let cards = [...byId.values()];
@@ -373,7 +416,9 @@ export function readRadarCards(databasePath, at = Date.now(), options = {}) {
       })
       .slice(0, LIMIT)
       .map(({ rank, ...card }) => card);
-    return { radarCards: { at, cards } };
+    const { skipped } = deliveries;
+    if (options.fetchDm && skipped) console.warn(JSON.stringify({ skipped }));
+    return { radarCards: { at, cards }, skipped };
   } finally {
     db.close();
   }
