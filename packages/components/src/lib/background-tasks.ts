@@ -17,7 +17,7 @@ import { SubagentTaskPayloadSchema, type SubagentTaskPayload } from '@lody/share
  *     after it ended (we cannot see whether the background process exited).
  */
 
-export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'unknown';
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
 export type BackgroundTaskKind = 'shell' | 'subagent' | 'scheduled';
 
 export type BackgroundTask = {
@@ -29,6 +29,7 @@ export type BackgroundTask = {
   rawStatus?: string;
   name: string;
   command?: string;
+  terminalOutput?: string;
   prompt?: string;
   description?: string;
   actor?: string;
@@ -66,13 +67,19 @@ type ToolCallRef = {
   status?: string;
   title?: string;
   toolName?: string;
+  terminalOutput?: string;
   rawInput: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
   meta?: Record<string, unknown>;
   entry: BackgroundTaskHistoryEntry;
 };
 
-const CHILD_SESSION_KEYS = ['sessionId', 'childSessionId', 'session_id', 'child_session_id'] as const;
+const CHILD_SESSION_KEYS = [
+  'sessionId',
+  'childSessionId',
+  'session_id',
+  'child_session_id',
+] as const;
 
 /** Read a child-session id from a Claude ACP task payload or its `_meta.lody.task` mirror. */
 export function readChildSessionId(value: unknown): string | undefined {
@@ -204,11 +211,22 @@ export function collectBackgroundTasks(
       if (item.type === 'tool_call') {
         const toolCallId = asString(item.toolCallId);
         if (!toolCallId) continue;
+        const terminalOutput = Array.isArray(item.content)
+          ? item.content
+              .flatMap((value: unknown) => {
+                const block = asRecord(value);
+                return block?.type === 'terminal_output' && typeof block.output === 'string'
+                  ? [block.output]
+                  : [];
+              })
+              .join('\n')
+          : undefined;
         toolCalls.set(toolCallId, {
           toolCallId,
           status: asString(item.status),
           title: asString(item.title),
           toolName: asString(item.toolName),
+          terminalOutput,
           rawInput: asRecord(item.rawInput) ?? {},
           rawOutput: asRecord(item.rawOutput),
           meta: asRecord(item._meta),
@@ -244,7 +262,10 @@ export function collectBackgroundTasks(
         : task.taskType === 'local_bash' || command !== undefined
           ? 'shell'
           : 'subagent';
-    const status = normalizeLifecycleStatus(task.status);
+    const status =
+      task.status === 'failed' && task.rawStatus?.toLowerCase() === 'stopped'
+        ? 'stopped'
+        : normalizeLifecycleStatus(task.status);
     const anchor = tool?.entry ?? entry;
     const startedAtMs =
       task.startedAtEpochSeconds !== undefined
@@ -273,6 +294,7 @@ export function collectBackgroundTasks(
         actor ??
         task.taskId,
       ...(command !== undefined ? { command } : {}),
+      terminalOutput: tool?.terminalOutput,
       ...(prompt !== undefined
         ? { prompt }
         : kind === 'subagent' && task.description
@@ -323,6 +345,7 @@ export function collectBackgroundTasks(
         actor ??
         tool.toolCallId,
       ...(command !== undefined ? { command } : {}),
+      terminalOutput: tool.terminalOutput,
       ...(prompt !== undefined ? { prompt } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(actor !== undefined ? { actor } : {}),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -8,6 +8,7 @@ import {
   Clock,
   CornerUpLeft,
   Loader2,
+  Square,
   SquareTerminal,
   X,
 } from 'lucide-react';
@@ -30,22 +31,27 @@ import { ScrollArea } from '@/ui/scroll-area';
  * commands, subagent dispatches) pulled from already-synced history. Pure view;
  * see `lib/background-tasks.ts` for which items count and how status is judged.
  */
-export function BackgroundTasksPanel({
+type BackgroundTasksPanelProps = {
+  sessionId: SessionId;
+  onJumpToHistory?: (historyId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
+  className?: string;
+};
+
+export function BackgroundTasksPanel(props: BackgroundTasksPanelProps) {
+  const { doc } = useSessionDoc(props.sessionId);
+  const history = doc.history as unknown as readonly BackgroundTaskHistoryEntry[] | undefined;
+  return <BackgroundTasksView {...props} history={history} />;
+}
+
+export function BackgroundTasksView({
   sessionId,
   onJumpToHistory,
   onOpenSession,
   className,
-}: {
-  sessionId: SessionId;
-  /** Called after the jump request fires (mobile closes its drawer here). */
-  onJumpToHistory?: (historyId: string) => void;
-  /** Open the child session named by the task's Claude ACP metadata. */
-  onOpenSession?: (sessionId: string) => void;
-  className?: string;
-}) {
+  history,
+}: BackgroundTasksPanelProps & { history?: readonly BackgroundTaskHistoryEntry[] }) {
   const { t } = useTranslation();
-  const { doc } = useSessionDoc(sessionId);
-  const history = doc.history as unknown as readonly BackgroundTaskHistoryEntry[] | undefined;
   const tasks = useMemo(() => collectBackgroundTasks(history ?? []), [history]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const hasRunning = tasks.some((task) => task.status === 'running');
@@ -70,9 +76,20 @@ export function BackgroundTasksPanel({
     setSelectedId(task.id);
   };
 
+  const renderTask = (task: BackgroundTask) => (
+    <TaskRow
+      key={task.id}
+      task={task}
+      nowMs={nowMs}
+      onOpen={() => openTask(task)}
+      onShowDetails={task.sessionId && onOpenSession ? () => setSelectedId(task.id) : undefined}
+    />
+  );
+
   if (selected) {
     return (
       <BackgroundTaskDetail
+        key={selected.id}
         task={selected}
         nowMs={nowMs}
         onBack={() => setSelectedId(null)}
@@ -96,9 +113,7 @@ export function BackgroundTasksPanel({
               count: running.length,
             })}
           >
-            {running.map((task) => (
-              <TaskRow key={task.id} task={task} nowMs={nowMs} onOpen={() => openTask(task)} />
-            ))}
+            {running.map(renderTask)}
           </TaskGroup>
         ) : null}
         {finished.length > 0 ? (
@@ -107,9 +122,7 @@ export function BackgroundTasksPanel({
               count: finished.length,
             })}
           >
-            {finished.map((task) => (
-              <TaskRow key={task.id} task={task} nowMs={nowMs} onOpen={() => openTask(task)} />
-            ))}
+            {finished.map(renderTask)}
           </TaskGroup>
         ) : null}
       </div>
@@ -145,6 +158,8 @@ function StatusIcon({ status }: { status: BackgroundTask['status'] }) {
       return <Check className="h-3.5 w-3.5 shrink-0 text-status-success" />;
     case 'failed':
       return <X className="h-3.5 w-3.5 shrink-0 text-status-danger" />;
+    case 'stopped':
+      return <Square className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
     case 'unknown':
       return <CircleHelp className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />;
   }
@@ -158,14 +173,20 @@ function KindIcon({ kind }: { kind: BackgroundTask['kind'] }) {
 
 function useStatusLabel() {
   const { t } = useTranslation();
-  return (status: BackgroundTask['status']) =>
-    status === 'running'
-      ? t('sessions.backgroundTasks.status.running', 'Running')
-      : status === 'completed'
-        ? t('sessions.backgroundTasks.status.completed', 'Completed')
-        : status === 'failed'
-          ? t('sessions.backgroundTasks.status.failed', 'Failed')
-          : t('sessions.backgroundTasks.status.unknown', 'Unknown');
+  return (status: BackgroundTask['status']) => {
+    switch (status) {
+      case 'running':
+        return t('sessions.backgroundTasks.status.running', 'Running');
+      case 'completed':
+        return t('sessions.backgroundTasks.status.completed', 'Completed');
+      case 'failed':
+        return t('sessions.backgroundTasks.status.failed', 'Failed');
+      case 'stopped':
+        return t('sessions.backgroundTasks.status.stopped', 'Stopped');
+      case 'unknown':
+        return t('sessions.backgroundTasks.status.unknown', 'Unknown');
+    }
+  };
 }
 
 function formatClock(ms: number | undefined): string {
@@ -184,33 +205,43 @@ function TaskRow({
   task,
   nowMs,
   onOpen,
+  onShowDetails,
 }: {
   task: BackgroundTask;
   nowMs: number;
   onOpen: () => void;
+  onShowDetails?: () => void;
 }) {
+  const { t } = useTranslation();
   const statusLabel = useStatusLabel();
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover hover:text-hover-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
-    >
-      <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-tight">
-        <StatusIcon status={task.status} />
-        <KindIcon kind={task.kind} />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={task.name}>
-          {task.name}
-        </span>
-      </div>
-      <div className="flex items-center gap-2 pl-10 text-[11px] tabular-nums text-muted-foreground">
-        <span className={cn(task.status === 'failed' && 'text-status-danger')}>
-          {statusLabel(task.status)}
-        </span>
-        <span>{formatClock(task.startedAtMs)}</span>
-        <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
-      </div>
-    </button>
+    <div className="flex min-w-0 items-center gap-1">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover hover:text-hover-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-tight">
+          <StatusIcon status={task.status} />
+          <KindIcon kind={task.kind} />
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={task.name}>
+            {task.name}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 pl-10 text-[11px] tabular-nums text-muted-foreground">
+          <span className={cn(task.status === 'failed' && 'text-status-danger')}>
+            {statusLabel(task.status)}
+          </span>
+          <span>{formatClock(task.startedAtMs)}</span>
+          <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
+        </div>
+      </button>
+      {onShowDetails ? (
+        <Button type="button" size="sm" variant="ghost" onClick={onShowDetails}>
+          {t('sessions.backgroundTasks.details', 'Details')}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -248,6 +279,22 @@ function BackgroundTaskDetail({
   if (task.usage?.totalTokens !== undefined) usageParts.push(`${task.usage.totalTokens} tokens`);
   if (task.usage?.toolUses !== undefined) usageParts.push(`${task.usage.toolUses} tools`);
   const body = task.command ?? task.prompt;
+  const terminal = useRef<HTMLPreElement>(null);
+  const followOutput = useRef(true);
+  const output = useMemo(
+    () =>
+      task.terminalOutput
+        ?.replace(/\r?\n$/, '')
+        .split(/\r?\n/)
+        .slice(-200)
+        .join('\n'),
+    [task.terminalOutput]
+  );
+
+  useEffect(() => {
+    const element = terminal.current;
+    if (element && followOutput.current) element.scrollTop = element.scrollHeight;
+  }, [output]);
 
   return (
     <div
@@ -310,6 +357,84 @@ function BackgroundTaskDetail({
               </span>
             </DetailField>
           </div>
+          <section className="min-w-0 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium">
+                {t('sessions.backgroundTasks.output.title', 'Terminal output')}
+              </h3>
+              {output ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const element = terminal.current;
+                    if (element) element.scrollTop = element.scrollHeight;
+                    followOutput.current = true;
+                  }}
+                >
+                  {t('sessions.backgroundTasks.output.bottom', 'Scroll to bottom')}
+                </Button>
+              ) : null}
+            </div>
+            {output ? (
+              <pre
+                ref={terminal}
+                data-task-output
+                tabIndex={0}
+                className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-2 font-mono text-xs"
+                onScroll={(event) => {
+                  const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+                  followOutput.current = scrollHeight - scrollTop - clientHeight < 8;
+                }}
+              >
+                {output}
+              </pre>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {t('sessions.backgroundTasks.output.empty', 'This task has no readable output')}
+                {' · '}
+                {t(
+                  'sessions.backgroundTasks.output.unavailable',
+                  'This session has not published a readable output source for the task.'
+                )}
+              </p>
+            )}
+          </section>
+          {task.status === 'running' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" disabled>
+                {t('sessions.backgroundTasks.stop', 'Stop')}
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'sessions.backgroundTasks.stopUnavailable',
+                  'This session does not expose a task stop command.'
+                )}
+              </p>
+            </div>
+          ) : null}
+          {task.kind === 'subagent' ? (
+            <div className="min-w-0 space-y-2">
+              <label className="block text-sm font-medium">
+                {t('sessions.backgroundTasks.message.label', 'Message to subagent')}
+                <textarea
+                  disabled
+                  rows={2}
+                  className="mt-1 block w-full rounded-md border border-border bg-muted p-2 text-sm"
+                />
+              </label>
+              <Button type="button" variant="outline" size="sm" disabled>
+                {t('sessions.backgroundTasks.message.send', 'Send')}
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'sessions.backgroundTasks.message.unavailable',
+                  'This session does not expose direct subagent messaging.'
+                )}
+              </p>
+            </div>
+          ) : null}
           {body ? (
             <DetailField
               label={
