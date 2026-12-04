@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState, type DragEvent } from 'react';
-import { atom, useAtomValue, useSetAtom } from 'jotai';
-import { selectAtom } from 'jotai/utils';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { Brain, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
@@ -296,29 +295,6 @@ const InlineWfMentionCard = ({
   );
 };
 
-const sessionsByWfCardAtom = atom((get) => {
-  const grouped = new Map<string, SessionMeta[]>();
-  for (const session of Object.values(get(sessionMetaCacheAtom))) {
-    const id = session.wf?.card;
-    if (typeof id !== 'string') continue;
-    const key = id.trim().toLowerCase();
-    const group = grouped.get(key);
-    if (group) group.push(session);
-    else grouped.set(key, [session]);
-  }
-  return grouped;
-});
-
-const selectSessionsForWfCards = (cardIds: readonly string[]) =>
-  selectAtom(
-    sessionsByWfCardAtom,
-    (groups) => cardIds.flatMap((id) => groups.get(id.trim().toLowerCase()) ?? []),
-    (previous, next) =>
-      previous.length === next.length && previous.every((session, index) => session === next[index])
-  );
-
-const mainBrainMentionTargetAtom = atom((get) => get(resolvedMainBrainSessionAtom)?.id ?? null);
-
 const AssistantWfCardMentionsInner = ({
   cardIds,
   onOpenSession,
@@ -328,11 +304,14 @@ const AssistantWfCardMentionsInner = ({
   onOpenSession?: (target: SessionNavigationTarget) => void;
   className?: string;
 }) => {
+  const sessionMetaCache = useAtomValue(sessionMetaCacheAtom);
   const machineMetaCache = useAtomValue(machineMetaCacheAtom);
-  const mainBrainSessionId = useAtomValue(mainBrainMentionTargetAtom);
+  const savedMainBrainId = useAtomValue(mainBrainSessionIdAtom);
 
-  const sessionsAtom = useMemo(() => selectSessionsForWfCards(cardIds), [cardIds]);
-  const sessions = useAtomValue(sessionsAtom);
+  const allSessions = useMemo(
+    () => Object.values(sessionMetaCache) as SessionMeta[],
+    [sessionMetaCache]
+  );
   const boardCards = useMemo(
     () => collectMachineBoardCards(machineMetaCache as Record<string, unknown>),
     [machineMetaCache]
@@ -348,25 +327,24 @@ const AssistantWfCardMentionsInner = ({
     () =>
       resolveMentionedWfCards({
         cardIds,
-        sessions,
+        sessions: allSessions,
         boardCards,
       }),
-    [sessions, boardCards, cardIds]
+    [allSessions, boardCards, cardIds]
   );
-  const verdictIds = useMemo(
-    () =>
-      mentions
-        .map((item) => item.wf.verdictCard?.trim())
-        .filter((id): id is string => Boolean(id)),
-    [mentions]
+  const mainBrainSession = useMemo(
+    () => resolveMainBrainSession(allSessions, savedMainBrainId),
+    [allSessions, savedMainBrainId]
   );
-  const verdictSessionsAtom = useMemo(() => selectSessionsForWfCards(verdictIds), [verdictIds]);
-  const verdictSessions = useAtomValue(verdictSessionsAtom);
+
   const verdictSessionMap = useMemo(() => {
+    const verdictIds = mentions
+      .map((item) => item.wf.verdictCard?.trim())
+      .filter((id): id is string => Boolean(id));
     if (verdictIds.length === 0) return new Map<string, SessionId>();
     const resolvedVerdicts = resolveMentionedWfCards({
       cardIds: verdictIds,
-      sessions: verdictSessions,
+      sessions: allSessions,
       boardCards,
     });
     const map = new Map<string, SessionId>();
@@ -376,7 +354,7 @@ const AssistantWfCardMentionsInner = ({
       }
     }
     return map;
-  }, [boardCards, verdictIds, verdictSessions]);
+  }, [allSessions, boardCards, mentions]);
 
   if (mentions.length === 0) {
     return null;
@@ -398,7 +376,7 @@ const AssistantWfCardMentionsInner = ({
             item={item}
             knownCards={knownCards}
             verdictSessionId={verdictSessionMap.get(verdictKey) ?? null}
-            mainBrainSessionId={mainBrainSessionId}
+            mainBrainSessionId={mainBrainSession?.id ?? null}
             onOpenSession={onOpenSession}
           />
         );

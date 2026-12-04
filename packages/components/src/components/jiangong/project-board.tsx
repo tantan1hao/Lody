@@ -49,7 +49,7 @@ import {
   type CardItem,
   type ProjectGroup,
 } from './jiangong-view';
-import { BrainLane, BrainLaneContent, BrainTaskCard } from './brain-lane';
+import { BrainLaneContent, BrainTaskCard } from './brain-lane';
 import { brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
 import { pruneArchived, useBoardArchive } from './board-archive';
