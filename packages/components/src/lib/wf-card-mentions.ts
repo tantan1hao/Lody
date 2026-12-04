@@ -1,6 +1,6 @@
 import type { SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
 
-import { collectAssistantMarkdownCardText } from './assistant-markdown.ts';
+import { collectAssistantMarkdownCardText } from './assistant-markdown';
 
 const WF_CARD_ID_REGEX = /\b([a-z][a-z0-9]{1,15}-\d{4}(?:-[a-z0-9]+)+)\b/gi;
 const CARD_ID_BEFORE = /[/.\:\\0-9a-z]/i;

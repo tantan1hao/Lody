@@ -1,5 +1,5 @@
-import { isRecognizedFilePath } from '../components/icons/file-icons/mappings.ts';
-import { parseMarkdownAgentFileHref } from './markdown-agent-file-link.ts';
+import { isRecognizedFilePath } from '../components/icons/file-icons/mappings';
+import { parseMarkdownAgentFileHref } from './markdown-agent-file-link';
 
 // Auto-detect bare file paths in agent Markdown (text nodes + inline code) and
 // turn them into the same clickable file chips that explicit `[text](path)`

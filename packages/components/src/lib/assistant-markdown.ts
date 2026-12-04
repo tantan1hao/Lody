@@ -2,8 +2,8 @@ import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 
-import { matchWholeFilePath, splitTextIntoFilePathSegments } from './linkify-file-paths.ts';
-import { remarkSingleDollarTextMath } from './markdown-single-dollar-math.ts';
+import { matchWholeFilePath, splitTextIntoFilePathSegments } from './linkify-file-paths';
+import { remarkSingleDollarTextMath } from './markdown-single-dollar-math';
 
 type MdastNode = {
   type: string;
