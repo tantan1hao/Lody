@@ -13,6 +13,9 @@ export type LodyConnectionUiState = 'online' | 'loading' | 'offline' | 'reconnec
 
 export const lodyControlConnectionStateAtom = atom<LodyControlConnectionState>('idle');
 
+/** Immediate workspace metadata readiness, including brief reconnects. */
+export const workspaceMetaReadyAtom = atom<boolean | null>(null);
+
 /**
  * Atom that tracks the browser's network status.
  * This provides a more immediate signal for offline detection than WebSocket state.

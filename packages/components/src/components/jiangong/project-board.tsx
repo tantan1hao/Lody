@@ -51,6 +51,7 @@ import {
 } from './jiangong-view';
 import { BrainLane, BrainLaneContent, BrainTaskCard } from './brain-lane';
 import { brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
+import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
 import { pruneArchived, useBoardArchive } from './board-archive';
 import {
   MobileJiangongCardList,
@@ -2078,6 +2079,7 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
 }
 
 export function JiangongView() {
+  const syncing = useAtomValue(boardSyncingAtom);
   const { projectGroups, holds, openSession } = useJiangong();
   const { t } = useTranslation();
   const location = useLocation({ select: (l) => ({ search: l.search, href: l.href }) });
@@ -2475,6 +2477,25 @@ export function JiangongView() {
     />
   );
 
+  const freshness = <BoardFreshness machines={Object.values(machines)} now={now.getTime()} />;
+  const goBack = () => {
+    if (!workspaceSlug) {
+      router.history.back();
+      return;
+    }
+    void router.navigate({
+      to: '/$workspaceName/chat',
+      params: { workspaceName: workspaceSlug },
+    });
+  };
+  if (syncing) {
+    return (
+      <section className="flex items-center gap-2 p-3 text-sm">
+        {isMobile ? <Button variant="ghost" onClick={goBack}>{t('common.back', 'Back')}</Button> : null}
+        <BoardSyncingText />
+      </section>
+    );
+  }
   if (isMobile) {
     return (
       <MobileJiangongScreen
@@ -2483,6 +2504,7 @@ export function JiangongView() {
         afterCards={!needsYouOnly && staleDays ? brainLane : null}
         archiveControls={
           <>
+            {freshness}
             <div className="flex shrink-0 items-center gap-1 border-b px-2">{archiveControls}</div>
             {!needsYouOnly ? archivePanel : null}
           </>
@@ -2496,16 +2518,7 @@ export function JiangongView() {
             <div className="py-1">{needsYouSummary}</div>
           </>
         }
-        onBack={() => {
-          if (!workspaceSlug) {
-            router.history.back();
-            return;
-          }
-          void router.navigate({
-            to: '/$workspaceName/chat',
-            params: { workspaceName: workspaceSlug },
-          });
-        }}
+        onBack={goBack}
         onOpen={openSession}
       >
         {needsYouList ?? visibleGroups.map((group) => {
@@ -2566,6 +2579,7 @@ export function JiangongView() {
       {projectTabs}
 
       <div className="ml-auto flex shrink-0 items-center gap-2.5">
+        {freshness}
         {archiveControls}
         <span className="hidden tabular-nums sm:inline">{totalRun} 在跑</span>
 
