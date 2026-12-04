@@ -74,6 +74,9 @@ import {
   type FilePreviewV3Request,
   type FilePreviewV3Response,
   SessionFileGetRequestSchema,
+  BackgroundTaskControlRequestSchema,
+  type BackgroundTaskControlRequest,
+  type BackgroundTaskControlResponse,
   sessionFileGetError,
   type SessionFileGetRequest,
   type SessionFileGetResponse,
@@ -132,6 +135,7 @@ const CONTROL_METHODS: ReadonlySet<string> = new Set([
   'session/cancel',
   'session/live-status',
   'session/steer',
+  'session/background-task-control',
   'session/terminate',
   'session/dispatch-turn',
   'session/prepare',
@@ -143,6 +147,9 @@ const REQUEST_LOOP_REPEAT_WARN_INTERVAL_MS = 30_000;
 const redactRpcRequestForLog = (raw: unknown): unknown => {
   if (typeof raw !== 'object' || raw === null) return raw;
   const request = raw as { method?: unknown; params?: unknown };
+  if (request.method === 'session/background-task-control') {
+    return { ...request, params: '[REDACTED]' };
+  }
   if (
     request.method !== 'machine/acp-authenticate' ||
     typeof request.params !== 'object' ||
@@ -347,6 +354,9 @@ type RpcServerDeps = {
   getSessionLiveStatus?: (args: {
     sessionId: SessionId;
   }) => Promise<LoroSessionLiveStatusRpcResponse>;
+  controlBackgroundTask?: (
+    request: BackgroundTaskControlRequest
+  ) => Promise<BackgroundTaskControlResponse>;
   steerSession?: (args: {
     sessionId: SessionId;
     expectedTurnId: string;
@@ -1410,6 +1420,19 @@ export class LoroStreamsMachineRpcServer {
           });
           return;
         }
+        case 'session/background-task-control': {
+          const decoded = await this.decryptCodeCollabV2RequestParams(request.params);
+          codeCollabOwnerSessionId = decoded.ownerSessionId;
+          const params = BackgroundTaskControlRequestSchema.parse(decoded.payload);
+          await this.verifyCodeCollabV2OwnerSession(decoded.ownerSessionId, params.sessionId);
+          const response: BackgroundTaskControlResponse = this.deps.controlBackgroundTask
+            ? await this.deps.controlBackgroundTask(params)
+            : { ok: false, error: 'Background task controls are unavailable on this machine.' };
+          await this.appendResultResponse(request.replyTo, request.id, request.method, response, {
+            codeCollabOwnerSessionId: decoded.ownerSessionId,
+          });
+          return;
+        }
         case 'session/file-get': {
           const decoded = await this.decryptCodeCollabV2RequestParams(request.params);
           codeCollabOwnerSessionId = decoded.ownerSessionId;
@@ -1609,6 +1632,7 @@ export class LoroStreamsMachineRpcServer {
       | SessionImageSendResponse
       | SessionImageGetResponse
       | SessionFileGetResponse
+      | BackgroundTaskControlResponse
       | SessionPreviewCreateResponse
       | SessionPreviewRevokeResponse
       | LocalProjectGitStateRpcResponse

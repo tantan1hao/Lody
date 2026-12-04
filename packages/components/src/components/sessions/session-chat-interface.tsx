@@ -48,6 +48,7 @@ import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
 import { getIpcServices } from '@/lib/electron-ipc-client';
 import { WfNativeSessionLiveList } from './wf-native-session-live-list';
 import { useWfNativeSessionLive } from './wf-native-session-live-view';
+import { wfNoticeText, wfSendToastLabel } from './wf-notice-text';
 import { isMac } from '@/lib/commands/platform';
 import { matchesKeyboardEvent, parseBinding } from '@/lib/commands/key-matcher';
 import { isSessionContextCompacting } from '@/lib/session-context-compaction';
@@ -334,21 +335,6 @@ import {
 } from '@/ui/alert-dialog';
 import { resolveSessionHtmlAttachmentAction } from './session-html-attachment-action';
 
-/** wf 会话聊天框上方的说明：长官在这里说的话去哪了。 */
-function wfNoticeText(wf: WfCardMeta): string {
-  const how =
-    wf.status === 'running'
-      ? '这张卡 wf 正在跑。你在这里说的话不直接发给模型：wf 先停稳，再带着你的原话接着做（半分钟内生效）。'
-      : '这是 wf 的卡。你在这里说的话交给 wf：带着你的原话接着做，做完照常验收、回传项目经理。';
-  const where =
-    wf.role === '写手'
-      ? '这里是写手会话，干活的是执行会话；你的话照样交给这张卡。'
-      : wf.role?.startsWith('分块')
-        ? '分块已经合回主卡，你的话交给主卡接着做。'
-        : '';
-  return [how, where, wf.noImport ?? ''].filter(Boolean).join(' ');
-}
-
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === 'string') return err;
@@ -433,7 +419,7 @@ import {
   getDurationSinceMs,
   getPerformanceNowMs,
 } from '@/lib/posthog-analytics';
-import { isAskUserQuestionPermissionMeta, type AnalyticsOutcome, type WfCardMeta } from '@lody/shared';
+import { isAskUserQuestionPermissionMeta, type AnalyticsOutcome } from '@lody/shared';
 import { collectPendingScheduledTasksFromHistory, type PendingScheduledTask } from '@lody/shared';
 import { buildAuthorFixPrompt } from '@lody/shared';
 import { ACP_PLAN_PERMISSION_MODE_ID } from '@lody/shared';
@@ -4045,7 +4031,7 @@ export const SessionChatInterface = memo(
           }
           return await sendWfCommand(
             session.machineId,
-            wfManaged.status === 'running' ? '停下按你的话改' : '交给 wf 接着做',
+            wfSendToastLabel(wfManaged),
             { action: 'redirect', card: wfManaged.card, text, from: 'chat' }
           );
         }
@@ -6051,6 +6037,15 @@ export const SessionChatInterface = memo(
           <div
             ref={setOutlineOverlayRoot}
             className="pointer-events-none absolute inset-0 @container"
+          />
+          {/* Same height as the floating conversation bar (`--conversation-top-inset`).
+              Latest-reply alignment reads this box only, so the outline mount above
+              is not treated as a covering header. */}
+          <div
+            data-conversation-header=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0"
+            style={{ height: 'var(--conversation-top-inset, 0px)' }}
           />
           {canHandlePageDrop && isVisible && (wfCardDropZone.isActive || Boolean(inFlightWfCard)) ? (
             <div

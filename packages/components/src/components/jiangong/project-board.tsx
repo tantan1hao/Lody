@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from '@tanstack/react-router';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   Archive,
@@ -19,12 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useTranslation } from 'react-i18next';
 import { getMachineRoomId, type WfCardMeta, type WfHoldInfo, type WfStepItem } from '@lody/shared';
 import { currentWorkspaceSlugAtom } from '@/atoms';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { sidebarCollapsedAtom } from '@/atoms/sidebar-state';
 import { useMainBrainSession } from '@/hooks/use-main-brain-session';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
 import {
   isStandaloneJiangongSearch,
@@ -43,11 +45,22 @@ import {
   buildWfCardDragPayload,
   flattenCards,
   hm,
-  useArchiveCards,
   useJiangong,
   type CardItem,
   type ProjectGroup,
 } from './jiangong-view';
+import { BrainLane, BrainLaneContent, BrainTaskCard } from './brain-lane';
+import { brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
+import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
+import { pruneArchived, useBoardArchive } from './board-archive';
+import { hasRecentWfOutput, isShelvedFailure } from './wf-card-activity';
+import {
+  MobileJiangongCardList,
+  MobileJiangongScreen,
+  type MobileJiangongCard,
+} from '../mobile/mobile-jiangong-screen';
+import { latestWfCards } from '../mobile/latest-wf-cards';
+import { mobileJiangongStatus } from '../mobile/mobile-patch-1202';
 
 /**
  * 监工看板 v3 — 并行 DAG 拓扑画布 + 固定右侧详情栏：
@@ -74,6 +87,125 @@ const DEFAULT_PROJECTS: Array<{ project: string; owner: string }> = [
   { project: '投顾', owner: '投顾项目助手' },
   { project: 'PDRS', owner: 'PDRS项目助手' },
 ];
+
+const ALL_PROJECTS = '__all__';
+const PROJECT_ACTIVITY_SECONDS = 7 * 86400;
+
+function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], nowSec: number, archived?: ReadonlySet<string>) {
+  const { t } = useTranslation();
+  const shelvedLabel = t('jiangong.shelved', 'Shelved');
+  const [selectedProject, setSelectedProject] = useState(ALL_PROJECTS);
+  const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set());
+
+  const allGroups = useMemo(() => {
+    const holdByProject = new Map(holds.map((hold) => [hold.project.trim().toLowerCase(), hold]));
+    const have = new Set(projectGroups.map((group) => group.project.toLowerCase()));
+    const extra = DEFAULT_PROJECTS.filter((group) => !have.has(group.project.toLowerCase())).map((group) => ({
+      ...group,
+      cards: [],
+    }));
+
+    function withOutputStatus(card: CardItem): CardItem {
+      const children = card.children.map(withOutputStatus);
+      if (!card.running || hasRecentWfOutput(card.main.wf.lastOutputAt, nowSec)) {
+        return { ...card, children };
+      }
+      return {
+        ...card,
+        children,
+        running: false,
+        tone: 'off',
+        main: { ...card.main, wf: { ...card.main.wf, label: shelvedLabel } },
+      };
+    }
+
+    return [...projectGroups, ...extra]
+      .map((group) => {
+        const cards = group.cards.map(withOutputStatus);
+        const flat = flattenCards(cards).filter((card) => !card.main.wf.stub && !archived?.has(card.card));
+        const running = flat.filter((card) => card.running).length;
+        const latest = flat.reduce((time, card) => Math.max(time, card.updatedAt), 0);
+        const hold = holdByProject.get(group.project.toLowerCase());
+        const inactive = latest < nowSec - PROJECT_ACTIVITY_SECONDS;
+        const active = running > 0 || flat.some((card) => card.tone === 'wait' || card.tone === 'run');
+        const rank = hold ? 4 : flat.length === 0 ? 3 : active ? 0 : inactive ? 2 : 1;
+        return { ...group, cards, flat, running, latest, hold, rank };
+      })
+      .sort((a, b) => a.rank - b.rank || b.running - a.running || b.latest - a.latest);
+  }, [projectGroups, holds, nowSec, archived, shelvedLabel]);
+
+  const visibleGroups = useMemo(() => {
+    const all = selectedProject === ALL_PROJECTS;
+    return allGroups
+      .filter((group) => all || group.project === selectedProject)
+      .map((group) => ({
+        ...group,
+        showHistory: group.rank > 0,
+        collapsed: all && (group.hold || (group.rank >= 2 && group.cards.length > 0))
+          ? !expandedProjects.has(group.project)
+          : undefined,
+      }));
+  }, [allGroups, expandedProjects, selectedProject]);
+
+  function toggleProject(project: string) {
+    setExpandedProjects((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(project)) next.add(project);
+      return next;
+    });
+  }
+
+  return { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject };
+}
+
+function ProjectTabs({
+  groups,
+  selected,
+  onSelect,
+  lookCounts,
+}: {
+  groups: ReturnType<typeof useBoardProjects>['allGroups'];
+  selected: string;
+  onSelect: (project: string) => void;
+  lookCounts?: ReadonlyMap<string, number>;
+}) {
+  const { t } = useTranslation();
+  const tabClass = (project: string) =>
+    cn(
+      'flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[13px] transition-colors',
+      selected === project ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover hover:text-foreground'
+    );
+  return (
+    <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <button
+        type="button"
+        aria-pressed={selected === ALL_PROJECTS}
+        className={tabClass(ALL_PROJECTS)}
+        onClick={() => onSelect(ALL_PROJECTS)}
+      >
+        {t('mobile.filterDrawer.allLabel', '全部')}
+      </button>
+      {groups.map((group) => {
+        const look = lookCounts?.get(group.project) ?? 0;
+        return (
+          <button
+            key={group.project}
+            type="button"
+            aria-pressed={selected === group.project}
+            className={tabClass(group.project)}
+            onClick={() => onSelect(group.project)}
+          >
+            <span>{group.project}</span>
+            {group.hold ? <span className="text-[11px] opacity-65">{t('jiangong.pausedShort', '停')}</span> : null}
+            {look || group.running ? (
+              <span className={cn('text-[11px] tabular-nums', look ? RED_TEXT : 'opacity-75')}>{look || group.running}</span>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 const RED_TEXT = 'text-status-fail';
 const RUN_TEXT = 'text-status-running';
@@ -151,7 +283,16 @@ type GraphEdge = {
   critical: boolean;
 };
 
+type BoardEntry = {
+  project: string;
+  owner: string;
+  cards: CardItem[];
+  showHistory: boolean;
+  collapsed?: boolean;
+};
+
 type PmNode = {
+  collapsed?: boolean;
   id: string;
   project: string;
   owner: string;
@@ -278,9 +419,10 @@ function cardDur(c: CardItem, nowSec: number): number | undefined {
 function cardCritical(c: CardItem, nowSec: number): string {
   const w = wfOf(c);
   if (w.stub) return '';
+  if (w.status === 'running' && w.lastOutputAt && nowSec - w.lastOutputAt >= 20 * 60) {
+    return `已 ${fmtDur(nowSec - w.lastOutputAt)} 无新输出`;
+  }
   if (c.running) {
-    const idle = w.lastOutputAt ? Math.max(0, nowSec - w.lastOutputAt) : 0;
-    if (idle >= 20 * 60) return `已 ${fmtDur(idle)} 无新输出`;
     const dur = cardDur(c, nowSec) ?? 0;
     if (w.expectMin && dur > w.expectMin * 60) return `超预计 ${w.expectMin}m`;
     return '';
@@ -292,6 +434,50 @@ function cardCritical(c: CardItem, nowSec: number): string {
     return w.detail || w.label || w.status || '异常';
   }
   return '';
+}
+
+function needsYouCards(
+  groups: ReturnType<typeof useBoardProjects>['allGroups'],
+  archived: ReadonlySet<string>,
+  nowSec: number
+) {
+  const rows = groups.flatMap((group) =>
+    flattenCards(group.cards).filter((item) => !item.main.wf.stub).map((item) => ({
+      id: item.card,
+      of: item.main.wf.of || item.main.wf.from,
+      item,
+      group,
+    }))
+  );
+  return latestWfCards(rows, (row) => row.item.updatedAt).filter(({ group, item }) => {
+    const { status, label, autoFix, unverified } = item.main.wf;
+    const activity = Math.max(item.updatedAt, item.main.wf.lastOutputAt ?? 0);
+    if (archived.has(item.card) || group.hold || item.running ||
+      isShelvedFailure(item.main.wf, activity, nowSec)) return false;
+    if ((status === 'needs_input' || status === 'waiting') && item.tone === 'wait') return true;
+    if (item.updatedAt < nowSec - 86400 || item.tone !== 'bad' || unverified || autoFix === 'done') {
+      return false;
+    }
+    return status === 'fail' || status === 'failed' || status === 'review_fail' ||
+      (status === 'pass' && label === '验收没过');
+  });
+}
+
+function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCard {
+  const raw = item.main.wf.label || item.main.wf.status || '';
+  return {
+    id: item.card,
+    cardId: item.card,
+    of: item.main.wf.of,
+    project,
+    title: item.main.wf.title || item.main.wf.goal || item.card,
+    status: item.main.wf.status === 'running' && !item.running
+      ? raw
+      : raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),
+    tone: item.tone,
+    updatedAt: item.updatedAt > 0 ? item.updatedAt : undefined,
+    sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
+  };
 }
 
 function cardBadge(c: CardItem): { label: string; isRed: boolean; isRun: boolean; isOk: boolean } {
@@ -447,10 +633,10 @@ function BreathingDot({ size = 'md', className }: { size?: 'sm' | 'md'; classNam
  * 两层「项目大步骤 → 模块框（收纳多轮迭代施工卡与验收）」布局引擎：
  * - 第一层（纵向从上到下）：4–6 个项目大步骤（第 1 步 → … → 最底部最新一步）
  * - 第二层（同一步内横向并排）：每个子模块框代表一条完整功能模块（自动收纳该模块下的 N 轮 from 迭代施工卡 + 独立验收卡）
- * - 自动过滤 > 4 天前无近期下游的孤立僵尸旧卡（如 11-12 残余卡），不让旧残余抢占「第 1 步」
+ * - 活跃项目保留近期、在跑及当前会话的卡，展开沉寂项目时展示历史。
  */
 function layoutDAG(
-  entries: Array<{ project: string; owner: string; cards: CardItem[] }>,
+  entries: BoardEntry[],
   nowSec: number,
   compactDone: boolean,
   selectedNodeId: string | null,
@@ -468,6 +654,24 @@ function layoutDAG(
   let laneIdx = 0;
 
   for (const entry of entries) {
+    const pmId = `__pm__:${entry.project}`;
+    if (entry.collapsed || (entry.showHistory && entry.cards.length === 0)) {
+      pmNodes.push({
+        id: pmId,
+        project: entry.project,
+        owner: entry.owner,
+        collapsed: entry.collapsed,
+        x: PAD_X,
+        y: cursorY,
+        w: STEP_RAIL_W + NODE_W,
+        h: PM_H,
+        runCount: 0,
+        lookCount: 0,
+        totalCount: 0,
+      });
+      cursorY += PM_H + PROJ_GAP;
+      continue;
+    }
     const rawAll: CardItem[] = [];
     const rawById = new Map<string, CardItem>();
     for (const c of flattenCards(entry.cards)) {
@@ -478,19 +682,11 @@ function layoutDAG(
     if (rawAll.length === 0) continue;
 
     const cardTs = (c: CardItem) => wfOf(c).startedAt || c.updatedAt;
-    const recentCutoff = nowSec - 4 * 86400;
-    // 过滤超过 4 天且无近期活跃下游的陈旧孤立卡（如 11-12 的僵尸卡），但眼前正在查看的会话所在卡一律保留
-    const activeSet = new Set<string>();
-    for (const c of rawAll) {
+    const recentCutoff = nowSec - PROJECT_ACTIVITY_SECONDS;
+    const allCards = entry.showHistory ? rawAll : rawAll.filter((c) => {
       const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
-      if (c.running || c.updatedAt >= recentCutoff || isCur) activeSet.add(c.card);
-    }
-    // 只保留 4 天内的活跃卡（或当前正在查看的卡）
-    const allCards = rawAll.filter((c) => {
-      if (!activeSet.has(c.card)) return false;
-      const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
-      if (/-(1112|1113|1114|1115|1116)-/.test(c.card) && !c.running && !isCur) return false;
-      return true;
+      if (wfOf(c).status === 'running' || c.tone === 'wait' || isCur) return true;
+      return c.updatedAt >= recentCutoff && !/-(1112|1113|1114|1115|1116)-/.test(c.card);
     });
     const allById = new Map<string, CardItem>(allCards.map((c) => [c.card, c]));
     if (allCards.length === 0) continue;
@@ -816,7 +1012,6 @@ function layoutDAG(
       return sa.runRank - sb.runRank || sa.stableNum - sb.stableNum || sb.maxUp - sa.maxUp;
     });
 
-    const pmId = `__pm__:${entry.project}`;
     const pmY = cursorY;
     cursorY += PM_H + 14;
 
@@ -991,6 +1186,7 @@ function layoutDAG(
 
     pmNodes.push({
       id: pmId,
+      collapsed: entry.collapsed,
       project: entry.project,
       owner: entry.owner,
       x: PAD_X,
@@ -1151,6 +1347,7 @@ function NodeInspector({
   onSendToMainBrain,
   send,
   archiveOne,
+  canArchive,
   fallbackMachine,
 }: {
   card: CardItem;
@@ -1164,9 +1361,11 @@ function NodeInspector({
   onSendToMainBrain?: (card: CardItem, project: string) => void;
   send: ReturnType<typeof useSendCommand>;
   archiveOne: (card: CardItem) => void;
+  canArchive: (id: string) => boolean;
   fallbackMachine?: string;
 }) {
   const [saying, setSaying] = useState(false);
+  const { t } = useTranslation();
   const w = wfOf(card);
   const badge = cardBadge(card);
   const red = cardCritical(card, nowSec);
@@ -1255,9 +1454,11 @@ function NodeInspector({
                 <Button variant="outline" size="sm" className="h-7 rounded-lg px-2.5 text-xs" onClick={() => setSaying((v) => !v)}>
                   续跑
                 </Button>
-                <Button variant="ghost" size="sm" className="h-7 gap-1 rounded-lg px-2 text-xs text-muted-foreground" onClick={() => archiveOne(card)}>
-                  <Archive className="h-3 w-3" />收起
-                </Button>
+                {canArchive(card.card) ? (
+                  <Button variant="ghost" size="sm" className="h-7 gap-1 rounded-lg px-2 text-xs text-muted-foreground" onClick={() => archiveOne(card)}>
+                    <Archive className="h-3 w-3" />{t('jiangong.archiveCard', '归档')}
+                  </Button>
+                ) : null}
               </>
             )}
           </div>
@@ -1391,6 +1592,11 @@ function NodeInspector({
                           <div className={cn('mt-0.5 text-[11px] leading-snug', RED_TEXT)}>{rRed}</div>
                         ) : null}
                       </div>
+                      {canArchive(rv.card) ? (
+                        <Button variant="ghost" size="sm" onClick={() => archiveOne(rv)}>
+                          {t('jiangong.archiveCard', '归档')}
+                        </Button>
+                      ) : null}
                       {rMain ? (
                         <button
                           type="button"
@@ -1424,6 +1630,11 @@ function NodeInspector({
                       <span className="font-medium text-muted-foreground">{rb.label}</span>
                       <span className="font-mono text-[11px] text-muted-foreground/80">{rt.card}</span>
                       <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">{hm(rt.updatedAt, now)}</span>
+                      {canArchive(rt.card) ? (
+                        <Button variant="ghost" size="sm" onClick={() => archiveOne(rt)}>
+                          {t('jiangong.archiveCard', '归档')}
+                        </Button>
+                      ) : null}
                     </div>
                     {rRed ? <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{rRed}</div> : null}
                   </div>
@@ -1475,7 +1686,8 @@ function NodeInspector({
 }
 
 export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: string | null }) {
-  const { projectGroups, openSession } = useJiangong();
+  const { projectGroups, holds, openSession } = useJiangong();
+  const { t } = useTranslation();
   const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
   const { openMainBrain } = useMainBrainSession();
   const handleSendToMainBrain = useCallback(
@@ -1485,7 +1697,6 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
     },
     [openMainBrain, setPendingMainBrainCardDrop]
   );
-  const [selectedProject, setSelectedProject] = useState<string>('__all__');
   const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
   const [tick, setTick] = useState(0);
@@ -1495,51 +1706,21 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
   }, []);
   const nowSec = useMemo(() => Math.floor(Date.now() / 1000), [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const allGroups = useMemo(() => {
-    const have = new Set(projectGroups.map((g) => g.project.toLowerCase()));
-    const extra: ProjectGroup[] = DEFAULT_PROJECTS.filter((d) => !have.has(d.project.toLowerCase())).map((d) => ({
-      project: d.project,
-      owner: d.owner,
-      cards: [],
-      running: 0,
-      waiting: 0,
-      bad: 0,
-      warn: 0,
-      cbFail: 0,
-    }));
-    return [...projectGroups, ...extra];
-  }, [projectGroups]);
-
-  const entries = useMemo(() => {
-    const list = selectedProject === '__all__' ? allGroups : allGroups.filter((g) => g.project === selectedProject);
-    return list.filter((g) => g.cards.length > 0).map((g) => ({ project: g.project, owner: g.owner, cards: g.cards }));
-  }, [allGroups, selectedProject]);
+  const { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject } =
+    useBoardProjects(projectGroups, holds, nowSec);
 
   const layout = useMemo(
-    () => layoutDAG(entries, nowSec, true, expandedNodeId, currentSessionId),
-    [entries, nowSec, expandedNodeId, currentSessionId]
+    () => layoutDAG(visibleGroups, nowSec, true, expandedNodeId, currentSessionId),
+    [visibleGroups, nowSec, expandedNodeId, currentSessionId]
   );
 
-  // 切换眼前会话时：若该会话属于某个项目且当前筛选不在该项目，自动切回该项目或全部；并自动置顶 + 立刻滚到眼前无需手滑
+  const currentProject = currentSessionId
+    ? allGroups.find((group) => group.flat.some((card) => card.sessionIds.includes(currentSessionId)))?.project
+    : undefined;
   useEffect(() => {
-    if (!currentSessionId) return;
-    if (selectedProject !== '__all__') {
-      const inSelected = allGroups
-        .filter((g) => g.project === selectedProject)
-        .some((g) => flattenCards(g.cards).some((c) => c.sessionIds.includes(currentSessionId)));
-      if (!inSelected) {
-        const ownerProj = allGroups.find((g) => flattenCards(g.cards).some((c) => c.sessionIds.includes(currentSessionId)));
-        if (ownerProj) setSelectedProject(ownerProj.project);
-      }
-    }
-    const timer = setTimeout(() => {
-      const container = listContainerRef.current;
-      if (container) {
-        container.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    }, 40);
-    return () => clearTimeout(timer);
-  }, [currentSessionId, selectedProject, allGroups, layout.nodes.length]);
+    if (currentProject) setSelectedProject(currentProject);
+    if (currentSessionId && listContainerRef.current) listContainerRef.current.scrollTop = 0;
+  }, [currentSessionId, currentProject, setSelectedProject]);
 
   // 按项目 → 大任务 → 步骤（第 1 步 → 最新一步）分组，复刻新版画布结构
   const grouped = useMemo(() => {
@@ -1564,37 +1745,8 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background text-xs">
-      {/* 顶部项目筛选条 */}
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/50 bg-background/95 px-2.5 py-2">
-        <button
-          type="button"
-          onClick={() => setSelectedProject('__all__')}
-          className={cn(
-            'shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-            selectedProject === '__all__'
-              ? 'bg-foreground text-background'
-              : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground'
-          )}
-        >
-          全部
-        </button>
-        {allGroups.map((g) => {
-          const active = selectedProject === g.project;
-          return (
-            <button
-              key={g.project}
-              type="button"
-              onClick={() => setSelectedProject(g.project)}
-              className={cn(
-                'flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-                active ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground'
-              )}
-            >
-              <span>{g.project}</span>
-              {g.running > 0 ? <BreathingDot size="sm" /> : null}
-            </button>
-          );
-        })}
+      <div className="shrink-0 border-b border-border/50 bg-background/95 px-2.5 py-2">
+        <ProjectTabs groups={allGroups} selected={selectedProject} onSelect={setSelectedProject} />
       </div>
 
       {/* 主列表：按项目 → 任务 N → 第 1 步..第 K 步 */}
@@ -1603,20 +1755,9 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
           <div className="py-10 text-center text-[12px] text-muted-foreground">暂无在跑或需处理的任务</div>
         ) : null}
 
-        {[...layout.pmNodes]
-          .sort((a, b) => {
-            if (!currentSessionId) return 0;
-            const hasCur = (proj: string) =>
-              layout.nodes.some(
-                (n) =>
-                  n.project === proj &&
-                  (n.card.sessionIds.includes(currentSessionId) ||
-                    n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
-                    n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId)))
-              );
-            return (hasCur(b.project) ? 1 : 0) - (hasCur(a.project) ? 1 : 0);
-          })
-          .map((pm) => {
+        {layout.pmNodes.map((pm) => {
+          const Header = pm.collapsed === undefined ? 'div' : 'button';
+          const held = allGroups.find((group) => group.project === pm.project)?.hold;
           const isNodeCur = (n: GraphNode) =>
             Boolean(
               currentSessionId &&
@@ -1635,12 +1776,21 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
           return (
             <div key={pm.id} className="space-y-2.5">
               {/* 项目标题横幅 */}
-              <div className="flex items-center justify-between rounded-xl border border-border/55 bg-card/70 px-3 py-2">
+              <Header
+                data-jg-project={pm.project}
+                type={Header === 'button' ? 'button' : undefined}
+                aria-expanded={pm.collapsed === undefined ? undefined : !pm.collapsed}
+                onClick={Header === 'button' ? () => toggleProject(pm.project) : undefined}
+                className="flex w-full items-center justify-between rounded-xl border border-border/55 bg-card/70 px-3 py-2 text-left"
+              >
                 <div className="flex items-center gap-1.5">
+                  {pm.collapsed === true ? <ChevronRight aria-hidden className="size-3" /> : null}
+                  {pm.collapsed === false ? <ChevronDown aria-hidden className="size-3" /> : null}
                   <span className="text-[13px] font-semibold text-foreground">{pm.project}</span>
                   <span className="text-[11px] text-muted-foreground">· {pm.owner}</span>
                 </div>
                 <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                  {held ? <span className={RED_TEXT}>{t('jiangong.pausedShort', '停')}</span> : null}
                   {pm.runCount > 0 ? (
                     <span className={cn('inline-flex items-center gap-1 font-semibold', RUN_TEXT)}>
                       <BreathingDot size="sm" />
@@ -1649,7 +1799,7 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                   ) : null}
                   {pm.lookCount > 0 ? <span className={cn('font-semibold', RED_TEXT)}>{pm.lookCount} 需看</span> : null}
                 </div>
-              </div>
+              </Header>
 
               {/* 该项目下的各个大任务框 */}
               {tasks.map((tb) => {
@@ -1949,7 +2099,9 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
 }
 
 export function JiangongView() {
+  const syncing = useAtomValue(boardSyncingAtom);
   const { projectGroups, holds, openSession } = useJiangong();
+  const { t } = useTranslation();
   const location = useLocation({ select: (l) => ({ search: l.search, href: l.href }) });
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
   const isStandaloneWindow = isStandaloneJiangongSearch(location.search, location.href);
@@ -1972,9 +2124,11 @@ export function JiangongView() {
   const isElectronFullscreen = useElectronFullscreen();
   const hasMacOSTitlebarInset = !isNativeAppShell() && isMacOSElectronRenderer() && !isElectronFullscreen;
   const send = useSendCommand();
-  const archiveCards = useArchiveCards();
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [restoreCount, setRestoreCount] = useState(0);
 
-  const [selectedProject, setSelectedProject] = useState<string>('__all__');
+  const [needsYouOnly, setNeedsYouOnly] = useState(false);
+  const needsYouHintId = useId();
   const [showDone, setShowDone] = useState(true);
   const [compactDone, setCompactDone] = useState(true);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -2007,54 +2161,32 @@ export function JiangongView() {
   const nowSec = Math.floor(now.getTime() / 1000);
   const machines = useAtomValue(machineMetaCacheAtom);
 
-  const holdByProject = useMemo(() => {
-    const map = new Map<string, WfHoldInfo>();
-    for (const h of holds) map.set(h.project.trim().toLowerCase(), h);
-    return map;
-  }, [holds]);
+  const archive = useBoardArchive(projectGroups, nowSec);
+  const { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject } =
+    useBoardProjects(projectGroups, holds, nowSec, archive.archived);
+  const brain = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
+  const staleDays = brainLedgerStaleDays(brain, now.getTime());
+  const archivedBrainTasks = brain?.tasks.filter((task) => brainTaskIsArchived(task, now.getTime())) ?? [];
+  const brainLane = brain ? <BrainLaneContent key={staleDays ? 'stale' : 'fresh'} data={brain} now={now} variant="board" /> : null;
+  const archivedCount = archive.archivedRows.length + archivedBrainTasks.length;
 
-  const allGroups = useMemo(() => {
-    const have = new Set(projectGroups.map((g) => g.project.toLowerCase()));
-    const extra: ProjectGroup[] = DEFAULT_PROJECTS.filter((d) => !have.has(d.project.toLowerCase())).map((d) => ({
-      project: d.project,
-      owner: d.owner,
-      cards: [],
-      running: 0,
-      waiting: 0,
-      bad: 0,
-      warn: 0,
-      cbFail: 0,
-    }));
-    return [...projectGroups, ...extra];
-  }, [projectGroups]);
-
-  const visibleGroups = useMemo(
-    () => (selectedProject === '__all__' ? allGroups : allGroups.filter((g) => g.project === selectedProject)),
-    [allGroups, selectedProject]
-  );
-
-  // 默认展示整个项目的完整节点树；可通过顶栏开关临时筛选「仅看在跑/异常」
   const { activeEntries, doneCount } = useMemo(() => {
-    const fresh = nowSec - 24 * 3600;
     let doneTrees = 0;
-    const entries: Array<{ project: string; owner: string; cards: CardItem[] }> = [];
+    const entries: BoardEntry[] = [];
     for (const g of visibleGroups) {
       const kept: CardItem[] = [];
-      for (const root of g.cards) {
-        const flat = flattenCards([root]).filter((c) => !wfOf(c).stub);
-        const hasRun = flat.some((c) => c.running);
-        const hasFreshLook = flat.some((c) => Boolean(cardCritical(c, nowSec)) && c.updatedAt >= fresh);
-        if (hasRun || hasFreshLook) {
-          kept.push(root);
-        } else {
+      for (const root of pruneArchived(g.cards, archive.archived)) {
+        const flat = flattenCards([root]).filter((card) => !wfOf(card).stub);
+        if (flat.every((card) => archive.finished.has(card.card))) {
           doneTrees += 1;
-          if (showDone) kept.push(root);
+          if (!showDone) continue;
         }
+        kept.push(root);
       }
-      if (kept.length) entries.push({ project: g.project, owner: g.owner, cards: kept });
+      if (kept.length || g.showHistory) entries.push({ ...g, cards: kept });
     }
     return { activeEntries: entries, doneCount: doneTrees };
-  }, [visibleGroups, nowSec, showDone]);
+  }, [visibleGroups, showDone, archive.archived, archive.finished]);
 
   const layout = useMemo(
     () => layoutDAG(activeEntries, nowSec, compactDone, selectedNodeId),
@@ -2083,7 +2215,8 @@ export function JiangongView() {
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
-    el.scrollTo({ left: 0, top: 0 });
+    el.scrollLeft = 0;
+    el.scrollTop = 0;
   }, [selectedProject]);
 
   // 触控板双指捏合 / Ctrl+滚轮 / Cmd+滚轮以光标为中心缩放
@@ -2110,7 +2243,7 @@ export function JiangongView() {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [clampZoom]);
+  }, [clampZoom, needsYouOnly]);
 
   // 键盘缩放快捷键（Cmd/Ctrl + = / - / 0）
   useEffect(() => {
@@ -2215,187 +2348,365 @@ export function JiangongView() {
     return m?.id;
   }, [layout.nodes, machines]);
 
-  const archiveOne = useCallback(
-    async (card: CardItem) => {
-      try {
-        await archiveCards([card]);
-        setSelectedNodeId(null);
-        toast.success(`已收起 ${card.card}`, {
-          duration: 10000,
-          action: { label: '撤销', onClick: () => void archiveCards([card], false) },
-        });
-      } catch (e) {
-        toast.error(`收起失败：${e instanceof Error ? e.message : String(e)}`);
+  async function changeArchive(items: CardItem[], archived: boolean, restoredProject?: string) {
+    try {
+      await archive.setArchived(items, archived);
+      if (archived) setSelectedNodeId(null);
+      else {
+        setRestoreCount((count) => count + 1);
+        if (selectedProject !== ALL_PROJECTS && restoredProject) setSelectedProject(restoredProject);
+        setShowDone(true);
       }
-    },
-    [archiveCards]
-  );
-
-  // 统计各项目 Tab 角标
-  const tabStats = useMemo(() => {
-    const fresh = nowSec - 24 * 3600;
-    const byProj = new Map<string, { run: number; look: number }>();
-    let totalRun = 0;
-    let totalLook = 0;
-    for (const g of allGroups) {
-      const flat = flattenCards(g.cards).filter((c) => !wfOf(c).stub);
-      const r = flat.filter((c) => c.running).length;
-      const l = flat.filter((c) => !c.running && Boolean(cardCritical(c, nowSec)) && c.updatedAt >= fresh).length;
-      byProj.set(g.project, { run: r, look: l });
-      totalRun += r;
-      totalLook += l;
+    } catch {
+      toast.error(t('jiangong.archiveError', '归档状态保存失败'));
     }
-    return { byProj, totalRun, totalLook };
-  }, [allGroups, nowSec]);
+  }
 
-  // 选中单个项目时，底部给对应项目经理发话
-  const activeProjectGroup = selectedProject !== '__all__' ? allGroups.find((g) => g.project === selectedProject) : null;
-  const activePmBot = activeProjectGroup ? PM_BOTS[activeProjectGroup.owner] : undefined;
-  const activeHold = activeProjectGroup ? holdByProject.get(activeProjectGroup.project.toLowerCase()) : undefined;
+  function archiveFinishedButton(project?: string) {
+    const cards = archive.visibleFinished(project);
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs md:min-h-0"
+        disabled={!cards.length}
+        onClick={() => void changeArchive(cards, true)}
+      >
+        {t('jiangong.archiveFinished', '归档已结束')}
+      </Button>
+    );
+  }
 
-  return (
-    <div className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">
-      {/* 顶栏：项目 Tab + 并行数 + 含已完成开关 */}
-      <div
+  const archiveControls = (
+    <>
+      {archiveFinishedButton()}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs md:min-h-0"
+        aria-expanded={archiveOpen && !needsYouOnly}
+        onClick={() => {
+          setNeedsYouOnly(false);
+          setArchiveOpen(needsYouOnly || !archiveOpen);
+        }}
+      >
+        {t('jiangong.archivedCount', '已归档 {{count}}', { count: archivedCount })}
+      </Button>
+    </>
+  );
+  const archivePanel = archiveOpen ? (
+    <section aria-label={t('jiangong.archiveTitle', '已归档')} className="max-h-[45vh] shrink-0 overflow-y-auto border-b px-3 py-2">
+      {archive.archivedRows.length ? (
+        <MobileJiangongCardList
+          cards={archive.archivedRows.map(({ project, item }) => toMobileJiangongCard(project, item))}
+          nowMs={now.getTime()}
+          onOpen={openSession}
+          archiveAction={(card) => (
+            <Button variant="ghost" onClick={() => {
+              const row = archive.archivedRows.find((row) => row.id === card.id);
+              if (row) void changeArchive([row.item], false, row.project);
+            }}>
+              {t('jiangong.unarchiveCard', '取消归档')}
+            </Button>
+          )}
+        />
+      ) : null}
+      {archivedBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} compact />)}
+      {!archivedCount ? <p className="text-sm text-muted-foreground">{t('jiangong.archiveEmpty', '暂无归档卡片')}</p> : null}
+    </section>
+  ) : null;
+
+  const needsYou = useMemo(
+    () => needsYouCards(allGroups, archive.archived, nowSec),
+    [allGroups, archive.archived, nowSec]
+  );
+  const lookCounts = new Map<string, number>();
+  for (const { group } of needsYou) {
+    lookCounts.set(group.project, (lookCounts.get(group.project) ?? 0) + 1);
+  }
+  const selectedNeedsYouCards = needsYou
+    .filter(({ group }) => selectedProject === ALL_PROJECTS || group.project === selectedProject)
+    .map(({ group, item }) => ({
+      ...toMobileJiangongCard(group.project, item),
+      status: item.main.wf.label || mobileJiangongStatus(item.tone),
+    }));
+  const needsYouBrainTasks =
+    selectedProject === ALL_PROJECTS && !staleDays
+      ? brain?.tasks.filter((task) => task.status === '等长官') ?? []
+      : [];
+  const needsYouCount = selectedNeedsYouCards.length + needsYouBrainTasks.length;
+  const totalRun = allGroups.reduce((total, group) => total + (group.hold ? 0 : group.running), 0);
+  const needsYouLabel = needsYouCount
+    ? t('jiangong.needsYouCount', { defaultValue: `${needsYouCount} 要你看`, count: needsYouCount })
+    : t('jiangong.needsYouEmpty', '没有要你看的');
+  const needsYouSummary = (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs">
+      <button
+        type="button"
+        aria-pressed={needsYouOnly}
+        aria-describedby={needsYouHintId}
+        disabled={!needsYouCount && !needsYouOnly}
+        onClick={() => setNeedsYouOnly((only) => !only)}
         className={cn(
-          'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/90 px-4 text-xs text-muted-foreground backdrop-blur-sm',
-          hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
+          'shrink-0 rounded-full border px-2.5 py-1 font-medium tabular-nums enabled:hover:bg-hover',
+          needsYouOnly ? 'border-current bg-selection' : 'border-transparent',
+          needsYouCount > 0 && RED_TEXT
         )}
       >
-        {!isStandaloneWindow && isLeftSidebarCollapsed ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7 shrink-0 rounded-lg"
-            onClick={() => setLeftSidebarCollapsed(false)}
-            aria-label="打开侧栏"
-          >
-            <PanelLeft className="h-4 w-4" />
-          </Button>
-        ) : null}
+        {needsYouLabel}
+      </button>
+      <span id={needsYouHintId} className="text-muted-foreground">
+        {t('jiangong.needsYouHint', '等你定，或近 24 小时验收没过、失败停线')}
+      </span>
+    </div>
+  );
+  function archiveCardButton(card: CardItem, className?: string) {
+    if (!archive.canArchive(card.card)) return null;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className={className}
+        onClick={(event) => {
+          event.stopPropagation();
+          void changeArchive([card], true);
+        }}
+      >
+        {t('jiangong.archiveCard', '归档')}
+      </Button>
+    );
+  }
 
-        <span className="shrink-0 text-[14px] font-semibold text-foreground">监工</span>
-        {isStandaloneWindow ? (
-          <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            全景窗口
-          </span>
-        ) : null}
+  const mobileArchiveAction = (card: MobileJiangongCard) => {
+    const item = archive.findArchivable(card.id);
+    return item ? archiveCardButton(item, 'min-h-11') : null;
+  };
 
-        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setSelectedProject('__all__')}
-            className={cn(
-              'shrink-0 rounded-full px-3 py-1 text-[13px] transition-colors',
-              selectedProject === '__all__' ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover hover:text-foreground'
-            )}
-          >
-            全部
-          </button>
-          {allGroups.map((g) => {
-            const st = tabStats.byProj.get(g.project);
-            const active = selectedProject === g.project;
-            const held = holdByProject.has(g.project.toLowerCase());
-            return (
-              <button
-                key={g.project}
-                type="button"
-                onClick={() => setSelectedProject(g.project)}
-                className={cn(
-                  'flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[13px] transition-colors',
-                  active ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover hover:text-foreground'
-                )}
+  const needsYouList = needsYouOnly ? (
+    <div className="mx-auto w-full max-w-3xl space-y-2">
+      {needsYouBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} />)}
+      <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} archiveAction={mobileArchiveAction} />
+    </div>
+  ) : null;
+
+  const isMobile = useIsMobile();
+  const router = useRouter();
+  const mobileCards = visibleGroups.flatMap((group) =>
+    group.flat.map((item) => ({
+      ...toMobileJiangongCard(group.project, item),
+      folded: group.collapsed,
+    }))
+  );
+  const projectTabs = (
+    <ProjectTabs
+      groups={allGroups}
+      selected={selectedProject}
+      onSelect={(project) => {
+        setSelectedProject(project);
+        if (project === ALL_PROJECTS) setNeedsYouOnly(false);
+      }}
+      lookCounts={lookCounts}
+    />
+  );
+
+  const freshness = <BoardFreshness machines={Object.values(machines)} now={now.getTime()} />;
+  const goBack = () => {
+    if (!workspaceSlug) {
+      router.history.back();
+      return;
+    }
+    void router.navigate({
+      to: '/$workspaceName/chat',
+      params: { workspaceName: workspaceSlug },
+    });
+  };
+  if (syncing) {
+    return (
+      <section className="flex items-center gap-2 p-3 text-sm">
+        {isMobile ? <Button variant="ghost" onClick={goBack}>{t('common.back', 'Back')}</Button> : null}
+        <BoardSyncingText />
+      </section>
+    );
+  }
+  if (isMobile) {
+    return (
+      <MobileJiangongScreen
+        cards={needsYouOnly ? [] : mobileCards}
+        beforeCards={!needsYouOnly && !staleDays ? brainLane : null}
+        afterCards={!needsYouOnly && staleDays ? brainLane : null}
+        archiveControls={
+          <>
+            {freshness}
+            <div className="flex shrink-0 items-center gap-1 border-b px-2">{archiveControls}</div>
+            {!needsYouOnly ? archivePanel : null}
+          </>
+        }
+        archiveAction={mobileArchiveAction}
+        restoreCount={restoreCount}
+        nowMs={now.getTime()}
+        projectTabs={
+          <>
+            {projectTabs}
+            <div className="py-1">{needsYouSummary}</div>
+          </>
+        }
+        onBack={goBack}
+        onOpen={openSession}
+      >
+        {needsYouList ?? visibleGroups.map((group) => {
+          const Header = group.collapsed === undefined ? 'div' : 'button';
+          return (
+            <section key={group.project} className="flex items-center gap-1">
+              <Header
+                data-jg-project={group.project}
+                type={Header === 'button' ? 'button' : undefined}
+                aria-expanded={group.collapsed === undefined ? undefined : !group.collapsed}
+                onClick={Header === 'button' ? () => toggleProject(group.project) : undefined}
+                className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border/50 bg-card px-3 text-left font-medium"
               >
-                <span>{g.project}</span>
-                {held ? <span className="text-[11px] opacity-65">停</span> : null}
-                {st && st.look > 0 ? (
-                  <span className={cn('text-[11px] tabular-nums', RED_TEXT)}>
-                    {st.look}
-                  </span>
-                ) : st && st.run > 0 ? (
-                  <span className="text-[11px] tabular-nums opacity-75">{st.run}</span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
+                {group.collapsed === true ? <ChevronRight aria-hidden className="size-4" /> : null}
+                {group.collapsed === false ? <ChevronDown aria-hidden className="size-4" /> : null}
+                <span>{group.project}</span>
+                {group.hold ? <span className={cn('text-sm', RED_TEXT)}>{t('jiangong.pausedShort', '停')}</span> : null}
+              </Header>
+              {archive.visibleFinished(group.project).length ? archiveFinishedButton(group.project) : null}
+            </section>
+          );
+        })}
+      </MobileJiangongScreen>
+    );
+  }
 
-        <div className="ml-auto flex shrink-0 items-center gap-2.5">
-          <span className="hidden tabular-nums sm:inline">
-            {tabStats.totalRun} 在跑
-            {tabStats.totalLook > 0 ? (
-              <>
-                {' · '}
-                <span className={RED_TEXT}>{tabStats.totalLook} 要你看</span>
-              </>
-            ) : null}
-          </span>
+  // 选中单个项目时，底部给对应项目经理发话
+  const activeProjectGroup = allGroups.find((g) => g.project === selectedProject);
+  const activePmBot = activeProjectGroup ? PM_BOTS[activeProjectGroup.owner] : undefined;
+  const activeHold = activeProjectGroup?.hold;
 
-          <button
-            type="button"
-            onClick={() => setCompactDone((v) => !v)}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
-              compactDone ? 'text-foreground' : 'text-muted-foreground'
-            )}
-            title="紧凑全览：已完成节点收成紧凑条，在跑/异常节点完整展开"
-          >
-            {compactDone ? '紧凑全览' : '全部展开'}
-          </button>
+  const desktopHeader = (
+    <div
+      className={cn(
+        'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/90 px-4 text-xs text-muted-foreground backdrop-blur-sm',
+        hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
+      )}
+    >
+      {!isStandaloneWindow && isLeftSidebarCollapsed ? (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 shrink-0 rounded-lg"
+          onClick={() => setLeftSidebarCollapsed(false)}
+          aria-label="打开侧栏"
+        >
+          <PanelLeft className="h-4 w-4" />
+        </Button>
+      ) : null}
 
-          {doneCount > 0 ? (
+      <span className="shrink-0 text-[14px] font-semibold text-foreground">监工</span>
+      {isStandaloneWindow ? (
+        <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+          全景窗口
+        </span>
+      ) : null}
+
+      {projectTabs}
+
+      <div className="ml-auto flex shrink-0 items-center gap-2.5">
+        {freshness}
+        {archiveControls}
+        <span className="hidden tabular-nums sm:inline">{totalRun} 在跑</span>
+
+        {!needsYouOnly ? (
+          <>
             <button
               type="button"
-              onClick={() => setShowDone((v) => !v)}
+              onClick={() => setCompactDone((v) => !v)}
               className={cn(
                 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
-                showDone ? 'text-foreground' : 'text-muted-foreground'
+                compactDone ? 'text-foreground' : 'text-muted-foreground'
               )}
+              title="紧凑全览：已完成节点收成紧凑条，在跑/异常节点完整展开"
             >
-              {showDone ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-              已完成 ({doneCount})
+              {compactDone ? '紧凑全览' : '全部展开'}
             </button>
-          ) : null}
 
-          <span className="inline-flex items-center text-[12px] text-muted-foreground">
-            <button
-              type="button"
-              onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? "")}
-              className="inline-flex items-center gap-1 rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted/60 hover:text-foreground"
-              title="在独立窗口打开监工全景图（不占主窗口侧栏，可与主脑并排对照）"
-            >
-              <ExternalLink className="h-3 w-3" />
-              <span>新窗口</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              className="w-10 text-center tabular-nums hover:text-foreground"
-              title="重置 100%（⌘0）"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => stepZoom(0.1)}
-              className="flex h-6 w-6 items-center justify-center hover:text-foreground"
-              aria-label="放大"
-              title="放大（⌘+）"
-            >
-              <Plus className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={fitToView}
-              className="flex h-6 items-center gap-1 px-1.5 text-[10.5px] hover:text-foreground"
-              aria-label="适配全图"
-              title="一键缩放适配全图"
-            >
-              <Maximize2 className="h-3 w-3" />
-            </button>
-          </span>
-        </div>
+            {doneCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowDone((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] transition-colors hover:bg-hover hover:text-foreground',
+                  showDone ? 'text-foreground' : 'text-muted-foreground'
+                )}
+              >
+                {showDone ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                已完成 ({doneCount})
+              </button>
+            ) : null}
+
+            <span className="inline-flex items-center text-[12px] text-muted-foreground">
+              <button
+                type="button"
+                onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? "")}
+                className="inline-flex items-center gap-1 rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted/60 hover:text-foreground"
+                title="在独立窗口打开监工全景图（不占主窗口侧栏，可与主脑并排对照）"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>新窗口</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="w-10 text-center tabular-nums hover:text-foreground"
+                title="重置 100%（⌘0）"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => stepZoom(0.1)}
+                className="flex h-6 w-6 items-center justify-center hover:text-foreground"
+                aria-label="放大"
+                title="放大（⌘+）"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={fitToView}
+                className="flex h-6 items-center gap-1 px-1.5 text-[10.5px] hover:text-foreground"
+                aria-label="适配全图"
+                title="一键缩放适配全图"
+              >
+                <Maximize2 className="h-3 w-3" />
+              </button>
+            </span>
+          </>
+        ) : null}
       </div>
+    </div>
+  );
+
+  const desktopSummary = (
+    <div className="shrink-0 border-b border-border/45 px-4 py-1">{needsYouSummary}</div>
+  );
+  const desktopClass = 'flex h-full w-full min-w-0 flex-col overflow-hidden bg-background';
+  if (needsYouList) {
+    return (
+      <div className={desktopClass}>
+        {desktopHeader}
+        {desktopSummary}
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">{needsYouList}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={desktopClass}>
+      {desktopHeader}
+      {desktopSummary}
+
+      {archivePanel}
 
       {/* 项目冻结提示条（仅冻结时出现一行） */}
       {activeHold ? (
@@ -2404,6 +2715,8 @@ export function JiangongView() {
           {activeHold.project} 已暂停（{activeHold.why || '停项目'}）
         </div>
       ) : null}
+
+      {!staleDays ? brainLane : null}
 
       {/* 主区域：左 DAG 并行拓扑画布 + 右固定详情栏 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -2427,7 +2740,7 @@ export function JiangongView() {
               setSelectedNodeId(null);
             }}
           >
-            {layout.nodes.length === 0 ? (
+            {layout.pmNodes.length === 0 ? (
               <div className="flex h-full items-center justify-center text-[13px] text-muted-foreground">
                 暂无在跑或需处理的任务
               </div>
@@ -2600,40 +2913,51 @@ export function JiangongView() {
 
                 {/* 每个项目顶部：项目经理总控横条 */}
                 {layout.pmNodes.map((pm) => {
-                  const held = holdByProject.get(pm.project.toLowerCase());
+                  const held = allGroups.find((group) => group.project === pm.project)?.hold;
                   return (
-                    <div
-                      key={pm.id}
+                    <div key={pm.id} className="absolute flex items-center gap-1" style={{ left: pm.x, top: pm.y, width: pm.w, height: pm.h }}>
+                    <button
+                      type="button"
                       data-dag-node="true"
+                      data-jg-project={pm.project}
+                      aria-expanded={pm.collapsed === undefined ? undefined : !pm.collapsed}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedProject(pm.project);
+                        if (pm.collapsed === undefined) setSelectedProject(pm.project);
+                        else toggleProject(pm.project);
                         setSelectedNodeId(null);
                       }}
-                      style={{
-                        left: pm.x,
-                        top: pm.y,
-                        width: pm.w,
-                        height: pm.h,
-                      }}
-                      title={`点击聚焦「${pm.project}」并直接给${pm.owner}发话`}
+                      title={pm.collapsed === undefined ? `点击聚焦「${pm.project}」并直接给${pm.owner}发话` : undefined}
                       className={cn(
-                        'absolute flex cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
+                        'flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
                       )}
                     >
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-button text-muted-foreground">
-                        <User className="h-3.5 w-3.5" />
+                        {pm.collapsed === undefined ? (
+                          <User className="h-3.5 w-3.5" />
+                        ) : pm.collapsed ? (
+                          <ChevronRight aria-hidden className="size-4" />
+                        ) : (
+                          <ChevronDown aria-hidden className="size-4" />
+                        )}
                       </span>
                       <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{pm.owner}</span>
                       <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                         {pm.project}
                       </span>
                       <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/80">
-                        <span>{pm.totalCount} 条任务线</span>
+                        {!pm.collapsed && pm.totalCount > 0 ? <span>{pm.totalCount} 条任务线</span> : null}
                         {pm.runCount > 0 ? <span className="text-status-running">{pm.runCount} 在跑</span> : null}
-                        {pm.lookCount > 0 ? <span className={RED_TEXT}>{pm.lookCount} 要你看</span> : null}
+                        {(lookCounts.get(pm.project) ?? 0) > 0 ? (
+                          <span className={RED_TEXT}>{t('jiangong.needsYouCount', {
+                            defaultValue: `${lookCounts.get(pm.project)} 要你看`,
+                            count: lookCounts.get(pm.project),
+                          })}</span>
+                        ) : null}
                         {held ? <span className={RED_TEXT}>已暂停</span> : null}
                       </div>
+                    </button>
+                    {archive.visibleFinished(pm.project).length ? archiveFinishedButton(pm.project) : null}
                     </div>
                   );
                 })}
@@ -2691,6 +3015,13 @@ export function JiangongView() {
                       }}
                       className={cn('absolute', isHovered ? 'z-30' : isNodeRunning || selected ? 'z-10' : 'z-0')}
                     >
+                      {archiveCardButton(
+                        c,
+                        cn(
+                          'absolute right-1 top-1 z-10 h-7 bg-card px-2 text-xs focus-visible:opacity-100',
+                          !isHovered && 'pointer-events-none opacity-0'
+                        )
+                      )}
                       {/* 悬停触发面积严格等于真实面积（node.w × node.h）；展开浮层挂 pointer-events-none，鼠标一离开真实面积立刻收起，绝不扩大命中区挡住下方第 2 步 */}
                       <div
                         style={{
@@ -2759,6 +3090,8 @@ export function JiangongView() {
                           <div className="flex items-center gap-1">
                             {c.running ? (
                               <span className="text-[10px] leading-tight text-status-running">在跑</span>
+                            ) : w.status === 'running' ? (
+                              <span className="text-[10px] leading-tight text-muted-foreground">{badge.label}</span>
                             ) : null}
                             <span
                               className={cn(
@@ -2904,8 +3237,8 @@ export function JiangongView() {
                                   : cardCritical(rv, nowSec) || wfOf(rv).label || rb.label;
                                 const canOpen = Boolean(rvMain);
                                 return (
+                                  <div key={rv.card} className="flex min-w-0 items-center">
                                   <button
-                                    key={rv.card}
                                     type="button"
                                     draggable
                                     data-wf-card-id={rv.card}
@@ -2921,7 +3254,7 @@ export function JiangongView() {
                                     onClick={() => (rvMain ? openSession(rvMain.session.id) : setSelectedNodeId(node.id))}
                                     title={canOpen ? '点击直达该验收会话' : '点击在右侧查看验收详情'}
                                     className={cn(
-                                      'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-hover',
+                                      'group flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-hover',
                                       rb.isRun
                                         ? 'bg-muted font-medium text-foreground'
                                         : 'bg-muted/35 text-foreground/90'
@@ -2948,6 +3281,8 @@ export function JiangongView() {
                                       <MessageSquare className="mt-[2px] h-2.5 w-2.5 shrink-0 opacity-45 group-hover:opacity-100" />
                                     ) : null}
                                   </button>
+                                  {archiveCardButton(rv, 'pointer-events-auto h-7 shrink-0 px-2 text-xs')}
+                                  </div>
                                 );
                               })}
                               {node.reviews.length > shownReviews.length ? (
@@ -3051,11 +3386,13 @@ export function JiangongView() {
             onClose={() => setSelectedNodeId(null)}
             onSendToMainBrain={handleSendToMainBrain}
             send={send}
-            archiveOne={archiveOne}
+            archiveOne={(card) => void changeArchive([card], true)}
+            canArchive={archive.canArchive}
             fallbackMachine={fallbackMachine}
           />
         ) : null}
       </div>
+      {staleDays ? brainLane : null}
     </div>
   );
 }

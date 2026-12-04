@@ -73,6 +73,21 @@ Two families of swipe-back, split by how the surface animates:
 
 - Screens: `mobile-home-screen.tsx`, `mobile-project-screen.tsx`,
   `mobile-chat-landing-screen.tsx`, `mobile-archive-screen.tsx`.
+- Bare phone `/chat` opens the action overview; explicit chat/project contexts
+  keep their destination. `ChatLanding` supplies `actionOverview` so the home
+  chrome remains usable without data providers. Decisions use wf `wait` and
+  brain `等长官`, never tool permission requests. Wf `updatedAt` is seconds.
+  Home glance counts one current card per root. A review card joins the card in
+  its `of` field; the home does not guess families from id suffixes. Keep the
+  latest card. A later pass (`tone === 'ok'` or 通过 / 自测通过 / 验收通过) or
+  stop (`已停`) drops the whole family. Anything else counts only when that
+  card moved in the last 24 hours, or its tone is `wait` (brain `等长官` counts
+  the same way; `进行中` still needs the 24-hour window). Cards whose project
+  is in `wfBoard.holds` stay on the 监工「全部」list and stay out of these
+  counts. The three rows open 监工 with `glance=decide|run|miss`.
+  More entries use existing callbacks and capability gates; its one pinned
+  dock slot is a local UI preference. Long press and the explicit menu button
+  open the same menu, and releasing a long press must not navigate.
 - Home dock tabs: `mobile-home-screen.tsx` `workspaceTabSpecs` builds
   Inbox / Chat / Tasks / Projects. Inbox only renders when the caller passes
   `showInboxTab` (multi-member workspace AND the developer-mode Inbox beta gate);

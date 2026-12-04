@@ -29,7 +29,20 @@ export type BootFailureKind =
   | 'module_load'
   | 'unknown';
 
+const defaultLabels = {
+  kicker: 'Boot failed',
+  title: 'Lody could not start',
+  copy: 'Copy error',
+  reload: 'Reload app',
+  diagnostics: 'Diagnostics',
+  copied: 'Copied — paste it to us so we can investigate.',
+  copyFailed: 'Copy failed — open the Diagnostics section and select text manually.',
+  reloading: 'Reloading…',
+};
+
 export type BootFailureOptions = {
+  message?: string;
+  labels?: typeof defaultLabels;
   /** Free-form hint shown between the error message and the diagnostics block. */
   hint?: string;
   /**
@@ -292,7 +305,7 @@ const CARD_STYLE =
   'background:rgba(255,255,255,0.92);padding:24px;box-shadow:0 24px 80px rgba(15,23,42,0.14);';
 
 const CONTAINER_STYLE =
-  'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;' +
+  'min-height:100vh;box-sizing:border-box;display:flex;align-items:center;justify-content:center;padding:24px;' +
   'background:#f8fafc;color:#0f172a;' +
   "font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;";
 
@@ -347,20 +360,21 @@ export function renderBootFailure(
   // fallback UI is the only thing visible.
   rootElement.innerHTML = '';
 
+  const labels = options.labels ?? defaultLabels;
   const hintHtml = diag.hint ? `<p style="${HINT_STYLE}">${escapeHtml(diag.hint)}</p>` : '';
 
   const cardHtml =
-    `<div style="${KICKER_STYLE}">Boot failed</div>` +
-    `<div style="${TITLE_STYLE}">Lody could not start</div>` +
-    `<pre style="${MESSAGE_STYLE}">${escapeHtml(diag.message)}</pre>` +
+    `<div style="${KICKER_STYLE}">${escapeHtml(labels.kicker)}</div>` +
+    `<div style="${TITLE_STYLE}">${escapeHtml(labels.title)}</div>` +
+    `<pre style="${MESSAGE_STYLE}">${escapeHtml(options.message ?? diag.message)}</pre>` +
     hintHtml +
     `<div style="${ACTION_ROW_STYLE}">` +
-    `<button type="button" data-action="copy" style="${PRIMARY_BUTTON_STYLE}">Copy error</button>` +
-    `<button type="button" data-action="reload" style="${SECONDARY_BUTTON_STYLE}">Reload app</button>` +
+    `<button type="button" data-action="copy" style="${PRIMARY_BUTTON_STYLE}">${escapeHtml(labels.copy)}</button>` +
+    `<button type="button" data-action="reload" style="${SECONDARY_BUTTON_STYLE}">${escapeHtml(labels.reload)}</button>` +
     `<span data-role="status" aria-live="polite" style="${STATUS_STYLE}"></span>` +
     `</div>` +
     `<details style="${DIAG_DETAILS_STYLE}">` +
-    `<summary style="${DIAG_SUMMARY_STYLE}">Diagnostics</summary>` +
+    `<summary style="${DIAG_SUMMARY_STYLE}">${escapeHtml(labels.diagnostics)}</summary>` +
     `<pre style="${DIAG_PRE_STYLE}">${escapeHtml(diag.details)}</pre>` +
     `</details>`;
 
@@ -397,10 +411,10 @@ export function renderBootFailure(
       void copyToClipboard(diag.copyableText).then((ok) => {
         copyButton.disabled = false;
         if (ok) {
-          setStatus('Copied — paste it to us so we can investigate.');
+          setStatus(labels.copied);
           options.onCopy?.(diag.copyableText);
         } else {
-          setStatus('Copy failed — open the Diagnostics section and select text manually.', false);
+          setStatus(labels.copyFailed, false);
         }
       });
     });
@@ -410,7 +424,7 @@ export function renderBootFailure(
     reloadButton.addEventListener('click', () => {
       postBootBeaconEvent('app/boot_failure_reload_clicked', { platform: beaconPlatform });
       reloadButton.disabled = true;
-      setStatus('Reloading…', false);
+      setStatus(labels.reloading, false);
       const reenable = (): void => {
         reloadButton.disabled = false;
       };

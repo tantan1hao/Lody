@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import tsconfigPaths from 'vite-tsconfig-paths';
 import topLevelAwait from 'vite-plugin-top-level-await';
@@ -7,6 +8,18 @@ import { loroCrdtWasmUrlWorkaround, VITEST_INLINE_WASM_DEPS } from './vite-wasm-
 export default defineConfig({
   define: {
     'import.meta.env.VITE_PREVIEW_PUBLIC_BASE_DOMAIN': JSON.stringify('mylody.app'),
+  },
+  resolve: {
+    alias: {
+      // The background task integration test loads the Claude adapter from source.
+      // Resolve its shared contract from source as well on a fresh install.
+      'acp-extension-core': fileURLToPath(
+        new URL('../acp-extension-core/src/index.ts', import.meta.url)
+      ),
+    },
+    // This checkout can load two React copies (this package and @lody/platform).
+    // JiangongView then sees a null context. One copy keeps the board tests real.
+    dedupe: ['react', 'react-dom'],
   },
   plugins: [loroCrdtWasmUrlWorkaround(), tsconfigPaths(), wasm(), topLevelAwait()],
   test: {

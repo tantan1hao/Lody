@@ -1,3 +1,4 @@
+import { MobileHomeDashboard } from '@/components/mobile/mobile-home-dashboard';
 import {
   useCallback,
   useEffect,
@@ -339,7 +340,10 @@ import {
   type AcpSelectConfigOptionSelector,
 } from '@/components/shared/acp-selector-options';
 import { useComposerCycleCommands } from '@/hooks/use-composer-cycle-commands';
-import { chatScopeAtom } from '@/atoms/sidebar-state';
+import { chatScopeAtom, mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
+import { openMobileChatTab } from '@/components/mobile/mobile-patch-1202';
+import { resolveMainBrainSession } from '@/lib/main-brain-session';
+import { LOCAL_FULL_MAIN_BRAIN_ID, useLocalFullBoard } from '@/lib/local-full-board';
 import {
   lodyConnectionUiStateAtom,
   lodyControlConnectionStateAtom,
@@ -574,6 +578,7 @@ function WorkspaceChatLanding({
   resetDraftOnKeyChange = true,
 }: ChatLandingProps) {
   const { t, i18n } = useTranslation();
+  useLocalFullBoard();
   const navigate = useNavigate();
   const { openSettings } = useOpenSettings();
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
@@ -914,6 +919,7 @@ function WorkspaceChatLanding({
   const {
     startSession,
     requestSessionDispatch,
+    addSessionHistory,
     setSessionPinned,
     archiveSession,
     restoreSession,
@@ -5388,6 +5394,62 @@ function WorkspaceChatLanding({
     },
     [navigate, organizations, switchOrganization]
   );
+  const savedMainBrainSessionId = useAtomValue(mainBrainSessionIdAtom);
+  const [homeCommand, setHomeCommand] = useState('');
+  const handleOpenMobileChatTab = useCallback(() => {
+    return openMobileChatTab({
+      sessions: visibleActiveSessions,
+      savedSessionId: savedMainBrainSessionId,
+      openSession: (sessionId) => {
+        void navigate({
+          to: '/$workspaceName/sessions/$sessionId',
+          params: { workspaceName: workspaceSlug, sessionId: sessionId as SessionId },
+        });
+      },
+      showList: () => {},
+    });
+  }, [navigate, savedMainBrainSessionId, visibleActiveSessions, workspaceSlug]);
+  const handleHandRadarToBrain = useCallback(
+    (sentence: string) => {
+      const target = resolveMainBrainSession(visibleActiveSessions, savedMainBrainSessionId);
+      const text = sentence.trim();
+      if (!target || !userId || !text) return false;
+      const inputBlocks = [{ type: 'text' as const, text }];
+      const inputConfig = buildSessionTurnInputConfig({
+        inputBlocks,
+        prompt: text,
+        cliType: target.cliType,
+        agentType: target.agentType,
+      });
+      const entry = buildPendingUserHistoryEntry({
+        userId,
+        inputBlocks,
+        timestamp: new Date(getServerNow()).toISOString(),
+        inputConfig,
+      });
+      if (!entry) return false;
+      const openBrain = () =>
+        navigate({
+          to: '/$workspaceName/sessions/$sessionId',
+          params: { workspaceName: workspaceSlug, sessionId: target.id },
+        });
+      void addSessionHistory(target.id, entry, { dispatch: true })
+        .then(() => openBrain())
+        .catch((error: unknown) => {
+          console.error('Failed to hand radar item to main brain', error);
+          if (target.id === LOCAL_FULL_MAIN_BRAIN_ID) void openBrain();
+        });
+      return true;
+    },
+    [
+      addSessionHistory,
+      navigate,
+      savedMainBrainSessionId,
+      userId,
+      visibleActiveSessions,
+      workspaceSlug,
+    ]
+  );
   const handleMobileHomeTabSelect = useCallback(
     (nextTab: MobileHomeTab) => {
       setSelectedMobileHomeTab(nextTab);
@@ -6195,9 +6257,7 @@ function WorkspaceChatLanding({
             onFileRetry={submitting ? undefined : handleRetryFile}
             mcp={mcpSelection.menu}
             footerSelector={mobileSheetFooterSelectorNode}
-            onSessionSkill={
-              availableSessionSkills.length === 0 ? undefined : handleSessionSkill
-            }
+            onSessionSkill={availableSessionSkills.length === 0 ? undefined : handleSessionSkill}
             availableSessionSkills={availableSessionSkills}
             activeSessionSkill={activeSessionSkill}
             statusMessage={visibleComposerStatus?.message}
@@ -6362,6 +6422,20 @@ function WorkspaceChatLanding({
           onChange={handleAttachmentInputChange}
         />
         <MobileHomeScreen
+          quickCompose={{
+            value: homeCommand,
+            onChange: setHomeCommand,
+            disabled: false,
+            onSubmit: (text) => {
+              if (handleHandRadarToBrain(text)) setHomeCommand('');
+            },
+          }}
+          startOnHome={
+            !preSelectedContext && !preSelectedRepo && !preSelectedMachine && !preSelectedProject
+          }
+          actionOverview={
+            <MobileHomeDashboard onHandToBrain={handleHandRadarToBrain} />
+          }
           workspace={mobileHomeWorkspace}
           workspaceOptions={mobileHomeWorkspaceOptions}
           machines={mobileHomeMachines}
@@ -6527,6 +6601,7 @@ function WorkspaceChatLanding({
             multiWorkspaceAvailable ? () => setMobileWorkspaceSheetOpen(true) : undefined
           }
           onTabSelect={handleMobileHomeTabSelect}
+          onOpenChatTab={handleOpenMobileChatTab}
           onLocalProjectSelect={handleMobileHomeLocalProjectSelect}
           onGitHubRepositorySelect={handleMobileHomeGitHubRepositorySelect}
           onChatSelect={handleMobileHomeChatSelect}

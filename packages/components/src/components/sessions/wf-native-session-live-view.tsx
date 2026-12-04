@@ -3,6 +3,7 @@ import type { LocalProjectHistoryProvider, SessionId, SessionMeta } from '@lody/
 import { getIpcServices } from '@/lib/electron-ipc-client';
 import {
   emptyNativeLiveCursor,
+  nativeLiveStripVisible,
   nativeSessionKindFor,
   sessionDocumentWriteAction,
   visibleNativeLiveEntries,
@@ -31,6 +32,7 @@ export function useWfNativeSessionLive(input: {
     input.session.acpSessionId ?? input.session.externalHistory?.sourceAcpSessionId ?? '';
   const card = input.session.wf?.card ?? '';
   const [entries, setEntries] = useState<NativeLiveEntry[]>([]);
+  const [diskCardStatus, setDiskCardStatus] = useState<string | null>(null);
   const writeAttempted = useRef(false);
   const sessionRef = useRef(input.session);
   const workspaceRef = useRef(input.workspaceId);
@@ -40,6 +42,7 @@ export function useWfNativeSessionLive(input: {
   useEffect(() => {
     writeAttempted.current = false;
     setEntries([]);
+    setDiskCardStatus(null);
   }, [input.session.id, kind, sessionId, card]);
 
   useEffect(() => {
@@ -80,6 +83,7 @@ export function useWfNativeSessionLive(input: {
           cursor = { ...cursor, offset };
         }
         const diskStatus = typeof result.cardStatus === 'string' ? result.cardStatus : null;
+        if (diskStatus) setDiskCardStatus(diskStatus);
         const action = sessionDocumentWriteAction({
           cardStatus: diskStatus ?? sessionRef.current.wf?.status ?? null,
           alreadyWritten: writeAttempted.current,
@@ -101,9 +105,13 @@ export function useWfNativeSessionLive(input: {
     };
   }, [card, input.enabled, kind, sessionId]);
 
+  const cardStatus = diskCardStatus ?? input.session.wf?.status ?? null;
   return useMemo(
-    () => visibleNativeLiveEntries(entries, input.historyText),
-    [entries, input.historyText]
+    () =>
+      nativeLiveStripVisible({ cardStatus, historyText: input.historyText })
+        ? visibleNativeLiveEntries(entries, input.historyText)
+        : [],
+    [cardStatus, entries, input.historyText]
   );
 }
 

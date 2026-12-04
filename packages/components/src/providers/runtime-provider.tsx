@@ -25,6 +25,7 @@ import {
 } from '@/atoms/local-probe';
 import {
   lodyControlConnectionStateAtom,
+  workspaceMetaReadyAtom,
   runtimeInitializingAtom,
   browserOnlineAtom,
 } from '@/atoms/control-connection';
@@ -90,6 +91,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   const runtime = useAtomValue(runtimeAtom);
   const setRuntime = useSetAtom(runtimeAtom);
   const setControlConnectionState = useSetAtom(lodyControlConnectionStateAtom);
+  const setWorkspaceMetaReady = useSetAtom(workspaceMetaReadyAtom);
   const setRuntimeInitializing = useSetAtom(runtimeInitializingAtom);
   const setBrowserOnline = useSetAtom(browserOnlineAtom);
   useAtomValue(docMetaSubscriptionAtom);
@@ -296,6 +298,9 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
                 },
               }
             : {}),
+          onWorkspaceMetaReadyChange: (ready) => {
+            if (!disposed) setWorkspaceMetaReady(ready);
+          },
           onControlConnectionStateChange: (state) => {
             if (disposed) {
               return;
@@ -367,6 +372,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       disposed = true;
       setRuntime(null);
       setControlConnectionState('idle');
+      setWorkspaceMetaReady(null);
       // Reset to true for next initialization cycle
       setRuntimeInitializing(true);
       clearDocMetaCache();
@@ -384,6 +390,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     platform.sync.mode,
     platform.sync.selfHostedStreams,
     setControlConnectionState,
+    setWorkspaceMetaReady,
     setRuntimeInitializing,
     setRuntime,
     setPresenceStates,

@@ -10,6 +10,7 @@ import {
   CONVERSATION_FONT_SIZE_MAX,
   CONVERSATION_FONT_SIZE_MIN,
   languageAtom,
+  mobileGlassPowerSaveAtom,
   normalizeConversationFontSize,
 } from '@/atoms';
 import {
@@ -21,6 +22,7 @@ import {
 import { MobileSettingsPickerTrigger } from '@/components/mobile/mobile-settings-picker-trigger';
 import { MobileSettingsRow, MobileSettingsSection } from '@/components/mobile/mobile-settings-row';
 import { Input } from '@/ui/input';
+import { Switch } from '@/ui/switch';
 import { currentSupportedLanguages, languageCodeToName } from '../../i18n';
 import { cn } from '@/lib/utils';
 import { withOneSignal } from '@/lib/onesignal';
@@ -31,6 +33,7 @@ export function MobileAppearanceSettings() {
   const { theme, setTheme } = useTheme();
   const [language, setLanguage] = useAtom(languageAtom);
   const [conversationFontSize, setConversationFontSize] = useAtom(conversationFontSizeAtom);
+  const [mobileGlassPowerSave, setMobileGlassPowerSave] = useAtom(mobileGlassPowerSaveAtom);
   const selectedThemeLabel =
     theme === 'light'
       ? t('settings.theme.light')
@@ -93,6 +96,19 @@ export function MobileAppearanceSettings() {
             />
           </MobileSettingsRow>
         </MobileInlinePickerRowSlot>
+      </MobileSettingsSection>
+
+      <MobileSettingsSection>
+        <MobileSettingsRow
+          label={t('settings.mobileGlass.powerSave.label')}
+          helper={t('settings.mobileGlass.powerSave.helper')}
+        >
+          <Switch
+            checked={mobileGlassPowerSave}
+            onCheckedChange={setMobileGlassPowerSave}
+            aria-label={t('settings.mobileGlass.powerSave.label')}
+          />
+        </MobileSettingsRow>
       </MobileSettingsSection>
 
       <MobileSettingsSection>

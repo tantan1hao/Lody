@@ -1,12 +1,12 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useMatchRoute, useParams } from '@tanstack/react-router';
-import { mobileDrawerOpenAtom } from '../../atoms';
+import { mobileDrawerOpenAtom, mobileGlassPowerSaveAtom } from '../../atoms';
 import { lodyConnectionUiStateAtom } from '../../atoms/control-connection';
 import { mobileSyncPhaseAtom } from '../../atoms/mobile-sync-indicator';
-import { useMobileStartupMainBrain } from '../../hooks/use-mobile-startup-main-brain';
 import { useMobileSyncPhaseDriver } from '../../hooks/use-mobile-sync-phase-driver';
 import { MobileConnectionStatus } from './mobile-connection-status';
+import { watchMobileGlassMode } from './mobile-glass';
 import { ErrorBoundary } from '../error-boundary';
 import { LoroAppSidebar } from '../loro-app-sidebar';
 import { MobileSidebarDrawer } from './mobile-sidebar-drawer';
@@ -45,10 +45,10 @@ export function MobileWorkspaceLayout({
   // search-only navigations don't re-render the whole mobile shell.
   const pathname = useLocation({ select: (l) => l.pathname });
   const [drawerOpen, setDrawerOpen] = useAtom(mobileDrawerOpenAtom);
+  const mobileGlassPowerSave = useAtomValue(mobileGlassPowerSaveAtom);
   const params = useParams({ strict: false });
   const workspaceName = params.workspaceName;
   const matchRoute = useMatchRoute();
-  const search = useLocation({ select: (l) => l.search as Record<string, unknown> });
 
   /* The home/project landing and the session detail page form a single
      navigation *stack* on mobile: the landing stays mounted as the base and
@@ -62,18 +62,16 @@ export function MobileWorkspaceLayout({
       matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false);
 
   const onSessionRoute =
-    workspaceName != null &&
-    matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false;
-  const onBareLanding =
-    workspaceName != null &&
-    matchRoute({ to: '/$workspaceName/chat' }) !== false &&
-    !search.context &&
-    !search.project &&
-    !search.machine &&
-    !search.repo;
-
+    workspaceName != null && matchRoute({ to: '/$workspaceName/sessions/$sessionId' }) !== false;
   useMobileSyncPhaseDriver(workspaceReady);
-  useMobileStartupMainBrain({ enabled: workspaceReady, workspaceName, onLanding: onBareLanding });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    return watchMobileGlassMode({
+      root: document.documentElement,
+      powerSaveEnabled: mobileGlassPowerSave,
+    });
+  }, [mobileGlassPowerSave]);
   const connectionUiState = useAtomValue(lodyConnectionUiStateAtom);
   const syncPhase = useAtomValue(mobileSyncPhaseAtom);
 

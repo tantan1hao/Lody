@@ -37,7 +37,8 @@ type MachineFlockSyncState = {
   healAwaitingVerification: boolean;
   consecutiveHealFailures: number;
   healInFlight: Promise<void> | null;
-  // Same-doc rebuilds wait until this time.
+  // Same-doc rebuilds wait until this time. markDirty syncs immediately, so
+  // the retry timer alone does not stop a tight rebuild loop.
   nextRebuildAtMs: number;
 };
 
@@ -321,7 +322,7 @@ export class MachineFlockSyncCoordinator {
     this.healStats.detected += 1;
     const now = Date.now();
     if (now < state.nextRebuildAtMs) {
-      this.scheduleRetry(state, `selfheal-backoff:${reason}`, state.nextRebuildAtMs - now);
+      this.scheduleRetry(state, `selfheal-backoff:${reason}`, false, state.nextRebuildAtMs - now);
       return;
     }
     if (state.healAwaitingVerification) {
@@ -377,10 +378,9 @@ export class MachineFlockSyncCoordinator {
     return computeLoroReconnectDelayMs(attempt, {
       baseDelayMs:
         this.retryBaseDelayMs ??
-        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_BASE_DELAY_MS', 5_000),
+        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_BASE_DELAY_MS', 1_000),
       maxDelayMs:
-        this.retryMaxDelayMs ??
-        readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
+        this.retryMaxDelayMs ?? readTimeoutEnv('LODY_LORO_MACHINE_FLOCK_RETRY_MAX_DELAY_MS', 60_000),
       random: this.random,
     });
   }
@@ -390,7 +390,7 @@ export class MachineFlockSyncCoordinator {
     const delayMs = this.retryDelayMs(state.retryAttempt);
     state.retryAttempt += 1;
     state.nextRebuildAtMs = Date.now() + delayMs;
-    this.scheduleRetry(state, reason, delayMs);
+    this.scheduleRetry(state, reason, false, delayMs);
   }
 
   private noteHealVerified(state: MachineFlockSyncState, reason: string): void {
@@ -560,9 +560,16 @@ export class MachineFlockSyncCoordinator {
   private scheduleRetry(
     state: MachineFlockSyncState,
     reason: string,
+    resetBackoff: boolean,
     delayOverrideMs?: number
   ): void {
-    if (this.cleanedUp || !state.dirty || state.retryTimer) {
+    if (this.cleanedUp || !state.dirty) {
+      return;
+    }
+    if (resetBackoff) {
+      state.retryAttempt = 0;
+    }
+    if (state.retryTimer) {
       return;
     }
 
@@ -570,10 +577,7 @@ export class MachineFlockSyncCoordinator {
     if (delayOverrideMs === undefined) {
       state.retryAttempt += 1;
     }
-    const run = () => {
-      if (state.retryTimer !== timer) {
-        return;
-      }
+    state.retryTimer = setTimeout(() => {
       state.retryTimer = null;
       if (this.cleanedUp || !state.dirty) {
         return;

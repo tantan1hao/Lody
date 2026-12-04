@@ -66,17 +66,28 @@ import {
 import { AskUserQuestionCard } from '@/components/sessions/ask-user-question-card';
 import { PermissionRequestCard } from '@/components/sessions/floating-permission-request';
 import { CommentReferenceCard } from './comment-reference-card';
-import {
-  AddAsCommentButton,
-  ConversationSelectionToolbar,
-} from './conversation-selection-toolbar';
+import { AddAsCommentButton, ConversationSelectionToolbar } from './conversation-selection-toolbar';
 import { resolveConversationQuotePayload } from './conversation-selection';
 import { VisualAnnotationReferenceCard } from './visual-annotation-reference-card';
 import { currentWorkspaceIdAtom } from '@/atoms';
 import { getAgentMetaByIdAtomFamily } from '@/atoms/agents';
 import { sessionMetaAtomFamily } from '@/atoms/doc-meta';
 import { authTokenAtom } from '@/atoms/runtime';
-import { useStickyScroll } from '@/hooks/use-sticky-scroll';
+import {
+  isLatestReplyGenerating,
+  latestReplyJumpPresentation,
+  parkFinishedReply,
+  measureCoveringHeaderHeight,
+  replyStartAlignmentOffset,
+  replyStartScrollOptions,
+  requestLatestReplyJump,
+  JUMP_TO_LATEST_REPLY_GENERATING_LABEL,
+  findLatestAssistantReplyRange,
+  measureAssistantReplyBox,
+  useStickyScroll,
+  type LatestReplyRow,
+  type LatestReplyViewport,
+} from '@/hooks/use-sticky-scroll';
 import { buildResendInputBlocks, isUndeliveredUserTurnEntry } from '@/lib/undelivered-user-turn';
 import { ConversationOutlineRail } from './conversation-outline-rail';
 import { useLatestRef } from '@/hooks/use-latest-ref';
@@ -92,7 +103,6 @@ import {
 } from '@/lib/conversation-outline';
 import {
   AlertCircle,
-  ArrowDown,
   BookOpen,
   Brain,
   BrushCleaning,
@@ -1001,10 +1011,10 @@ export const buildChatVirtualRows = ({
           break;
         }
       }
+      // Background-task summaries stay on the finished turn. Folding them into
+      // the worked group hid the count line once the answer arrived.
       const shouldUseWorkedGroup =
-        isTurnFinished &&
-        (segment.workBlockKeys.size > 0 || segmentSubagentTasks.length > 0) &&
-        hasVisibleFinalContent;
+        isTurnFinished && segment.workBlockKeys.size > 0 && hasVisibleFinalContent;
 
       const workedSearchEntries: { itemIndex: number }[] = [];
       for (let blockIndex = segmentStart; blockIndex < segmentEnd; blockIndex += 1) {
@@ -1055,9 +1065,6 @@ export const buildChatVirtualRows = ({
             appendBlockRows(workedRows, block, blockIndex, true);
           }
         }
-        if (segmentSubagentTasks.length > 0) {
-          appendSubagentTasksRow(workedRows, true);
-        }
       }
 
       const insertWorkedGroup = () => {
@@ -1098,6 +1105,9 @@ export const buildChatVirtualRows = ({
       if (!didInsertWorkedGroup) {
         insertWorkedGroup();
       }
+      if (segmentSubagentTasks.length > 0) {
+        appendSubagentTasksRow(assistantRows, false);
+      }
     }
 
     const showDurationInFooter = !anySegmentUsesWorkedGroup;
@@ -1136,6 +1146,44 @@ export const buildChatVirtualRows = ({
 
   return rows;
 };
+
+function findLatestAssistantTurn(
+  items: readonly ChatStreamItem[]
+): { id: string; finished: boolean } | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.type !== 'message' || item.message.role !== 'assistant') continue;
+    return { id: item.message.id, finished: item.message.finished === true };
+  }
+  return null;
+}
+
+/** Worked summaries, thoughts, and the footer are not the answer's first line. */
+function asLatestReplyRows(rows: readonly ChatVirtualRow[]): LatestReplyRow[] {
+  return rows.map((row) => ({
+    type: row.type,
+    messageIndex: row.messageIndex,
+    process:
+      row.type === 'assistant' && (row.isWorkedDetail === true || row.content.kind !== 'content'),
+  }));
+}
+
+/** Rounded control above the composer. Hit target stays at least 44px. */
+export function LatestReplyJumpButton({ label, onJump }: { label: string; onJump: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      data-jump-to-latest-reply=""
+      aria-label={label}
+      className="pointer-events-auto h-11 min-h-11 min-w-11 rounded-full border border-border/70 px-4 shadow-lg"
+      style={{ minHeight: 44, minWidth: 44 }}
+      onClick={onJump}
+    >
+      {label}
+    </Button>
+  );
+}
 
 /**
  * Chat virtual scroll using Virtua library.
@@ -1195,6 +1243,14 @@ export const SessionChatStreamView = forwardRef<
     const [assistantExpansionVersion, setAssistantExpansionVersion] = useState(0);
     const [hoveredAssistantMessageId, setHoveredAssistantMessageId] = useState<string | null>(null);
     const pendingExpandedGroupRowKeyRef = useRef<string | null>(null);
+    const userScrollGestureRef = useRef(false);
+    const syncJumpButtonRef = useRef<() => void>(() => {});
+    const virtualRowsRef = useRef<ChatVirtualRow[]>([]);
+    const itemsRef = useRef(items);
+    const agentActivityRef = useRef(false);
+    const parkedReplyIdRef = useRef<string | null>(null);
+    const sawUnfinishedReplyIdRef = useRef<string | null>(null);
+    const [jumpUi, setJumpUi] = useState({ visible: false, label: '' });
     const groupExpansionAutoScrollSuppressedRef = useRef(false);
     const releaseGroupExpansionSuppressionRef = useRef(false);
     /**
@@ -1202,7 +1258,11 @@ export const SessionChatStreamView = forwardRef<
      * state, because `autoScrollSuppressedRef` below reads it — see
      * `handleOutlineJump` for what maintains it.
      */
-    const pendingOutlineJumpRef = useRef<{ rowIndex: number; attempts: number } | null>(null);
+    const pendingOutlineJumpRef = useRef<{
+      rowIndex: number;
+      attempts: number;
+      clearance: number;
+    } | null>(null);
     /**
      * Every reason this component has to stop follow-output. Group expansion
      * releases in the layout effect of its own commit; an outline jump releases
@@ -1287,6 +1347,9 @@ export const SessionChatStreamView = forwardRef<
       messageFileDiffEntriesByTurn,
     ]);
     const leadingRowCount = leadingContent == null ? 0 : 1;
+    virtualRowsRef.current = virtualRows;
+    itemsRef.current = items;
+    agentActivityRef.current = Boolean(agentActivityLabel);
 
     /**
      * The gap between the viewport's scroll space and Virtua's item-offset
@@ -1306,13 +1369,18 @@ export const SessionChatStreamView = forwardRef<
      * `offset` compensation a jump settles a padding's worth low, and the
      * outline rail then reports the round BEFORE the one that was asked for.
      * (`scrollViewportToRealBottom` compensates the bottom padding the same way.)
+     *
+     * `clearance` is only for the latest-reply jump: pixels a floating header
+     * covers at the top of this scrollport, measured from the header element.
+     * Outline and group jumps pass 0 so their coordinate space stays put.
      */
     const scrollRowToTop = useCallback(
-      (rowIndex: number, smooth = false) => {
+      (rowIndex: number, smooth = false, clearance = 0) => {
         vlistRef.current?.scrollToIndex(rowIndex + leadingRowCount, {
-          align: 'start',
           smooth,
-          offset: itemOffsetDeltaRef.current,
+          ...replyStartScrollOptions(
+            replyStartAlignmentOffset(itemOffsetDeltaRef.current, clearance)
+          ),
         });
       },
       [leadingRowCount]
@@ -1344,6 +1412,7 @@ export const SessionChatStreamView = forwardRef<
       scrollToBottom,
       initialScrollRestored,
       handleScroll,
+      releaseFollow,
     } = useStickyScroll({
       sessionId,
       vlistRef,
@@ -1439,6 +1508,7 @@ export const SessionChatStreamView = forwardRef<
       const remeasure = () => {
         measureItemOffsetDeltaRef.current();
         syncActiveOutlineIndexRef.current();
+        syncJumpButtonRef.current();
       };
       remeasure();
       return observeResizeOnAnimationFrame(scrollViewportElement, remeasure);
@@ -1477,7 +1547,7 @@ export const SessionChatStreamView = forwardRef<
       (outlineIndex: number) => {
         const anchor = outlineAnchors.find((item) => item.outlineIndex === outlineIndex);
         if (!anchor) return;
-        pendingOutlineJumpRef.current = { rowIndex: anchor.rowIndex, attempts: 0 };
+        pendingOutlineJumpRef.current = { rowIndex: anchor.rowIndex, attempts: 0, clearance: 0 };
         scrollRowToTop(anchor.rowIndex);
         // Clicking the round already at the top scrolls nowhere, so no
         // `onScrollEnd` will arrive to clear the pending jump — and suppression
@@ -1494,7 +1564,8 @@ export const SessionChatStreamView = forwardRef<
       const pending = pendingOutlineJumpRef.current;
       if (!pending) return;
       if (
-        outlineJumpDrift(pending.rowIndex) <= OUTLINE_JUMP_TOLERANCE_PX ||
+        Math.abs(outlineJumpDrift(pending.rowIndex) - pending.clearance) <=
+          OUTLINE_JUMP_TOLERANCE_PX ||
         pending.attempts >= OUTLINE_JUMP_MAX_CORRECTIONS
       ) {
         // Not settling within the bound means the target simply cannot reach the
@@ -1506,8 +1577,9 @@ export const SessionChatStreamView = forwardRef<
       pendingOutlineJumpRef.current = {
         rowIndex: pending.rowIndex,
         attempts: pending.attempts + 1,
+        clearance: pending.clearance,
       };
-      scrollRowToTop(pending.rowIndex);
+      scrollRowToTop(pending.rowIndex, false, pending.clearance);
     }, [outlineJumpDrift, scrollRowToTop]);
 
     // Any real input abandons the correction: a reader who starts scrolling
@@ -1517,13 +1589,24 @@ export const SessionChatStreamView = forwardRef<
       const abandon = () => {
         pendingOutlineJumpRef.current = null;
       };
+      const onTouchStart = () => {
+        userScrollGestureRef.current = true;
+        abandon();
+      };
+      const onTouchEnd = () => {
+        userScrollGestureRef.current = false;
+      };
       const options = { passive: true } as const;
       scrollViewportElement.addEventListener('wheel', abandon, options);
-      scrollViewportElement.addEventListener('touchstart', abandon, options);
+      scrollViewportElement.addEventListener('touchstart', onTouchStart, options);
+      scrollViewportElement.addEventListener('touchend', onTouchEnd, options);
+      scrollViewportElement.addEventListener('touchcancel', onTouchEnd, options);
       scrollViewportElement.addEventListener('keydown', abandon, options);
       return () => {
         scrollViewportElement.removeEventListener('wheel', abandon);
-        scrollViewportElement.removeEventListener('touchstart', abandon);
+        scrollViewportElement.removeEventListener('touchstart', onTouchStart);
+        scrollViewportElement.removeEventListener('touchend', onTouchEnd);
+        scrollViewportElement.removeEventListener('touchcancel', onTouchEnd);
         scrollViewportElement.removeEventListener('keydown', abandon);
       };
     }, [scrollViewportElement]);
@@ -1533,13 +1616,114 @@ export const SessionChatStreamView = forwardRef<
     // message while the list sits at its start. setState with an unchanged
     // boolean bails out, so per-scroll-event updates are effectively free.
     const [isScrolledFromTop, setIsScrolledFromTop] = useState(false);
+    const readLatestReplyFrame = useCallback((): LatestReplyViewport | null => {
+      const vlist = vlistRef.current;
+      const range = findLatestAssistantReplyRange(asLatestReplyRows(virtualRowsRef.current));
+      if (!vlist || !range || !(vlist.viewportSize > 0)) return null;
+      const box = measureAssistantReplyBox({
+        getOffset: (index) => vlist.getItemOffset(index),
+        getSize: (index) => vlist.getItemSize(index),
+        startRow: range.start,
+        endRow: range.end,
+        leadingRowCount,
+      });
+      return {
+        scrollOffset: vlist.scrollOffset,
+        scrollSize: vlist.scrollSize,
+        viewportSize: vlist.viewportSize,
+        replyStart: box.replyStart,
+        replyEnd: box.replyEnd,
+      };
+    }, [leadingRowCount]);
+
+    const syncJumpButton = useCallback(() => {
+      const latest = findLatestAssistantTurn(itemsRef.current);
+      const presentation = latestReplyJumpPresentation({
+        showScrollToLatest,
+        frame: readLatestReplyFrame(),
+        generating: isLatestReplyGenerating({
+          assistantFinished: latest ? latest.finished : null,
+          agentActivity: agentActivityRef.current,
+        }),
+      });
+      setJumpUi((current) =>
+        current.visible === presentation.visible && current.label === presentation.label
+          ? current
+          : presentation
+      );
+    }, [readLatestReplyFrame, showScrollToLatest]);
+    syncJumpButtonRef.current = syncJumpButton;
+
+    const scrollLatestReplyToStart = useCallback(
+      (rowIndex: number) => {
+        releaseFollow();
+        const clearance = scrollViewportElement
+          ? measureCoveringHeaderHeight(scrollViewportElement)
+          : 0;
+        pendingOutlineJumpRef.current = { rowIndex, attempts: 0, clearance };
+        scrollRowToTop(rowIndex, false, clearance);
+        if (Math.abs(outlineJumpDrift(rowIndex) - clearance) <= OUTLINE_JUMP_TOLERANCE_PX) {
+          pendingOutlineJumpRef.current = null;
+        }
+        syncJumpButton();
+      },
+      [outlineJumpDrift, releaseFollow, scrollRowToTop, scrollViewportElement, syncJumpButton]
+    );
+
+    const jumpToLatestReply = useCallback(() => {
+      requestLatestReplyJump({
+        rows: asLatestReplyRows(virtualRowsRef.current),
+        releaseFollow,
+        scrollToReplyStart: scrollLatestReplyToStart,
+      });
+    }, [releaseFollow, scrollLatestReplyToStart]);
+
+    useLayoutEffect(() => {
+      const latest = findLatestAssistantTurn(items);
+      if (!latest) return;
+      if (!latest.finished) {
+        sawUnfinishedReplyIdRef.current = latest.id;
+        return;
+      }
+      if (parkedReplyIdRef.current === latest.id) return;
+      const justFinished = sawUnfinishedReplyIdRef.current === latest.id;
+      const frame = readLatestReplyFrame();
+      if (!justFinished) {
+        parkedReplyIdRef.current = latest.id;
+        return;
+      }
+      if (!frame) return;
+      const range = findLatestAssistantReplyRange(asLatestReplyRows(virtualRowsRef.current));
+      if (!range) return;
+      const replyHeight = frame.replyEnd - frame.replyStart;
+      if (replyHeight <= 0) return;
+      parkFinishedReply({
+        userOwnsScroll: !isSticky || userScrollGestureRef.current,
+        replyJustFinished: true,
+        replyHeight,
+        viewportHeight: frame.viewportSize,
+        scrollToReplyStart: () => {
+          parkedReplyIdRef.current = latest.id;
+          scrollLatestReplyToStart(range.start);
+        },
+      });
+      if (parkedReplyIdRef.current !== latest.id) {
+        parkedReplyIdRef.current = latest.id;
+      }
+    }, [isSticky, items, readLatestReplyFrame, scrollLatestReplyToStart, virtualRows]);
+
+    useLayoutEffect(() => {
+      syncJumpButton();
+    }, [agentActivityLabel, items, syncJumpButton, virtualRows]);
+
     const handleStreamScroll = useCallback(
       (offset: number) => {
         handleScroll(offset);
         setIsScrolledFromTop(offset > 0);
         syncActiveOutlineIndex();
+        syncJumpButton();
       },
-      [handleScroll, syncActiveOutlineIndex]
+      [handleScroll, syncActiveOutlineIndex, syncJumpButton]
     );
 
     const scrollToIndex = useCallback(
@@ -1620,13 +1804,7 @@ export const SessionChatStreamView = forwardRef<
         ...(onRoomWidgetSelect ? { selectRoomWidget: onRoomWidgetSelect } : {}),
         ...(onNavigateSession ? { navigateSession: onNavigateSession } : {}),
       }),
-      [
-        addCommentReference,
-        onNavigateSession,
-        onOpenHtmlFile,
-        onRoomWidgetSelect,
-        sendMessage,
-      ]
+      [addCommentReference, onNavigateSession, onOpenHtmlFile, onRoomWidgetSelect, sendMessage]
     );
     const hasOnlyEmptyItem = items.length === 1 && items[0]?.type === 'empty';
 
@@ -1648,6 +1826,10 @@ export const SessionChatStreamView = forwardRef<
         </SessionChatActionContext.Provider>
       );
     }
+
+    const latestReplyStartRow = findLatestAssistantReplyRange(
+      asLatestReplyRows(virtualRows)
+    )?.start;
 
     return (
       <SessionChatActionContext.Provider value={chatActionContextValue}>
@@ -1693,7 +1875,7 @@ export const SessionChatStreamView = forwardRef<
                 {leadingContent == null ? null : (
                   <div data-conversation-leading-content="">{leadingContent}</div>
                 )}
-                {virtualRows.map((row) => {
+                {virtualRows.map((row, rowIndex) => {
                   if (row.type === 'standard') {
                     // Standard rows are only ever system or user messages
                     // (assistant turns are flattened into `assistant` rows below),
@@ -1740,6 +1922,7 @@ export const SessionChatStreamView = forwardRef<
                       isTurnHovered={hoveredAssistantMessageId === row.item.message.id}
                       onTurnHoverChange={handleAssistantTurnHoverChange}
                       conversationFontSize={conversationFontSize}
+                      isLatestReplyStart={latestReplyStartRow === rowIndex}
                     />
                   );
                 })}
@@ -1768,23 +1951,23 @@ export const SessionChatStreamView = forwardRef<
                 enableArrivalIntent
               />
             )}
-            {showScrollToLatest && !isSticky && (
-              /* Full-bleed overlay; ConversationColumn carries the shared
-                 horizontal gutter so the button lines up with the composer. */
-              <div className="pointer-events-none absolute inset-x-0 bottom-4">
-                <ConversationColumn className="flex justify-end">
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    className="pointer-events-auto rounded-full border border-border/70 shadow-lg"
-                    onClick={scrollToBottom}
-                    aria-label={t('sessions.scrollToLatest')}
-                  >
-                    <ArrowDown className="h-4 w-4" />
-                  </Button>
+            {jumpUi.visible ? (
+              /* Sits in the message pane, above the composer. Centered so it
+                 stays clear of the queue / guide control in the composer footer. */
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10">
+                <ConversationColumn className="flex justify-center">
+                  <LatestReplyJumpButton
+                    label={t(
+                      jumpUi.label === JUMP_TO_LATEST_REPLY_GENERATING_LABEL
+                        ? 'sessions.jumpToLatestReplyGenerating'
+                        : 'sessions.jumpToLatestReply',
+                      jumpUi.label
+                    )}
+                    onJump={jumpToLatestReply}
+                  />
                 </ConversationColumn>
               </div>
-            )}
+            ) : null}
             {addCommentReference ? (
               <ConversationSelectionToolbar
                 addCommentReference={addCommentReference}
@@ -1892,9 +2075,7 @@ const RoomSpeechView = ({
           </span>
         ) : null}
       </div>
-      {item.replyTo ? (
-        <div className="mb-1 text-[11px] text-muted-foreground">Reply</div>
-      ) : null}
+      {item.replyTo ? <div className="mb-1 text-[11px] text-muted-foreground">Reply</div> : null}
       <div className="whitespace-pre-wrap text-sm">{item.text}</div>
       {item.images && item.images.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-2">
@@ -1928,9 +2109,7 @@ const RoomSpeechView = ({
         </div>
       ) : null}
       {item.secretRequest ? (
-        <div className="mt-2 text-xs text-muted-foreground">
-          Secret: {item.secretRequest.label}
-        </div>
+        <div className="mt-2 text-xs text-muted-foreground">Secret: {item.secretRequest.label}</div>
       ) : null}
     </div>
   );
@@ -1976,11 +2155,7 @@ const SystemMessageRowView = ({
             onNavigateSession={onNavigateSession}
           />
         ) : item.type === 'room_speech' ? (
-          <RoomSpeechView
-            key={`room-speech-${itemIndex}`}
-            item={item}
-            entryId={message.id}
-          />
+          <RoomSpeechView key={`room-speech-${itemIndex}`} item={item} entryId={message.id} />
         ) : item.type === 'agent_message' ? (
           <div
             key={`agent-message-${itemIndex}`}
@@ -3018,8 +3193,7 @@ const UserMessageRowView = ({
               <AddAsCommentButton
                 className={cn(
                   'transition-opacity',
-                  !isMobile &&
-                    'opacity-0 group-hover/usermsg:opacity-100 focus-visible:opacity-100'
+                  !isMobile && 'opacity-0 group-hover/usermsg:opacity-100 focus-visible:opacity-100'
                 )}
                 onClick={handleAddAsComment}
               />
@@ -3833,6 +4007,7 @@ interface AssistantChatItemProps {
   isTurnHovered: boolean;
   onTurnHoverChange: (messageId: string, hovered: boolean) => void;
   conversationFontSize: ConversationFontSize;
+  isLatestReplyStart?: boolean;
 }
 
 // Rows for unchanged turns are reference-stable via `assistantTurnRowsCache`,
@@ -3911,7 +4086,8 @@ const areAssistantChatItemPropsEqual = (
   prev.isForking === next.isForking &&
   prev.isTurnHovered === next.isTurnHovered &&
   prev.onTurnHoverChange === next.onTurnHoverChange &&
-  prev.conversationFontSize === next.conversationFontSize;
+  prev.conversationFontSize === next.conversationFontSize &&
+  prev.isLatestReplyStart === next.isLatestReplyStart;
 
 const AssistantChatItem = memo(function AssistantChatItem({
   row,
@@ -3928,6 +4104,7 @@ const AssistantChatItem = memo(function AssistantChatItem({
   isTurnHovered,
   onTurnHoverChange,
   conversationFontSize,
+  isLatestReplyStart = false,
 }: AssistantChatItemProps) {
   const message = row.item.message;
   const { content } = row;
@@ -4101,6 +4278,7 @@ const AssistantChatItem = memo(function AssistantChatItem({
           data-native-selection-allow
           data-session-turn-id={message.id}
           data-session-turn-role="assistant"
+          data-latest-reply-start={isLatestReplyStart ? '' : undefined}
         >
           {rowBody}
         </div>

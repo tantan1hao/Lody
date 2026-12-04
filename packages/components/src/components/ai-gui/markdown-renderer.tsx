@@ -12,7 +12,6 @@ import {
 import { createMathPlugin } from '@streamdown/math';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
-import remarkGfm from 'remark-gfm';
 import {
   Streamdown,
   defaultUrlTransform,
@@ -37,8 +36,7 @@ import {
   isMarkdownAgentFileHref,
   parseMarkdownAgentFileHref,
 } from '@/lib/markdown-agent-file-link';
-import { matchWholeFilePath, splitTextIntoFilePathSegments } from '@/lib/linkify-file-paths';
-import { remarkSingleDollarTextMath } from '@/lib/markdown-single-dollar-math';
+import { MARKDOWN_REMARK_PLUGINS } from '@/lib/assistant-markdown';
 import { cn } from '@/lib/utils';
 import { usePrLinkInterceptor } from './pr-link-context';
 import {
@@ -71,14 +69,6 @@ type MarkdownPictureProps = ComponentPropsWithoutRef<'picture'> & {
 
 type MarkdownImageProps = ComponentPropsWithoutRef<'img'> & {
   node?: unknown;
-};
-
-type MdastNode = {
-  type: string;
-  value?: string;
-  children?: MdastNode[];
-  url?: string;
-  title?: string | null;
 };
 
 // `!` prefixes are load-bearing: Streamdown wraps its output in a div with
@@ -203,196 +193,6 @@ function MarkdownExternalLink({
     </a>
   );
 }
-
-const AUTOLINK_PATTERN = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/giu;
-
-const countChar = (value: string, char: string) =>
-  Array.from(value).reduce((count, current) => count + (current === char ? 1 : 0), 0);
-
-const splitAutolinkTrailing = (value: string) => {
-  let url = value;
-  let trailing = '';
-
-  while (url.length > 0) {
-    const last = url[url.length - 1];
-    if (!last) break;
-
-    if (last === ')' && countChar(url, ')') <= countChar(url, '(')) break;
-    if (last === ']' && countChar(url, ']') <= countChar(url, '[')) break;
-    if (last === '}' && countChar(url, '}') <= countChar(url, '{')) break;
-
-    if (!/[\]})"'.,:;!?，。！？；：”’»›]+/u.test(last)) break;
-
-    trailing = `${last}${trailing}`;
-    url = url.slice(0, -1);
-  }
-
-  return { url, trailing };
-};
-
-const linkifyTextValue = (value: string): MdastNode[] => {
-  const result: MdastNode[] = [];
-  AUTOLINK_PATTERN.lastIndex = 0;
-
-  let cursor = 0;
-  let match = AUTOLINK_PATTERN.exec(value);
-  if (!match) {
-    return [{ type: 'text', value }];
-  }
-
-  while (match) {
-    const rawUrl = match[0];
-    const matchStart = match.index;
-    const matchEnd = matchStart + rawUrl.length;
-
-    if (matchStart > cursor) {
-      result.push({ type: 'text', value: value.slice(cursor, matchStart) });
-    }
-
-    const { url, trailing } = splitAutolinkTrailing(rawUrl);
-    if (url.length === 0) {
-      result.push({ type: 'text', value: rawUrl });
-    } else {
-      const href = url.startsWith('www.') ? `https://${url}` : url;
-      result.push({
-        type: 'link',
-        url: href,
-        title: null,
-        children: [{ type: 'text', value: url }],
-      });
-
-      if (trailing.length > 0) {
-        result.push({ type: 'text', value: trailing });
-      }
-    }
-
-    cursor = matchEnd;
-    match = AUTOLINK_PATTERN.exec(value);
-  }
-
-  if (cursor < value.length) {
-    result.push({ type: 'text', value: value.slice(cursor) });
-  }
-
-  return result;
-};
-
-const remarkLinkifyPlainUrls = () => {
-  const walk = (node: MdastNode) => {
-    if (node.type === 'link' || node.type === 'linkReference') return;
-    if (node.type === 'code') return;
-
-    const children = node.children;
-    if (!Array.isArray(children) || children.length === 0) return;
-
-    const nextChildren: MdastNode[] = [];
-    for (const child of children) {
-      if (child.type === 'text' && typeof child.value === 'string') {
-        const linkified = linkifyTextValue(child.value);
-        nextChildren.push(...linkified);
-        continue;
-      }
-
-      if (child.type === 'inlineCode' && typeof child.value === 'string') {
-        const value = child.value;
-        AUTOLINK_PATTERN.lastIndex = 0;
-        if (AUTOLINK_PATTERN.test(value)) {
-          const linkified = linkifyTextValue(value);
-          const wrappedChildren: MdastNode[] = linkified.map((n) => {
-            if (n.type === 'link') {
-              return {
-                ...n,
-                children: [{ type: 'inlineCode', value: (n.children?.[0] as MdastNode)?.value }],
-              };
-            }
-            return { type: 'inlineCode', value: n.value };
-          });
-          nextChildren.push(...wrappedChildren);
-        } else {
-          nextChildren.push(child);
-        }
-        continue;
-      }
-
-      nextChildren.push(child);
-      walk(child);
-    }
-
-    node.children = nextChildren;
-  };
-
-  return (tree: unknown) => {
-    if (typeof tree !== 'object' || tree === null) return;
-    const root = tree as MdastNode;
-    if (typeof root.type !== 'string') return;
-    walk(root);
-  };
-};
-
-// Auto-link bare file paths (text + whole-content inline code) into the same
-// `link` nodes that explicit markdown file links use, so they flow through the
-// `a` -> AgentFileLink renderer. Runs AFTER URL linkify so URLs are already
-// `link` nodes (which this walk skips) and can't be re-grabbed as paths.
-const buildFilePathLinkNode = (path: string): MdastNode => ({
-  type: 'link',
-  url: path,
-  title: null,
-  children: [{ type: 'text', value: path }],
-});
-
-const remarkLinkifyFilePaths = () => {
-  const walk = (node: MdastNode) => {
-    if (node.type === 'link' || node.type === 'linkReference') return;
-    if (node.type === 'code') return;
-
-    const children = node.children;
-    if (!Array.isArray(children) || children.length === 0) return;
-
-    const nextChildren: MdastNode[] = [];
-    for (const child of children) {
-      if (child.type === 'text' && typeof child.value === 'string') {
-        const segments = splitTextIntoFilePathSegments(child.value);
-        if (segments.length === 1 && segments[0]?.type === 'text') {
-          nextChildren.push(child);
-          continue;
-        }
-        for (const segment of segments) {
-          nextChildren.push(
-            segment.type === 'path'
-              ? buildFilePathLinkNode(segment.value)
-              : { type: 'text', value: segment.value }
-          );
-        }
-        continue;
-      }
-
-      if (child.type === 'inlineCode' && typeof child.value === 'string') {
-        const path = matchWholeFilePath(child.value);
-        nextChildren.push(path ? buildFilePathLinkNode(path) : child);
-        continue;
-      }
-
-      nextChildren.push(child);
-      walk(child);
-    }
-
-    node.children = nextChildren;
-  };
-
-  return (tree: unknown) => {
-    if (typeof tree !== 'object' || tree === null) return;
-    const root = tree as MdastNode;
-    if (typeof root.type !== 'string') return;
-    walk(root);
-  };
-};
-
-const MARKDOWN_REMARK_PLUGINS = [
-  remarkGfm,
-  remarkLinkifyPlainUrls,
-  remarkLinkifyFilePaths,
-  remarkSingleDollarTextMath,
-];
 
 const MARKDOWN_MATH_PLUGIN = createMathPlugin();
 

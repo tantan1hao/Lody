@@ -1,4 +1,4 @@
-import { isRecognizedFilePath } from '@/components/icons/file-icons/mappings';
+import { isRecognizedFilePath } from '../components/icons/file-icons/mappings';
 import { parseMarkdownAgentFileHref } from './markdown-agent-file-link';
 
 // Auto-detect bare file paths in agent Markdown (text nodes + inline code) and
@@ -15,9 +15,7 @@ import { parseMarkdownAgentFileHref } from './markdown-agent-file-link';
 // Wrongly-linkified paths fail open: the file viewer's open handler already
 // degrades gracefully when a path cannot be resolved.
 
-export type FilePathTextSegment =
-  | { type: 'text'; value: string }
-  | { type: 'path'; value: string };
+export type FilePathTextSegment = { type: 'text'; value: string } | { type: 'path'; value: string };
 
 // One greedy run of path-ish characters, plus an optional GitHub/VSCode/colon
 // line suffix. The char class excludes whitespace and CJK, so a candidate

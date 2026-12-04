@@ -129,6 +129,10 @@ LODY_OSS_UPDATE_URL='https://updates.example.com/lody-oss/' \
 pnpm --filter @lody/web-oss build
 ```
 
+### Web 静态包的缓存
+
+`index.html` 不缓存。部署时对 `index.html`，以及回退到它的文档请求，返回 `Cache-Control: no-cache`。带内容哈希的静态资源（`/assets/` 下的脚本和样式）保持长缓存：`Cache-Control: public, max-age=31536000, immutable`。nginx 配置由部署另行套用。
+
 ### macOS
 
 首版没有 Developer ID，只生成 `LodyOSS-0.89.0-arm64.dmg`，不生成 ZIP 或 `latest-mac.yml`。应用每 30 分钟读取 `release.json`；发现新版本时显示“下载新版”并打开 DMG，不尝试 Squirrel.Mac 静默安装。

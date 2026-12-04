@@ -10,6 +10,7 @@
  *
  * 用法：node scripts/brain-tasks-sync.mjs [--dry-run] [--force] [--ledger 文件] [--state 文件]
  *        [--room machine-<id>] [--anchor <会话号>] [--cli index.js] [--helper Lody Helper 路径]
+ *        [--radar-db radar.db]
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +18,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readRadarCards } from './export-mobile-radar-cards.mjs';
 
 export const META_KEY = 'brainTasks';
 export const MAX_TASKS = 60;
@@ -81,11 +83,21 @@ export function ledgerKey(normalized) {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
-/** 决定要不要写：内容和上次写成功的一样且没 --force 就不写。 */
-export function planWrite({ normalized, state, force = false, now = Date.now() }) {
-  const key = ledgerKey(normalized);
-  const changed = force || !state || state.key !== key;
-  return { changed, key, patch: { [META_KEY]: { ...normalized, at: now } } };
+/**
+ * 台账内容没变就不重写。雷达读成功则例外：即使卡片仍是空的，也要写下这次同步时间。
+ * 首页停更看的是 radarCards.at，不看最新一条消息。跳过这次写入会把钟停在上次发布。
+ */
+export function planWrite({ normalized, radarCards, state, force = false, now = Date.now() }) {
+  const brainKey = ledgerKey(normalized);
+  const key = radarCards === undefined ? brainKey : ledgerKey({ normalized, radarCards });
+  // 上次成功同步的 key 含雷达快照。这次队列读失败时，台账没变就不能当成新内容。
+  const sameBrain =
+    !!state && (state.key === key || state.key === brainKey || state.brainKey === brainKey);
+  const contentChanged = force || !state || !sameBrain;
+  const changed = contentChanged || radarCards !== undefined;
+  const patch = { [META_KEY]: { ...normalized, at: now } };
+  if (radarCards !== undefined) patch.radarCards = { at: now, cards: radarCards };
+  return { changed, key, brainKey, patch };
 }
 
 export function parseArgs(argv) {
@@ -98,10 +110,20 @@ export function parseArgs(argv) {
     room: undefined,
     anchor: process.env.BRAIN_TASKS_ANCHOR || undefined,
     cli: path.join(home, 'cc', 'wf-lody', 'lody-cli', 'index.js'),
-    helper: '/Applications/Lody OSS.app/Contents/Frameworks/Lody OSS Helper.app/Contents/MacOS/Lody OSS Helper',
+    helper:
+      '/Applications/Lody OSS.app/Contents/Frameworks/Lody OSS Helper.app/Contents/MacOS/Lody OSS Helper',
     lodyHome: path.join(home, '.lody-oss'),
   };
-  const valued = { '--ledger': 'ledger', '--state': 'state', '--room': 'room', '--anchor': 'anchor', '--cli': 'cli', '--helper': 'helper', '--lody-home': 'lodyHome' };
+  const valued = {
+    '--ledger': 'ledger',
+    '--state': 'state',
+    '--room': 'room',
+    '--anchor': 'anchor',
+    '--cli': 'cli',
+    '--helper': 'helper',
+    '--lody-home': 'lodyHome',
+    '--radar-db': 'radarDb',
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') opts.dryRun = true;
@@ -152,13 +174,18 @@ function runCli(opts, args) {
     timeout: 300_000,
   });
   const line = (r.stdout || '').split('\n').find((l) => l.startsWith('{"ok"'));
-  return line ? JSON.parse(line) : { ok: false, error: `rc=${r.status} ${(r.stderr || '').slice(-200)}` };
+  return line
+    ? JSON.parse(line)
+    : { ok: false, error: `rc=${r.status} ${(r.stderr || '').slice(-200)}` };
 }
 
 function pickAnchor(opts) {
   if (opts.anchor) return opts.anchor;
   const listed = runCli(opts, ['list']);
-  const first = listed.ok && Array.isArray(listed.sessions) ? listed.sessions.find((s) => s && s.id) : undefined;
+  const first =
+    listed.ok && Array.isArray(listed.sessions)
+      ? listed.sessions.find((s) => s && s.id)
+      : undefined;
   if (!first) throw new Error('找不到可用的会话号（--anchor 或 BRAIN_TASKS_ANCHOR 指定一个）');
   return first.id;
 }
@@ -172,8 +199,17 @@ export function summarize(normalized) {
 export function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   const normalized = normalizeLedger(readFileSync(opts.ledger, 'utf8'));
+  let radarCards;
+  if (opts.radarDb) {
+    try {
+      radarCards = readRadarCards(opts.radarDb, Date.now(), { fetchDm: true }).radarCards.cards;
+    } catch {
+      // 队列读不到或解析不了时，不能把「最近同步」写成现在。
+      radarCards = undefined;
+    }
+  }
   const state = readJson(opts.state, null);
-  const plan = planWrite({ normalized, state, force: opts.force });
+  const plan = planWrite({ normalized, radarCards, state, force: opts.force });
   let room = opts.room;
   if (!room) {
     try {
@@ -182,10 +218,22 @@ export function main(argv = process.argv.slice(2)) {
       room = undefined;
     }
   }
-  const base = { key: META_KEY, room: room ?? '(未知)', changed: plan.changed, fingerprint: plan.key.slice(0, 12), ...summarize(normalized) };
+  const base = {
+    key: META_KEY,
+    room: room ?? '(未知)',
+    changed: plan.changed,
+    fingerprint: plan.key.slice(0, 12),
+    ...summarize(normalized),
+  };
   if (opts.dryRun) {
     const patchBytes = Buffer.byteLength(JSON.stringify(plan.patch));
-    console.log(JSON.stringify({ ok: true, dryRun: true, wouldWrite: plan.changed, patchBytes, ...base }, null, 1));
+    console.log(
+      JSON.stringify(
+        { ok: true, dryRun: true, wouldWrite: plan.changed, patchBytes, ...base },
+        null,
+        1
+      )
+    );
     console.log(JSON.stringify(plan.patch, null, 1));
     return 0;
   }
@@ -194,7 +242,8 @@ export function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (!room) throw new Error('读不到本机 machine-id，用 --room machine-<id> 指定');
-  if (!existsSync(opts.cli)) throw new Error(`没有 Lody 命令行副本 ${opts.cli}（先跑 make_lody_cli.py）`);
+  if (!existsSync(opts.cli))
+    throw new Error(`没有 Lody 命令行副本 ${opts.cli}（先跑 make_lody_cli.py）`);
   const anchor = pickAnchor(opts);
   const dir = mkdtempSync(path.join(tmpdir(), 'brain-tasks-'));
   try {
@@ -202,13 +251,20 @@ export function main(argv = process.argv.slice(2)) {
     writeFileSync(patchFile, JSON.stringify(plan.patch));
     const r = runCli(opts, ['put-room-meta', anchor, room, patchFile]);
     if (!r.ok) {
-      console.error(JSON.stringify({ ok: false, wrote: false, ...base, error: r.error ?? 'put-room-meta 失败' }));
+      console.error(
+        JSON.stringify({ ok: false, wrote: false, ...base, error: r.error ?? 'put-room-meta 失败' })
+      );
       return 1;
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  writeJsonAtomic(opts.state, { key: plan.key, at: plan.patch[META_KEY].at, room });
+  writeJsonAtomic(opts.state, {
+    key: plan.key,
+    brainKey: plan.brainKey,
+    at: plan.patch[META_KEY].at,
+    room,
+  });
   console.log(JSON.stringify({ ok: true, wrote: true, ...base }));
   return 0;
 }

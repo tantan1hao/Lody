@@ -15,6 +15,7 @@ export const MACHINE_PROTOCOL_CAPABILITIES = {
   sessionImageGet: 'sessionImageGet',
   sessionFileGet: 'sessionFileGet',
   sessionGroupChat: 'sessionGroupChat',
+  backgroundTaskControl: 'backgroundTaskControl',
 } as const;
 
 export const LOCAL_PROJECT_REMOVAL_PROTOCOL_VERSION = 1;
@@ -24,6 +25,7 @@ export const SESSION_IMAGE_SEND_PROTOCOL_VERSION = 1;
 export const SESSION_IMAGE_GET_PROTOCOL_VERSION = 1;
 export const SESSION_FILE_GET_PROTOCOL_VERSION = 1;
 export const SESSION_GROUP_CHAT_PROTOCOL_VERSION = 1;
+export const BACKGROUND_TASK_CONTROL_PROTOCOL_VERSION = 1;
 
 type MachineProtocolCapabilityCarrier = {
   protocolCapabilities?: MachineProtocolCapabilities;
@@ -60,6 +62,7 @@ export const CURRENT_MACHINE_PROTOCOL_CAPABILITIES: MachineProtocolCapabilities 
   [MACHINE_PROTOCOL_CAPABILITIES.sessionImageGet]: SESSION_IMAGE_GET_PROTOCOL_VERSION,
   [MACHINE_PROTOCOL_CAPABILITIES.sessionFileGet]: SESSION_FILE_GET_PROTOCOL_VERSION,
   [MACHINE_PROTOCOL_CAPABILITIES.sessionGroupChat]: SESSION_GROUP_CHAT_PROTOCOL_VERSION,
+  [MACHINE_PROTOCOL_CAPABILITIES.backgroundTaskControl]: BACKGROUND_TASK_CONTROL_PROTOCOL_VERSION,
 };
 
 /** Whether the target daemon supports preflighted local-project worktree cleanup and results. */

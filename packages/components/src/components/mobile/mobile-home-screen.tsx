@@ -43,6 +43,7 @@ import { cn } from '@/lib/utils';
 import { usePullToRefresh } from '@/hooks/use-pull-to-refresh';
 import { CarbonSettingsAdjust } from '@/components/icons/carbon-settings-adjust';
 import { GlassIconButton } from '@/components/mobile/glass-icon-button';
+import { mobileLinkHint } from '@/components/mobile/mobile-patch-1202';
 import { type MobileConversationItem } from './mobile-project-screen';
 import {
   MobileChatList,
@@ -60,6 +61,17 @@ import { MobileInitialLetterAvatar } from './mobile-initial-letter-avatar';
 import { CachedAvatarImg } from '@/components/cached-avatar-img';
 import { WorkspaceAvatar } from '@/components/workspace-avatar';
 import { MobileWorkspaceTabBar, type MobileBottomTabBarTabSpec } from './mobile-workspace-tabbar';
+import { useTranslation } from 'react-i18next';
+import { useAtom, useSetAtom } from 'jotai';
+import { atomWithStorage } from 'jotai/utils';
+import { Home, LayoutGrid, Menu } from 'lucide-react';
+import { mobileDrawerOpenAtom } from '@/atoms/ui';
+import { MobileHomeCommandBar } from './mobile-home-command';
+import { MobileMoreScreen, type MobileMoreEntry } from './mobile-more-screen';
+import './mobile-action-home.css';
+
+const mobilePinnedEntryAtom = atomWithStorage<string | null>('lody-mobile-pinned-entry', null);
+type MobileScreenTab = MobileHomeTab | 'home' | 'more' | 'pinned';
 
 /* Lazy so the Tasks surface (board/list + detail graph) stays out of the
    mobile home chunk for the vast majority of users who never enable the
@@ -361,6 +373,14 @@ export type MobileHomeScreenLabels = {
 };
 
 export type MobileHomeScreenProps = {
+  quickCompose?: {
+    value: string;
+    onChange: (value: string) => void;
+    disabled: boolean;
+    onSubmit: (text: string) => void;
+  };
+  startOnHome?: boolean;
+  actionOverview?: ReactNode;
   workspace: MobileHomeWorkspace;
   workspaceOptions?: MobileHomeWorkspaceOption[];
   machines: MobileHomeMachine[];
@@ -449,6 +469,11 @@ export type MobileHomeScreenProps = {
      instead and select via that. */
   onWorkspaceSelect?: (workspaceId: string) => void;
   onTabSelect?: (tab: MobileHomeTab) => void;
+  /**
+   * Bottom「对话」opens the pinned 主脑 session.
+   * Return false when no session was opened so the screen shows the list.
+   */
+  onOpenChatTab?: () => boolean;
   onLocalProjectSelect?: (projectId: string) => void;
   onGitHubRepositorySelect?: (repoFullName: string) => void;
   onChatSelect?: (chatId: string) => void;
@@ -852,9 +877,7 @@ function GhOwnerAvatar({ url, handle }: { url?: string | null; handle: string })
 
 /* Rounded card surface that wraps the flat row list on each tab. */
 function MobileHomeListShell({ children }: { children: ReactNode }) {
-  return (
-    <ul className="mx-3 overflow-hidden rounded-2xl border border-border/40 bg-card">{children}</ul>
-  );
+  return <ul className="mobile-glass-card mx-3 overflow-hidden rounded-2xl border">{children}</ul>;
 }
 
 /* Single row in the flat home list. Slots:
@@ -973,7 +996,7 @@ function RecentItemsRow<TItem extends { id: string }>({
             type="button"
             onClick={() => onSelect(item)}
             className={cn(
-              'inline-flex w-[10rem] shrink-0 items-center gap-2 rounded-2xl bg-card px-3 py-2 text-left text-foreground',
+              'mobile-glass-card inline-flex w-[10rem] shrink-0 items-center gap-2 rounded-2xl px-3 py-2 text-left text-foreground',
               'shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-16px_rgba(0,0,0,0.12)]',
               'transition-transform active:scale-[0.97]'
             )}
@@ -1243,6 +1266,9 @@ export function filterMobileInboxItems(
 }
 
 export function MobileHomeScreen({
+  quickCompose,
+  startOnHome = false,
+  actionOverview,
   workspace,
   workspaceOptions = [],
   machines,
@@ -1275,6 +1301,7 @@ export function MobileHomeScreen({
   onWorkspaceMenuOpen,
   onWorkspaceSelect: _onWorkspaceSelect,
   onTabSelect,
+  onOpenChatTab,
   onLocalProjectSelect,
   onGitHubRepositorySelect,
   onChatSelect,
@@ -1289,6 +1316,78 @@ export function MobileHomeScreen({
   showArchived = false,
   onShowArchivedToggle,
 }: MobileHomeScreenProps) {
+  const { t } = useTranslation();
+  const setDrawerOpen = useSetAtom(mobileDrawerOpenAtom);
+  const [overlayTab, setOverlayTab] = useState<'home' | 'more' | null>(() =>
+    startOnHome ? 'home' : null
+  );
+  const [pinnedId, setPinnedId] = useAtom(mobilePinnedEntryAtom);
+  const selectExistingTab = (tab: MobileHomeTab) => {
+    setOverlayTab(null);
+    onTabSelect?.(tab);
+  };
+  const moreEntries: MobileMoreEntry[] = [
+    {
+      id: 'projects',
+      title: labels.projectsTab ?? t('mobile.more.projects', 'Projects'),
+      description: t('mobile.more.projectsDescription', 'Local folders and GitHub repositories'),
+      icon: <Folders />,
+      onOpen: () => selectExistingTab('projects'),
+    },
+    {
+      id: 'chat',
+      title: labels.chatTab ?? t('mobile.more.chats', 'Conversations'),
+      description: t('mobile.more.chatsDescription', 'Return to your existing sessions'),
+      icon: <MessageCircle />,
+      onOpen: () => selectExistingTab('chat'),
+    },
+    ...(onJiangongOpen
+      ? [
+          {
+            id: 'board',
+            title: t('mobile.more.board', 'Task board'),
+            description: t('mobile.more.boardDescription', 'Decisions, running cards and results'),
+            icon: <Radar />,
+            onOpen: onJiangongOpen,
+          },
+        ]
+      : []),
+    ...(showTasksTab
+      ? [
+          {
+            id: 'tasks',
+            title: labels.tasksTab ?? t('mobile.more.tasks', 'Tasks'),
+            description: t('mobile.more.tasksDescription', 'Open the workspace task list'),
+            icon: <ListTodo />,
+            onOpen: () => selectExistingTab('tasks'),
+          },
+        ]
+      : []),
+    ...(showInboxTab
+      ? [
+          {
+            id: 'inbox',
+            title: labels.inboxTab ?? t('mobile.more.inbox', 'Inbox'),
+            description: t('mobile.more.inboxDescription', 'Workspace notifications'),
+            icon: <BellRing />,
+            onOpen: () => selectExistingTab('inbox'),
+          },
+        ]
+      : []),
+    ...(onSettingsOpen
+      ? [
+          {
+            id: 'settings',
+            title: t('mobile.more.settings', 'Settings'),
+            description: t('mobile.more.settingsDescription', 'Appearance, agents and preferences'),
+            icon: <Settings />,
+            onOpen: onSettingsOpen,
+          },
+        ]
+      : []),
+  ];
+  const pinnedEntry = moreEntries.find((entry) => entry.id === pinnedId);
+  const dashboardActive = overlayTab !== null;
   /* `workspaceOptions` was the source for the inline workspace dropdown
      menu — that's now handled by `MobileWorkspaceSwitcherSheet` rendered
      by the parent. The prop stays on the type for backward compatibility
@@ -1392,13 +1491,8 @@ export function MobileHomeScreen({
      overlap: search exits first (fast top→bottom fade), then the pill
      mounts; on restore the pill unmounts immediately and search fades
      back in. */
-  const wantStatusSlot =
-    pullDistance > 0 ||
-    isPullingRefresh ||
-    connectionUiState === 'loading' ||
-    connectionUiState === 'reconnecting' ||
-    connectionUiState === 'offline' ||
-    (connectionUiState === 'online' && syncPhase !== 'idle');
+  const linkHint = mobileLinkHint(connectionUiState);
+  const wantStatusSlot = pullDistance > 0 || isPullingRefresh;
   /* Keep search mounted for the exit transition; opacity/transform are
      driven by `searchOpaque`. Pill only mounts once `statusRevealed`. */
   const [searchOpaque, setSearchOpaque] = useState(() => !tasksTabActive && !wantStatusSlot);
@@ -1446,7 +1540,13 @@ export function MobileHomeScreen({
          scroll region — keeps the vertical scrollbar contained to
          the list area instead of running through the chrome at the
          top. Mirrors the structure on MobileProjectScreen. */}
-      <div className="mobile-home-shell relative flex h-full w-full flex-col bg-background">
+      <div
+        className={cn(
+          'mobile-home-shell relative flex h-full w-full flex-col',
+          dashboardActive ? 'mobile-action-home' : 'bg-background'
+        )}
+      >
+        {dashboardActive ? <div aria-hidden="true" className="mobile-action-aurora" /> : null}
         {/* Sticky header: safe-area padding outside the chrome row so the
            status/pull pill can center on the same h-9 band as the
            workspace / search / trailing controls — not the full header
@@ -1460,6 +1560,12 @@ export function MobileHomeScreen({
              mounts (never overlapping). Leading/trailing keep
              `relative z-10` so taps stay hittable under the pill overlay. */}
           <div className="relative flex h-9 w-full items-center gap-2">
+            <GlassIconButton
+              label={t('sidebar.navigationMenu', 'Navigation Menu')}
+              onClick={() => setDrawerOpen(true)}
+            >
+              <Menu className="h-5 w-5" />
+            </GlassIconButton>
             {/* Icon-only workspace identity. With a menu callback it is the
                switcher trigger; without one it remains a static nameplate. */}
             <div className="relative z-10 flex shrink-0 items-center justify-start">
@@ -1575,168 +1681,246 @@ export function MobileHomeScreen({
             ) : null}
           </div>
         </header>
+        {linkHint ? (
+          <p className="mobile-link-hint" data-mobile-link-hint>
+            {linkHint}
+          </p>
+        ) : null}
+        {overlayTab === 'home' ? (
+          <div className="mobile-action-scroll relative min-h-0 flex-1 overflow-y-auto">
+            {actionOverview}
+          </div>
+        ) : null}
+        {overlayTab === 'more' ? (
+          <div className="mobile-action-scroll relative min-h-0 flex-1 overflow-y-auto px-5 pt-7">
+            <h1 className="mb-6 text-[30px] font-semibold">{t('mobile.more.title', 'More')}</h1>
+            <MobileMoreScreen
+              entries={moreEntries}
+              pinnedId={pinnedEntry?.id ?? null}
+              onPin={setPinnedId}
+            />
+          </div>
+        ) : null}
+        <div className={dashboardActive ? 'hidden' : 'contents'}>
+          <AddProjectActionSheet
+            open={addMenuOpen}
+            onOpenChange={setAddMenuOpen}
+            onAddLocalProject={onAddLocalProject}
+            onAddGitHubRepository={onAddGitHubRepository}
+            labels={labels}
+          />
+          <PrivateResourceHelpSheet
+            open={privateHelpOpen}
+            onOpenChange={setPrivateHelpOpen}
+            labels={labels}
+          />
 
-        <AddProjectActionSheet
-          open={addMenuOpen}
-          onOpenChange={setAddMenuOpen}
-          onAddLocalProject={onAddLocalProject}
-          onAddGitHubRepository={onAddGitHubRepository}
-          labels={labels}
-        />
-        <PrivateResourceHelpSheet
-          open={privateHelpOpen}
-          onOpenChange={setPrivateHelpOpen}
-          labels={labels}
-        />
-
-        {/* Pull-driven content region. Filter pills + list share one
+          {/* Pull-driven content region. Filter pills + list share one
            `translate3d` so they move as a single compositor layer.
            The header stays put: search does a fast top→bottom exit,
            then the centered status pill mounts. */}
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* The chat/projects group stays MOUNTED (but `hidden`) while
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {/* The chat/projects group stays MOUNTED (but `hidden`) while
              the Tasks tab is active: unmounting would drop the list
              scroll element the pull-to-refresh + dock-collapse listeners
              are bound to, and would reset the chat list's scroll
              position on every Tasks round-trip. */}
-          <div
-            className={cn('flex min-h-0 flex-1 flex-col', tasksTabActive && 'hidden')}
-            style={
-              pullDistance > 0
-                ? {
-                    transform: `translate3d(0, ${pullDistance}px, 0)`,
-                    willChange: 'transform',
-                  }
-                : undefined
-            }
-          >
-            {/* Chat-tab filter pill bar — toggled from the first group
+            <div
+              className={cn('flex min-h-0 flex-1 flex-col', tasksTabActive && 'hidden')}
+              style={
+                pullDistance > 0
+                  ? {
+                      transform: `translate3d(0, ${pullDistance}px, 0)`,
+                      willChange: 'transform',
+                    }
+                  : undefined
+              }
+            >
+              {/* Chat-tab filter pill bar — toggled from the first group
                heading's trailing chip. Stays ABOVE the list scroll region
                (pinned) and rides pull-to-refresh with the list. */}
-            <AnimatePresence initial={false}>
-              {selectedTab === 'chat' &&
-              chatFiltersOpen &&
-              chatFilterPills &&
-              chatFilterPills.length > 0 ? (
-                <motion.div
-                  key="chat-filter-pills"
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.2, ease: 'easeInOut' }}
-                  className="overflow-hidden"
-                >
-                  <MobileFilterPillBar pills={chatFilterPills} />
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
+              <AnimatePresence initial={false}>
+                {selectedTab === 'chat' &&
+                chatFiltersOpen &&
+                chatFilterPills &&
+                chatFilterPills.length > 0 ? (
+                  <motion.div
+                    key="chat-filter-pills"
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.2, ease: 'easeInOut' }}
+                    className="overflow-hidden"
+                  >
+                    <MobileFilterPillBar pills={chatFilterPills} />
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
 
-            <div
-              ref={listScrollRef}
-              className={cn(
-                'mobile-home-list-region scrollbar-pro relative min-h-0 flex-1 overflow-y-auto pt-1 [scrollbar-gutter:auto]',
-                'pb-[calc(var(--mobile-tabbar-height)+var(--k-safe-area-bottom,0px)+1rem)]'
-              )}
-            >
-              {selectedTab === 'inbox' ? (
-                <InboxTabView
-                  label={labels.inboxTab ?? 'Inbox'}
-                  placeholder={labels.inboxPlaceholder}
-                  loadingLabel={labels.inboxLoading ?? 'Loading…'}
-                  dismissAriaLabel={labels.inboxDismissAriaLabel ?? 'Dismiss'}
-                  emptySearchLabel={labels.emptySearch ?? 'No matching results'}
-                  items={inboxItems ?? []}
-                  loading={inboxLoading}
-                  query={normalizedQuery}
-                  onSelect={onInboxItemSelect}
-                  onDismiss={onInboxItemDismiss}
-                />
-              ) : null}
-
-              {selectedTab === 'projects' ? (
-                <ProjectsTabView
-                  localProjects={localProjects}
-                  githubRepositories={githubRepositories}
-                  recentProjectsMerged={recentProjectsMerged}
-                  selectedSubTab={selectedProjectsSubTab}
-                  onSubTabSelect={(sub) => onProjectsSubTabSelect?.(sub)}
-                  machineLookup={machineLookup}
-                  hasMachines={machines.length > 0}
-                  labels={labels}
-                  query={normalizedQuery}
-                  onLocalProjectSelect={onLocalProjectSelect}
-                  onGitHubRepositorySelect={onGitHubRepositorySelect}
-                  onPrivateHelp={() => setPrivateHelpOpen(true)}
-                  iosTheme={resolvedTheme === 'ios'}
-                />
-              ) : null}
-
-              {selectedTab === 'chat' ? (
-                showChatOnboarding ? (
-                  <MobileHomeOnboarding
-                    labels={labels.onboarding ?? {}}
-                    onDownloadClient={onDownloadClient}
+              <div
+                ref={listScrollRef}
+                className={cn(
+                  'mobile-home-list-region scrollbar-pro relative min-h-0 flex-1 overflow-y-auto pt-1 [scrollbar-gutter:auto]',
+                  'pb-[calc(var(--mobile-tabbar-height)+var(--k-safe-area-bottom,0px)+1rem)]'
+                )}
+              >
+                {selectedTab === 'inbox' ? (
+                  <InboxTabView
+                    label={labels.inboxTab ?? 'Inbox'}
+                    placeholder={labels.inboxPlaceholder}
+                    loadingLabel={labels.inboxLoading ?? 'Loading…'}
+                    dismissAriaLabel={labels.inboxDismissAriaLabel ?? 'Dismiss'}
+                    emptySearchLabel={labels.emptySearch ?? 'No matching results'}
+                    items={inboxItems ?? []}
+                    loading={inboxLoading}
+                    query={normalizedQuery}
+                    onSelect={onInboxItemSelect}
+                    onDismiss={onInboxItemDismiss}
                   />
-                ) : (
-                  <ChatsFlatView
-                    chats={chats}
-                    groupBy={chatGroupBy}
+                ) : null}
+
+                {selectedTab === 'projects' ? (
+                  <ProjectsTabView
+                    localProjects={localProjects}
+                    githubRepositories={githubRepositories}
+                    recentProjectsMerged={recentProjectsMerged}
+                    selectedSubTab={selectedProjectsSubTab}
+                    onSubTabSelect={(sub) => onProjectsSubTabSelect?.(sub)}
+                    machineLookup={machineLookup}
+                    hasMachines={machines.length > 0}
                     labels={labels}
                     query={normalizedQuery}
-                    onSelect={onChatSelect}
-                    onTogglePin={onChatTogglePin}
-                    onArchive={onChatArchive}
-                    onRestore={onChatRestore}
-                    archived={showArchived}
-                    onPermanentDelete={showArchived ? onChatPermanentDelete : undefined}
-                    hasActiveFilters={hasActiveChatFilters}
-                    onClearFilters={onClearChatFilters}
-                    firstGroupTrailing={
-                      chatFilterPills && chatFilterPills.length > 0 ? (
-                        <ChatListFilterToggle
-                          open={chatFiltersOpen}
-                          hasActiveFilters={hasActiveChatFilters}
-                          ariaLabel={labels.filterBarToggleLabel ?? '过滤器'}
-                          onToggle={() => setChatFiltersOpen((open) => !open)}
-                        />
-                      ) : undefined
-                    }
+                    onLocalProjectSelect={onLocalProjectSelect}
+                    onGitHubRepositorySelect={onGitHubRepositorySelect}
                     onPrivateHelp={() => setPrivateHelpOpen(true)}
+                    iosTheme={resolvedTheme === 'ios'}
                   />
-                )
-              ) : null}
-            </div>
-          </div>
+                ) : null}
 
-          {/* Tasks tab: the shared All Tasks body (inbox + list) fills the
+                {selectedTab === 'chat' ? (
+                  showChatOnboarding ? (
+                    <MobileHomeOnboarding
+                      labels={labels.onboarding ?? {}}
+                      onDownloadClient={onDownloadClient}
+                    />
+                  ) : (
+                    <ChatsFlatView
+                      chats={chats}
+                      groupBy={chatGroupBy}
+                      labels={labels}
+                      query={normalizedQuery}
+                      onSelect={onChatSelect}
+                      onTogglePin={onChatTogglePin}
+                      onArchive={onChatArchive}
+                      onRestore={onChatRestore}
+                      archived={showArchived}
+                      onPermanentDelete={showArchived ? onChatPermanentDelete : undefined}
+                      hasActiveFilters={hasActiveChatFilters}
+                      onClearFilters={onClearChatFilters}
+                      firstGroupTrailing={
+                        chatFilterPills && chatFilterPills.length > 0 ? (
+                          <ChatListFilterToggle
+                            open={chatFiltersOpen}
+                            hasActiveFilters={hasActiveChatFilters}
+                            ariaLabel={labels.filterBarToggleLabel ?? '过滤器'}
+                            onToggle={() => setChatFiltersOpen((open) => !open)}
+                          />
+                        ) : undefined
+                      }
+                      onPrivateHelp={() => setPrivateHelpOpen(true)}
+                    />
+                  )
+                ) : null}
+              </div>
+            </div>
+
+            {/* Tasks tab: the shared All Tasks body (inbox + list) fills the
              content region under the home header, dock still visible.
              `embedded` skips BaseHeader's safe-area / drawer menu so we
              don't double-stack chrome under the home header. The home
              search row stays hidden (it only filters chats/projects).
              Tapping a card routes to full-screen `/tasks/$taskId`. */}
-          {tasksTabActive ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <Suspense fallback={null}>
-                <TasksListBody mobile embedded />
-              </Suspense>
-            </div>
-          ) : null}
-        </div>
+            {tasksTabActive ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <Suspense fallback={null}>
+                  <TasksListBody mobile embedded />
+                </Suspense>
+              </div>
+            ) : null}
+          </div>
 
-        {/* Shared workspace tabbar (chat / tasks / projects) + the
+          {/* Shared workspace tabbar (chat / tasks / projects) + the
             optional separate new-chat chip. The 设置 surface is reached
             via the gear button in the top header, so it's no longer one
             of the bottom tabs. Tabs are built locally so the
             translations stay co-located with the other screen copy. */}
-        <MobileWorkspaceTabBar<MobileHomeTab>
-          tabs={workspaceTabSpecs(labels, showTasksTab, showInboxTab)}
-          selectedTab={effectiveSelectedTab}
-          onTabSelect={(tab) => onTabSelect?.(tab)}
-          onNewChat={onNewChat}
+        </div>
+        {dashboardActive && quickCompose ? (
+          <MobileHomeCommandBar
+            value={quickCompose.value}
+            disabled={quickCompose.disabled}
+            placeholder={t('mobile.action.compose', '交给主脑…')}
+            onChange={quickCompose.onChange}
+            onSubmit={quickCompose.onSubmit}
+          />
+        ) : null}
+        <MobileWorkspaceTabBar<MobileScreenTab>
+          tabs={[
+            {
+              key: 'home',
+              label: t('mobile.action.home', 'Home'),
+              ios: <Home className="h-6 w-6" />,
+              material: <Home className="h-6 w-6" />,
+            },
+            ...(pinnedEntry?.id === 'chat'
+              ? []
+              : [workspaceTabSpecs(labels).find((tab) => tab.key === 'chat')!]),
+            ...(pinnedEntry
+              ? [
+                  {
+                    key: 'pinned' as const,
+                    label: pinnedEntry.title,
+                    ios: pinnedEntry.icon,
+                    material: pinnedEntry.icon,
+                  },
+                ]
+              : []),
+            {
+              key: 'more',
+              label: t('mobile.more.title', 'More'),
+              ios: <LayoutGrid className="h-6 w-6" />,
+              material: <LayoutGrid className="h-6 w-6" />,
+            },
+          ]}
+          selectedTab={
+            overlayTab ??
+            (pinnedEntry?.id === effectiveSelectedTab
+              ? 'pinned'
+              : effectiveSelectedTab === 'chat'
+                ? 'chat'
+                : null)
+          }
+          onTabSelect={(tab) => {
+            if (tab === 'home' || tab === 'more') setOverlayTab(tab);
+            else if (tab === 'pinned' && pinnedEntry?.id === 'chat' && onOpenChatTab) {
+              if (!onOpenChatTab()) selectExistingTab('chat');
+            } else if (tab === 'pinned') pinnedEntry?.onOpen();
+            else if (tab === 'chat') {
+              if (!onOpenChatTab || !onOpenChatTab()) selectExistingTab('chat');
+            } else selectExistingTab(tab);
+          }}
+          onNewChat={dashboardActive && quickCompose ? undefined : onNewChat}
           newChatAriaLabel={labels.newChatAriaLabel}
           ariaLabel={labels.chatTab ?? '导航'}
           theme={resolvedTheme}
-          scrollContainerRef={listScrollRef}
+          scrollContainerRef={
+            dashboardActive ||
+            effectiveSelectedTab === 'projects' ||
+            effectiveSelectedTab === 'tasks' ||
+            effectiveSelectedTab === 'inbox'
+              ? undefined
+              : listScrollRef
+          }
         />
       </div>
     </div>
@@ -2374,7 +2558,7 @@ function MobileHomeOnboarding({
 
 function TabEmptyState({ label, action }: { label: ReactNode; action?: ReactNode }) {
   return (
-    <div className="mx-3 mt-3 rounded-2xl border border-border/40 bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+    <div className="mobile-glass-card mx-3 mt-3 rounded-2xl border px-4 py-6 text-center text-sm text-muted-foreground">
       <div>{label}</div>
       {action ? <div className="mt-3 flex justify-center">{action}</div> : null}
     </div>

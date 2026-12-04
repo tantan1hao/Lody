@@ -971,7 +971,7 @@ function ProjectTabPlaceholder({
   body: string;
 }) {
   return (
-    <div className="mx-3 mt-3 flex flex-col items-center justify-center gap-2 rounded-2xl border border-border/40 bg-card px-4 py-12 text-center">
+    <div className="mobile-glass-card mx-3 mt-3 flex flex-col items-center justify-center gap-2 rounded-2xl border px-4 py-12 text-center">
       {icon}
       <p className="text-sm font-medium text-foreground">{title}</p>
       <p className="text-xs text-muted-foreground">{body}</p>
@@ -1236,7 +1236,7 @@ function ProjectSearchInput({
 
 function ProjectEmptyState({ label }: { label: string }) {
   return (
-    <div className="mx-3 mt-3 rounded-2xl border border-border/40 bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+    <div className="mobile-glass-card mx-3 mt-3 rounded-2xl border px-4 py-6 text-center text-sm text-muted-foreground">
       {label}
     </div>
   );

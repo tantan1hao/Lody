@@ -17,7 +17,7 @@ import { SubagentTaskPayloadSchema, type SubagentTaskPayload } from '@lody/share
  *     after it ended (we cannot see whether the background process exited).
  */
 
-export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'unknown';
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
 export type BackgroundTaskKind = 'shell' | 'subagent' | 'scheduled';
 
 export type BackgroundTask = {
@@ -29,6 +29,8 @@ export type BackgroundTask = {
   rawStatus?: string;
   name: string;
   command?: string;
+  terminalOutput?: string;
+  outputFile?: string;
   prompt?: string;
   description?: string;
   actor?: string;
@@ -66,13 +68,19 @@ type ToolCallRef = {
   status?: string;
   title?: string;
   toolName?: string;
+  terminalOutput?: string;
   rawInput: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
   meta?: Record<string, unknown>;
   entry: BackgroundTaskHistoryEntry;
 };
 
-const CHILD_SESSION_KEYS = ['sessionId', 'childSessionId', 'session_id', 'child_session_id'] as const;
+const CHILD_SESSION_KEYS = [
+  'sessionId',
+  'childSessionId',
+  'session_id',
+  'child_session_id',
+] as const;
 
 /** Read a child-session id from a Claude ACP task payload or its `_meta.lody.task` mirror. */
 export function readChildSessionId(value: unknown): string | undefined {
@@ -184,7 +192,10 @@ export function deriveToolCallStatus(
 function parseLifecycleItem(item: Record<string, unknown>): SubagentTaskPayload | null {
   const { type: _type, ...rest } = item;
   const parsed = SubagentTaskPayloadSchema.safeParse(rest);
-  return parsed.success ? (parsed.data as SubagentTaskPayload) : null;
+  if (!parsed.success) return null;
+  const { output_file, ...task } = parsed.data;
+  const outputFile = asString(task.outputFile) ?? asString(output_file);
+  return { ...task, ...(outputFile ? { outputFile } : {}) };
 }
 
 export function collectBackgroundTasks(
@@ -204,11 +215,22 @@ export function collectBackgroundTasks(
       if (item.type === 'tool_call') {
         const toolCallId = asString(item.toolCallId);
         if (!toolCallId) continue;
+        const terminalOutput = Array.isArray(item.content)
+          ? item.content
+              .flatMap((value: unknown) => {
+                const block = asRecord(value);
+                return block?.type === 'terminal_output' && typeof block.output === 'string'
+                  ? [block.output]
+                  : [];
+              })
+              .join('\n')
+          : undefined;
         toolCalls.set(toolCallId, {
           toolCallId,
           status: asString(item.status),
           title: asString(item.title),
           toolName: asString(item.toolName),
+          terminalOutput,
           rawInput: asRecord(item.rawInput) ?? {},
           rawOutput: asRecord(item.rawOutput),
           meta: asRecord(item._meta),
@@ -244,7 +266,19 @@ export function collectBackgroundTasks(
         : task.taskType === 'local_bash' || command !== undefined
           ? 'shell'
           : 'subagent';
-    const status = normalizeLifecycleStatus(task.status);
+    const bashOutputNotice =
+      tool && toolNameOf(tool) === 'bash'
+        ? tool.terminalOutput?.match(
+            /^Command running in background with ID: ([\w-]+)\. Output is being written to: ([^\r\n]+)\.\s*$/
+          )
+        : undefined;
+    const outputFile =
+      task.outputFile ??
+      (bashOutputNotice?.[1] === task.taskId ? asString(bashOutputNotice[2]) : undefined);
+    const status =
+      task.status === 'failed' && task.rawStatus?.toLowerCase() === 'stopped'
+        ? 'stopped'
+        : normalizeLifecycleStatus(task.status);
     const anchor = tool?.entry ?? entry;
     const startedAtMs =
       task.startedAtEpochSeconds !== undefined
@@ -273,6 +307,8 @@ export function collectBackgroundTasks(
         actor ??
         task.taskId,
       ...(command !== undefined ? { command } : {}),
+      terminalOutput: tool?.terminalOutput,
+      outputFile,
       ...(prompt !== undefined
         ? { prompt }
         : kind === 'subagent' && task.description
@@ -323,6 +359,7 @@ export function collectBackgroundTasks(
         actor ??
         tool.toolCallId,
       ...(command !== undefined ? { command } : {}),
+      terminalOutput: tool.terminalOutput,
       ...(prompt !== undefined ? { prompt } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(actor !== undefined ? { actor } : {}),

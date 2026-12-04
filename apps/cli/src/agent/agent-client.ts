@@ -8,7 +8,6 @@ import { z } from 'zod';
 import {
   LODY_EXTENSION_METHODS,
   LODY_TOOL_NAMES,
-  type LodyExtensionCapabilities,
   type LodyElicitationMeta,
   type LodySubagentTask,
   type RateLimit,
@@ -81,6 +80,7 @@ import {
 import type { SessionMcpCatalogSelector } from './session-mcp-resolver';
 import {
   parseLodyExtensionCapabilities,
+  type ParsedLodyExtensionCapabilities,
   parseLodyExtensionMessage,
   parseRateLimitsSnapshot,
 } from './lody-acp-extension';
@@ -641,7 +641,7 @@ export class AgentClient implements acp.Client {
   private supportsClose = false;
   private supportsFork = false;
   private supportsForkAtTurn = false;
-  private lodyExtensionCapabilities: LodyExtensionCapabilities = {};
+  private lodyExtensionCapabilities: ParsedLodyExtensionCapabilities = {};
   private authMethods: acp.AuthMethod[] = [];
   private authenticationRequired = false;
   private acknowledgedSteerCapability: AcknowledgedSteerCapability | null = null;
@@ -1346,6 +1346,26 @@ export class AgentClient implements acp.Client {
     return z.array(LodySubagentTaskSchema).parse(result.tasks);
   }
 
+  getBackgroundTaskControlCapabilities(): { canStop: boolean; canSend: boolean } {
+    const subagents =
+      this.connection && this.acpSessionId && this.lodyExtensionCapabilities.subagents;
+    return {
+      canStop: Boolean(subagents && subagents.cancel === true),
+      canSend: Boolean(subagents && subagents.send === true),
+    };
+  }
+
+  async sendTaskMessage(taskId: string, text: string): Promise<void> {
+    const response = await this.requestSubagentExtension('_lody/subagents/send', { taskId, text });
+    if (response.ok !== true) {
+      throw new Error(
+        typeof response.error === 'string'
+          ? response.error
+          : 'Task message delivery was not acknowledged.'
+      );
+    }
+  }
+
   async cancelSubagent(taskId: string, reason?: string): Promise<void> {
     await this.requestSubagentExtension(LODY_EXTENSION_METHODS.subagentsCancel, {
       taskId,
@@ -1369,6 +1389,7 @@ export class AgentClient implements acp.Client {
     const supported =
       (method === LODY_EXTENSION_METHODS.subagentsList && subagents?.list === true) ||
       (method === LODY_EXTENSION_METHODS.subagentsCancel && subagents?.cancel === true) ||
+      (method === '_lody/subagents/send' && subagents?.send === true) ||
       (method === LODY_EXTENSION_METHODS.subagentsOutput && subagents?.output === true);
     if (!supported) {
       throw new Error('[ACP_SUBAGENT_UNSUPPORTED] Agent did not advertise subagent management');
@@ -1408,6 +1429,22 @@ export class AgentClient implements acp.Client {
     this.markInboundActivity();
     if (logicalMethod === this.acknowledgedSteerCapability?.appliedNotificationMethod) {
       await this.handleSteerApplied(logicalMethod, params);
+      return;
+    }
+    if (logicalMethod === 'claude/sdkMessage' && this.options.agentConfig?.agentType === 'claude') {
+      const message = params.message;
+      if (
+        message &&
+        typeof message === 'object' &&
+        'subtype' in message &&
+        (message.subtype === 'task_started' || message.subtype === 'task_notification') &&
+        (('output_file' in message &&
+          typeof message.output_file === 'string' &&
+          message.output_file.trim()) ||
+          ('status' in message && message.status === 'stopped'))
+      ) {
+        this.tryHandleClaudeTaskLifecycleExtension(logicalMethod, params);
+      }
       return;
     }
     const event = parseLodyExtensionMessage({
@@ -1593,6 +1630,16 @@ export class AgentClient implements acp.Client {
 
   private getSessionStartMeta(forkSessionTurnId?: string) {
     const clientIdentifier = this.getGrokClientIdentifier();
+    const claudeCode =
+      this.options.agentConfig?.cliType === 'builtin' &&
+      this.options.agentConfig.agentType === 'claude'
+        ? {
+            emitRawSDKMessages: [
+              { type: 'system', subtype: 'task_started' },
+              { type: 'system', subtype: 'task_notification' },
+            ],
+          }
+        : undefined;
     const lody = {
       ...(forkSessionTurnId !== undefined
         ? { forkAtTurn: { version: 1 as const, turnId: forkSessionTurnId } }
@@ -1606,10 +1653,11 @@ export class AgentClient implements acp.Client {
           }
         : {}),
     };
-    if (clientIdentifier === undefined && Object.keys(lody).length === 0) return {};
+    if (!claudeCode && clientIdentifier === undefined && Object.keys(lody).length === 0) return {};
     return {
       _meta: {
         ...(clientIdentifier !== undefined ? { clientIdentifier } : {}),
+        ...(claudeCode ? { claudeCode } : {}),
         ...(Object.keys(lody).length > 0 ? { lody } : {}),
       },
     };

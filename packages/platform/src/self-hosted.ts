@@ -19,14 +19,21 @@ const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const SHA512_PATTERN = /^[A-Za-z0-9+/]{86}==$/u;
 const CONFIG_PATH = '/.well-known/lody-oss.json';
 
-function parseHttpsUrl(value: string, label: string): string {
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function parseHttpsUrl(value: string, label: string, allowLoopbackHttp = false): string {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     throw new Error(`${label} must be a valid URL`);
   }
-  if (url.protocol !== 'https:') throw new Error(`${label} must use HTTPS`);
+  const loopbackHttp =
+    allowLoopbackHttp && url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  if (url.protocol !== 'https:' && !loopbackHttp) throw new Error(`${label} must use HTTPS`);
   if (url.username || url.password) throw new Error(`${label} must not contain credentials`);
   return url.href;
 }
@@ -47,17 +54,21 @@ const HttpsUrlSchema = z
     }
   });
 
-const ControlOriginSchema = HttpsUrlSchema.transform((value, ctx) => {
-  const url = new URL(value);
-  if (url.pathname !== '/' || url.search || url.hash) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'controlOrigin must be an HTTPS origin without a path',
-    });
-    return z.NEVER;
-  }
-  return url.origin;
-});
+const ControlOriginSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .transform((value, ctx) => {
+    try {
+      return resolveSelfHostedControlOrigin(value);
+    } catch (error) {
+      ctx.addIssue({
+        code: 'custom',
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return z.NEVER;
+    }
+  });
 
 export const SelfHostedConfigSchema = z
   .object({
@@ -155,7 +166,19 @@ export function resolveSelfHostedControlOrigin(
 ): string {
   const candidate = configured?.trim() || fallbackOrigin?.trim();
   if (!candidate) throw new Error('Self-hosted control origin is not configured');
-  return ControlOriginSchema.parse(candidate);
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    throw new Error('URL must be a valid URL');
+  }
+  const loopbackHttp = url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  if (url.protocol !== 'https:' && !loopbackHttp) throw new Error('URL must use HTTPS');
+  if (url.username || url.password) throw new Error('URL must not contain credentials');
+  if (url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('controlOrigin must be an HTTPS origin without a path');
+  }
+  return url.origin;
 }
 
 export function getSelfHostedConfigUrl(controlOrigin: string): string {
@@ -226,7 +249,7 @@ export function createStaticLoroStreamsTokenProvider(
   config: SelfHostedStreamsConfig,
   requestOrigin = globalThis.location?.origin
 ): LoroStreamsTokenProvider {
-  const baseUrl = parseHttpsUrl(config.baseUrl, 'Streams base URL').replace(/\/$/u, '');
+  const baseUrl = parseHttpsUrl(config.baseUrl, 'Streams base URL', true).replace(/\/$/u, '');
   const token = config.token.trim();
   if (!token) throw new Error('Streams token must not be empty');
   const useSameOriginCredentials = requestOrigin === new URL(baseUrl).origin;

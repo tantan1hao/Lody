@@ -9,6 +9,14 @@ import {
 
 export const languageAtom = atomWithStorage<SupportedLanguage>('lody-language', 'en');
 
+/** Mobile-only local preference for disabling blur and translucent surfaces. */
+export const mobileGlassPowerSaveAtom = atomWithStorage<boolean>(
+  'lody-mobile-glass-power-save',
+  false,
+  undefined,
+  { getOnInit: true }
+);
+
 // 16px body like ChatGPT (was 14). Users who picked a size keep it.
 export const DEFAULT_CONVERSATION_FONT_SIZE = 16;
 export const CONVERSATION_FONT_SIZE_MIN = 9;

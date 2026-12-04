@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -8,10 +8,22 @@ import {
   Clock,
   CornerUpLeft,
   Loader2,
+  Square,
   SquareTerminal,
   X,
 } from 'lucide-react';
-import type { SessionId } from '@lody/shared';
+import type {
+  BackgroundTaskControlRequest,
+  BackgroundTaskControlResponse,
+  SessionId,
+} from '@lody/shared';
+import { useAtomValue } from 'jotai';
+import { sessionMetaAtomFamily } from '@/atoms/doc-meta';
+import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
+import {
+  useBackgroundTaskOutput,
+  type RequestBackgroundTaskOutputFile,
+} from './use-background-task-output';
 import { useSessionDoc } from '@/hooks/use-session-doc';
 import {
   backgroundTaskDurationMs,
@@ -23,6 +35,16 @@ import {
 } from '@/lib/background-tasks';
 import { cn } from '@/lib/utils';
 import { Button } from '@/ui/button';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/ui/alert-dialog';
 import { ScrollArea } from '@/ui/scroll-area';
 
 /**
@@ -30,23 +52,73 @@ import { ScrollArea } from '@/ui/scroll-area';
  * commands, subagent dispatches) pulled from already-synced history. Pure view;
  * see `lib/background-tasks.ts` for which items count and how status is judged.
  */
-export function BackgroundTasksPanel({
+type BackgroundTasksPanelProps = {
+  sessionId: SessionId;
+  onJumpToHistory?: (historyId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
+  className?: string;
+};
+
+type RequestTaskControl = (
+  request: BackgroundTaskControlRequest
+) => Promise<BackgroundTaskControlResponse>;
+
+export function BackgroundTasksPanel(props: BackgroundTasksPanelProps) {
+  const { doc } = useSessionDoc(props.sessionId);
+  const history = doc.history as unknown as readonly BackgroundTaskHistoryEntry[] | undefined;
+  const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
+  const machineId = useAtomValue(sessionMetaAtomFamily(props.sessionId))?.machineId;
+  const requestOutputFile = useMemo<RequestBackgroundTaskOutputFile | undefined>(
+    () =>
+      runtime && machineId
+        ? (request) =>
+            runtime.requestFilePreview(machineId, request, {
+              restrictLocalPaths: true,
+              timeoutMs: 5000,
+            })
+        : undefined,
+    [machineId, runtime]
+  );
+  const requestTaskControl = useMemo<RequestTaskControl | undefined>(() => {
+    const requestControl = runtime?.requestBackgroundTaskControl;
+    return requestControl && machineId
+      ? (request) => requestControl(machineId, request)
+      : undefined;
+  }, [machineId, runtime]);
+  return (
+    <BackgroundTasksView
+      {...props}
+      history={history}
+      requestOutputFile={requestOutputFile}
+      requestTaskControl={requestTaskControl}
+    />
+  );
+}
+
+export function BackgroundTasksView({
   sessionId,
   onJumpToHistory,
   onOpenSession,
   className,
-}: {
-  sessionId: SessionId;
-  /** Called after the jump request fires (mobile closes its drawer here). */
-  onJumpToHistory?: (historyId: string) => void;
-  /** Open the child session named by the task's Claude ACP metadata. */
-  onOpenSession?: (sessionId: string) => void;
-  className?: string;
+  history,
+  requestOutputFile,
+  requestTaskControl,
+}: BackgroundTasksPanelProps & {
+  history?: readonly BackgroundTaskHistoryEntry[];
+  requestOutputFile?: RequestBackgroundTaskOutputFile;
+  requestTaskControl?: RequestTaskControl;
 }) {
   const { t } = useTranslation();
-  const { doc } = useSessionDoc(sessionId);
-  const history = doc.history as unknown as readonly BackgroundTaskHistoryEntry[] | undefined;
-  const tasks = useMemo(() => collectBackgroundTasks(history ?? []), [history]);
+  const [stoppedIds, setStoppedIds] = useState(() => new Set<string>());
+  const tasks = useMemo(
+    () =>
+      collectBackgroundTasks(history ?? []).map((task) =>
+        stoppedIds.has(`${sessionId}:${task.id}`) && task.status !== 'completed'
+          ? { ...task, status: 'stopped' as const, rawStatus: 'stopped' }
+          : task
+      ),
+    [history, sessionId, stoppedIds]
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const hasRunning = tasks.some((task) => task.status === 'running');
   const nowMs = useNow(hasRunning);
@@ -70,10 +142,25 @@ export function BackgroundTasksPanel({
     setSelectedId(task.id);
   };
 
+  const renderTask = (task: BackgroundTask) => (
+    <TaskRow
+      key={task.id}
+      task={task}
+      nowMs={nowMs}
+      onOpen={() => openTask(task)}
+      onShowDetails={task.sessionId && onOpenSession ? () => setSelectedId(task.id) : undefined}
+    />
+  );
+
   if (selected) {
     return (
       <BackgroundTaskDetail
+        key={`${sessionId}:${selected.id}`}
         task={selected}
+        sessionId={sessionId}
+        requestOutputFile={requestOutputFile}
+        requestTaskControl={requestTaskControl}
+        onStopped={() => setStoppedIds((ids) => new Set(ids).add(`${sessionId}:${selected.id}`))}
         nowMs={nowMs}
         onBack={() => setSelectedId(null)}
         onJump={() => jump(selected.historyId)}
@@ -96,9 +183,7 @@ export function BackgroundTasksPanel({
               count: running.length,
             })}
           >
-            {running.map((task) => (
-              <TaskRow key={task.id} task={task} nowMs={nowMs} onOpen={() => openTask(task)} />
-            ))}
+            {running.map(renderTask)}
           </TaskGroup>
         ) : null}
         {finished.length > 0 ? (
@@ -107,9 +192,7 @@ export function BackgroundTasksPanel({
               count: finished.length,
             })}
           >
-            {finished.map((task) => (
-              <TaskRow key={task.id} task={task} nowMs={nowMs} onOpen={() => openTask(task)} />
-            ))}
+            {finished.map(renderTask)}
           </TaskGroup>
         ) : null}
       </div>
@@ -145,6 +228,8 @@ function StatusIcon({ status }: { status: BackgroundTask['status'] }) {
       return <Check className="h-3.5 w-3.5 shrink-0 text-status-success" />;
     case 'failed':
       return <X className="h-3.5 w-3.5 shrink-0 text-status-danger" />;
+    case 'stopped':
+      return <Square className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
     case 'unknown':
       return <CircleHelp className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />;
   }
@@ -158,14 +243,20 @@ function KindIcon({ kind }: { kind: BackgroundTask['kind'] }) {
 
 function useStatusLabel() {
   const { t } = useTranslation();
-  return (status: BackgroundTask['status']) =>
-    status === 'running'
-      ? t('sessions.backgroundTasks.status.running', 'Running')
-      : status === 'completed'
-        ? t('sessions.backgroundTasks.status.completed', 'Completed')
-        : status === 'failed'
-          ? t('sessions.backgroundTasks.status.failed', 'Failed')
-          : t('sessions.backgroundTasks.status.unknown', 'Unknown');
+  return (status: BackgroundTask['status']) => {
+    switch (status) {
+      case 'running':
+        return t('sessions.backgroundTasks.status.running', 'Running');
+      case 'completed':
+        return t('sessions.backgroundTasks.status.completed', 'Completed');
+      case 'failed':
+        return t('sessions.backgroundTasks.status.failed', 'Failed');
+      case 'stopped':
+        return t('sessions.backgroundTasks.status.stopped', 'Stopped');
+      case 'unknown':
+        return t('sessions.backgroundTasks.status.unknown', 'Unknown');
+    }
+  };
 }
 
 function formatClock(ms: number | undefined): string {
@@ -184,33 +275,43 @@ function TaskRow({
   task,
   nowMs,
   onOpen,
+  onShowDetails,
 }: {
   task: BackgroundTask;
   nowMs: number;
   onOpen: () => void;
+  onShowDetails?: () => void;
 }) {
+  const { t } = useTranslation();
   const statusLabel = useStatusLabel();
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover hover:text-hover-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
-    >
-      <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-tight">
-        <StatusIcon status={task.status} />
-        <KindIcon kind={task.kind} />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={task.name}>
-          {task.name}
-        </span>
-      </div>
-      <div className="flex items-center gap-2 pl-10 text-[11px] tabular-nums text-muted-foreground">
-        <span className={cn(task.status === 'failed' && 'text-status-danger')}>
-          {statusLabel(task.status)}
-        </span>
-        <span>{formatClock(task.startedAtMs)}</span>
-        <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
-      </div>
-    </button>
+    <div className="flex min-w-0 items-center gap-1">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover hover:text-hover-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-tight">
+          <StatusIcon status={task.status} />
+          <KindIcon kind={task.kind} />
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={task.name}>
+            {task.name}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 pl-10 text-[11px] tabular-nums text-muted-foreground">
+          <span className={cn(task.status === 'failed' && 'text-status-danger')}>
+            {statusLabel(task.status)}
+          </span>
+          <span>{formatClock(task.startedAtMs)}</span>
+          <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
+        </div>
+      </button>
+      {onShowDetails ? (
+        <Button type="button" size="sm" variant="ghost" onClick={onShowDetails}>
+          {t('sessions.backgroundTasks.details', 'Details')}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -225,18 +326,90 @@ function DetailField({ label, children }: { label: string; children: ReactNode }
 
 function BackgroundTaskDetail({
   task,
+  sessionId,
+  requestOutputFile,
+  requestTaskControl,
+  onStopped,
   nowMs,
   onBack,
   onJump,
   className,
 }: {
   task: BackgroundTask;
+  sessionId: SessionId;
+  requestOutputFile?: RequestBackgroundTaskOutputFile;
+  requestTaskControl?: RequestTaskControl;
+  onStopped: () => void;
   nowMs: number;
   onBack: () => void;
   onJump: () => void;
   className?: string;
 }) {
   const { t } = useTranslation();
+  const [capabilities, setCapabilities] = useState<BackgroundTaskControlResponse>();
+  const [pending, setPending] = useState<'stop' | 'send'>();
+  const inFlight = useRef(false);
+  const [message, setMessage] = useState('');
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'status'; text: string }>();
+  const running = task.status === 'running';
+  const probe = running && task.source === 'lifecycle' ? requestTaskControl : undefined;
+  useEffect(() => {
+    let active = true;
+    setCapabilities(undefined);
+    if (probe) {
+      void probe({ sessionId, action: 'capabilities' }).then(
+        (result) => {
+          if (active) setCapabilities(result);
+        },
+        () => {
+          if (active) setCapabilities({ ok: false, error: '' });
+        }
+      );
+    }
+    return () => {
+      active = false;
+    };
+  }, [probe, sessionId]);
+
+  const canStop = !!(probe && capabilities?.ok && capabilities.canStop);
+  const canSend = !!(probe && capabilities?.ok && capabilities.canSend);
+  const checking = probe && !capabilities;
+  const runControl = async (action: 'stop' | 'send') => {
+    if (!probe || inFlight.current) return;
+    const text = message.trim();
+    if (action === 'stop' ? !canStop : !canSend || !text) return;
+    inFlight.current = true;
+    setPending(action);
+    setFeedback(undefined);
+    try {
+      const result = await probe(
+        action === 'stop'
+          ? { action, sessionId, taskId: task.id }
+          : { action, sessionId, taskId: task.id, text }
+      );
+      if (!result.ok) throw new Error(result.error);
+      if (action === 'stop') {
+        onStopped();
+      } else {
+        setMessage('');
+        setFeedback({ type: 'status', text: t('sessions.backgroundTasks.message.sent', 'Sent') });
+      }
+    } catch (error) {
+      setFeedback({
+        type: 'error',
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : t(
+                'sessions.backgroundTasks.controlFailed',
+                'The task command could not be completed.'
+              ),
+      });
+    } finally {
+      inFlight.current = false;
+      setPending(undefined);
+    }
+  };
   const statusLabel = useStatusLabel();
   const kindLabel =
     task.kind === 'shell'
@@ -248,6 +421,29 @@ function BackgroundTaskDetail({
   if (task.usage?.totalTokens !== undefined) usageParts.push(`${task.usage.totalTokens} tokens`);
   if (task.usage?.toolUses !== undefined) usageParts.push(`${task.usage.toolUses} tools`);
   const body = task.command ?? task.prompt;
+  const terminal = useRef<HTMLPreElement>(null);
+  const followOutput = useRef(true);
+  const file = useBackgroundTaskOutput(
+    sessionId,
+    task.outputFile,
+    task.status === 'running',
+    requestOutputFile
+  );
+  const terminalText = file?.text || task.terminalOutput;
+  const output = useMemo(
+    () =>
+      terminalText
+        ?.replace(/\r?\n$/, '')
+        .split(/\r?\n/)
+        .slice(-200)
+        .join('\n'),
+    [terminalText]
+  );
+
+  useEffect(() => {
+    const element = terminal.current;
+    if (element && followOutput.current) element.scrollTop = element.scrollHeight;
+  }, [output]);
 
   return (
     <div
@@ -310,6 +506,153 @@ function BackgroundTaskDetail({
               </span>
             </DetailField>
           </div>
+          <section className="min-w-0 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium">
+                {t('sessions.backgroundTasks.output.title', 'Terminal output')}
+              </h3>
+              {output ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const element = terminal.current;
+                    if (element) element.scrollTop = element.scrollHeight;
+                    followOutput.current = true;
+                  }}
+                >
+                  {t('sessions.backgroundTasks.output.bottom', 'Scroll to bottom')}
+                </Button>
+              ) : null}
+            </div>
+            {output ? (
+              <pre
+                ref={terminal}
+                data-task-output
+                tabIndex={0}
+                className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-2 font-mono text-xs"
+                onScroll={(event) => {
+                  const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+                  followOutput.current = scrollHeight - scrollTop - clientHeight < 8;
+                }}
+              >
+                {output}
+              </pre>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {t('sessions.backgroundTasks.output.empty', 'This task has no readable output')}
+                {' · '}
+                {file?.error === 'binary'
+                  ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
+                  : file?.error && file.error !== 'unavailable'
+                    ? file.error
+                    : task.outputFile
+                      ? t(
+                          'sessions.backgroundTasks.output.fileUnavailable',
+                          'The output file is empty or could not be read.'
+                        )
+                      : t(
+                          'sessions.backgroundTasks.output.unavailable',
+                          'This session has not published a readable output source for the task.'
+                        )}
+              </p>
+            )}
+          </section>
+          {running ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!canStop || !!pending}
+                  >
+                    {t('sessions.backgroundTasks.stop', 'Stop')}
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogTitle>
+                    {t('sessions.backgroundTasks.stopTitle', 'Stop this task?')}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {t(
+                      'sessions.backgroundTasks.stopDescription',
+                      'This will stop the selected background task.'
+                    )}
+                  </AlertDialogDescription>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t('common.cancel', 'Cancel')}</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => void runControl('stop')}>
+                      {t('sessions.backgroundTasks.stopConfirm', 'Confirm stop')}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+              {!canStop ? (
+                <p className="text-xs text-muted-foreground">
+                  {checking
+                    ? t('sessions.backgroundTasks.controlChecking', 'Checking session controls…')
+                    : t(
+                        'sessions.backgroundTasks.stopUnavailable',
+                        'This session does not expose a task stop command.'
+                      )}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {task.kind === 'subagent' ? (
+            <form
+              className="min-w-0 space-y-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void runControl('send');
+              }}
+            >
+              <label className="block text-sm font-medium">
+                {t('sessions.backgroundTasks.message.label', 'Message to subagent')}
+                <textarea
+                  disabled={!canSend || !!pending}
+                  rows={2}
+                  value={message}
+                  onChange={(event) => setMessage(event.currentTarget.value)}
+                  className="mt-1 block w-full rounded-md border border-border bg-input-field p-2 text-sm disabled:bg-muted"
+                />
+              </label>
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                disabled={!canSend || !message.trim() || !!pending}
+              >
+                {t('sessions.backgroundTasks.message.send', 'Send')}
+              </Button>
+              {!canSend ? (
+                <p className="text-xs text-muted-foreground">
+                  {!running
+                    ? t(
+                        'sessions.backgroundTasks.message.finished',
+                        'This task is no longer running.'
+                      )
+                    : checking
+                      ? t('sessions.backgroundTasks.controlChecking', 'Checking session controls…')
+                      : t(
+                          'sessions.backgroundTasks.message.unavailable',
+                          'This session does not expose direct subagent messaging.'
+                        )}
+                </p>
+              ) : null}
+            </form>
+          ) : null}
+          {feedback ? (
+            <p
+              role={feedback.type === 'error' ? 'alert' : 'status'}
+              className="text-xs text-muted-foreground"
+            >
+              {feedback.text}
+            </p>
+          ) : null}
           {body ? (
             <DetailField
               label={

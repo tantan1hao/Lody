@@ -186,7 +186,7 @@ export function resolveMobileDrawerWidth(preferredWidth: number, viewportWidth: 
 }
 
 export function getMobileSidebarDrawerPanelClassName(): string {
-  return 'absolute inset-y-0 left-0 flex h-full min-w-0 overflow-hidden border-r bg-background shadow-2xl';
+  return 'mobile-sidebar-drawer-panel absolute inset-y-0 left-0 flex h-full min-w-0 overflow-hidden border-r shadow-2xl';
 }
 
 export function MobileSidebarDrawer({
@@ -229,12 +229,59 @@ export function MobileSidebarDrawer({
   );
 
   const drawerX = useMotionValue(open ? 0 : -width);
-  const overlayOpacity = useTransform(drawerX, [-width, 0], [0, 0.28]);
+  const overlayOpacity = useTransform(drawerX, [-width, 0], [0, 0.25]);
+  const overlayClip = useTransform(drawerX, (x) => `inset(0 0 0 ${Math.max(x + width, 0)}px)`);
   const swipeStateRef = useRef<EdgeSwipeState | null>(null);
   const animationStopRef = useRef<(() => void) | null>(null);
   const animationTokenRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
   const [isVisible, setIsVisible] = useState(open);
+  const panelRef = useRef<HTMLElement>(null);
+  const restoreRef = useRef<{
+    activeElement: HTMLElement | null;
+    scrollX: number;
+    scrollY: number;
+    bodyOverflow: string;
+    bodyTouchAction: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+
+    const restoreBodyState = () => {
+      const restore = restoreRef.current;
+      if (!restore) return;
+      restoreRef.current = null;
+      document.body.style.overflow = restore.bodyOverflow;
+      document.body.style.touchAction = restore.bodyTouchAction;
+      if (window.scrollX !== restore.scrollX || window.scrollY !== restore.scrollY) {
+        window.scrollTo(restore.scrollX, restore.scrollY);
+      }
+      restore.activeElement?.focus({ preventScroll: true });
+    };
+
+    if (open) {
+      if (!restoreRef.current) {
+        restoreRef.current = {
+          activeElement:
+            document.activeElement instanceof HTMLElement ? document.activeElement : null,
+          scrollX: window.scrollX,
+          scrollY: window.scrollY,
+          bodyOverflow: document.body.style.overflow,
+          bodyTouchAction: document.body.style.touchAction,
+        };
+      }
+
+      document.body.style.overflow = 'hidden';
+      document.body.style.touchAction = 'none';
+      panelRef.current?.focus({ preventScroll: true });
+      return restoreBodyState;
+    }
+
+    restoreBodyState();
+  }, [open]);
 
   const stopAnimation = useCallback(() => {
     animationTokenRef.current += 1;
@@ -501,23 +548,33 @@ export function MobileSidebarDrawer({
         aria-label={isInteractive ? t('sidebar.navigationMenu', 'Navigation Menu') : undefined}
         aria-hidden={!isInteractive}
       >
+        {isInteractive && (
+          <div
+            aria-hidden="true"
+            className="mobile-sidebar-drawer-blur-layer pointer-events-none absolute inset-0"
+          />
+        )}
         <motion.button
           type="button"
           aria-label={t('sidebar.closeNavigationMenu', 'Close navigation menu')}
           className={cn(
-            'absolute inset-0 bg-black/60 transition-opacity',
+            'mobile-sidebar-drawer-tint absolute inset-0 transition-opacity',
             isInteractive ? 'pointer-events-auto' : 'pointer-events-none'
           )}
-          style={{ opacity: overlayOpacity }}
+          style={{ opacity: overlayOpacity, clipPath: overlayClip }}
           onClick={() => onOpenChange(false)}
         />
 
         <motion.aside
+          ref={panelRef}
+          tabIndex={-1}
           className={getMobileSidebarDrawerPanelClassName()}
           style={{ width, maxWidth: '80vw', x: drawerX }}
         >
           {/* Let long sidebar content shrink inside the drawer instead of leaking past the 80vw cap. */}
-          <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+          <div className="mobile-sidebar-drawer-content min-h-0 min-w-0 flex-1 overflow-hidden">
+            {children}
+          </div>
         </motion.aside>
       </div>
     </>

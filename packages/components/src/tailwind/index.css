@@ -495,6 +495,34 @@ pre,
     --mobile-tabbar-height: 4.25rem;
   }
 
+  /* Glass starts from the original opaque mobile surfaces. JavaScript opts
+     into the material only after support, preference, and power-save state
+     have all been checked on the root node. */
+  .mobile-home-glass,
+  .mobile-home-group-heading {
+    background: hsl(var(--background));
+  }
+
+  html[data-glass='on'] {
+    --glass-alpha: 0.82;
+    --glass-input-alpha: 0.68;
+    --glass-card-alpha: 0.86;
+    --glass-panel-alpha: 0.92;
+    --glass-blur: 18px;
+    --glass-drawer-blur: 12px;
+    --glass-saturation: 130%;
+  }
+
+  html[data-glass='on'].dark {
+    --glass-alpha: 0.72;
+    --glass-input-alpha: 0.68;
+    --glass-card-alpha: 0.86;
+    --glass-panel-alpha: 0.92;
+    --glass-blur: 18px;
+    --glass-drawer-blur: 12px;
+    --glass-saturation: 130%;
+  }
+
   /* iOS-style translucent material for the sticky header + machine bar.
      Mirrors Konsta's `.translucent` recipe (`saturate(180%) blur(20px)` +
      ~70% bg opacity) so the custom bars match the Konsta Tabbar and Popover
@@ -502,17 +530,12 @@ pre,
      ships the prefixed version of backdrop-filter alongside the unprefixed
      one. */
   @supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
-    .mobile-home-glass {
+    html[data-glass='on'] .mobile-home-glass,
+    html[data-glass='on'] .mobile-home-group-heading {
       /* ChatGPT 风：顶栏接近实色，只留一点通透感。 */
       background: hsl(var(--background) / 0.9);
       -webkit-backdrop-filter: saturate(180%) blur(20px);
       backdrop-filter: saturate(180%) blur(20px);
-    }
-  }
-
-  @supports not ((backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px))) {
-    .mobile-home-glass {
-      background: hsl(var(--background) / 0.96);
     }
   }
 
@@ -524,19 +547,6 @@ pre,
      as soft ghosting. The backdrop-blur catches the rest so the
      heading still feels like the iOS material rather than a flat
      opaque bar. */
-  @supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
-    .mobile-home-group-heading {
-      background: hsl(var(--background) / 0.9);
-      -webkit-backdrop-filter: saturate(180%) blur(20px);
-      backdrop-filter: saturate(180%) blur(20px);
-    }
-  }
-  @supports not ((backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px))) {
-    .mobile-home-group-heading {
-      background: hsl(var(--background));
-    }
-  }
-
   /* Hide horizontal scrollbar on the machine chip row. */
   .mobile-home-shell .hide-scrollbar {
     scrollbar-width: none;
@@ -662,25 +672,94 @@ pre,
     min-width: 0;
   }
 
-  /* Bottom dock pill surface (Chat / Projects). Solid elevated card —
-     frosted / semi-transparent experiments were dropped (no useful
-     blur over white canvas). Crisp rim + soft outer lift only. */
+  /* Bottom dock pill surface (Chat / Projects). Frosted material stays
+     limited to the mobile dock. */
   .mobile-tabbar-glass {
     background: hsl(var(--card)) !important;
     border: 1px solid hsl(var(--foreground) / 0.06);
-    box-shadow:
-      0 0 0 0.5px hsl(var(--foreground) / 0.04),
-      0 4px 16px rgba(0, 0, 0, 0.06) !important;
+    box-shadow: var(--mobile-tabbar-shadow,
+      0 0 0 0.5px hsl(var(--foreground) / 0.04), 0 4px 16px rgba(0, 0, 0, 0.06)) !important;
   }
 
   .dark .mobile-tabbar-glass,
   .mobile-home-app.dark .mobile-tabbar-glass {
-    background: hsl(var(--card)) !important;
     border-color: hsl(0 0% 100% / 0.16);
-    box-shadow:
+    box-shadow: var(--mobile-tabbar-shadow,
       0 0 0 0.5px hsl(0 0% 100% / 0.08),
       0 8px 24px -6px rgba(0, 0, 0, 0.5),
-      0 20px 48px -16px rgba(0, 0, 0, 0.45) !important;
+      0 20px 48px -16px rgba(0, 0, 0, 0.45)) !important;
+  }
+
+  .mobile-glass-card {
+    background: hsl(var(--card));
+    border-color: hsl(var(--foreground) / 0.08);
+    box-shadow:
+      0 0 0 0.5px hsl(var(--foreground) / 0.04),
+      0 8px 24px -16px rgba(0, 0, 0, 0.18);
+  }
+
+  .mobile-sidebar-drawer-panel {
+    background: hsl(var(--background));
+    border-color: hsl(var(--foreground) / 0.1);
+    box-shadow: 24px 0 60px -30px rgba(0, 0, 0, 0.22);
+  }
+
+  @media (max-width: 767px) {
+    .mobile-sidebar-drawer-content > .bg-sidebar,
+    .mobile-sidebar-drawer-content > .flow-root.bg-background,
+    .mobile-sidebar-drawer-content > .flow-root > .bg-sidebar {
+      background-color: transparent !important;
+    }
+  }
+
+  .mobile-sidebar-drawer-blur-layer {
+    display: none;
+    opacity: 1;
+  }
+
+  .mobile-sidebar-drawer-tint {
+    background: hsl(220 18% 8%);
+  }
+
+  .mobile-glass-input-surface {
+    background: hsl(var(--card)) !important;
+    border-color: hsl(var(--foreground) / 0.1);
+  }
+
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    html[data-glass='on'] .mobile-tabbar-glass {
+      background: var(--mobile-glass-fill, hsl(var(--card) / var(--glass-alpha))) !important;
+      -webkit-backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
+      backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
+    }
+
+    html[data-glass='on'] .mobile-glass-input-surface {
+      -webkit-backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
+      backdrop-filter: saturate(var(--glass-saturation)) blur(var(--glass-blur));
+    }
+
+    html[data-glass='on'] .mobile-sidebar-drawer-blur-layer {
+      display: block;
+      -webkit-backdrop-filter: blur(var(--glass-drawer-blur));
+      backdrop-filter: blur(var(--glass-drawer-blur));
+    }
+
+    html[data-glass='on'] .mobile-glass-input-surface {
+      background: var(--mobile-glass-fill, hsl(var(--card) / var(--glass-input-alpha))) !important;
+      border-color: hsl(var(--foreground) / 0.1) !important;
+    }
+
+    html[data-glass='on'] .mobile-glass-card {
+      background: hsl(var(--card) / var(--glass-card-alpha));
+    }
+
+    /* The drawer panel is real glass: the blur layer is the material and the
+       panel tint stays light enough that the page behind reads through. */
+    html[data-glass='on'] .mobile-sidebar-drawer-panel {
+      background: hsl(var(--background) / 0.62);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 
   .mobile-home-tabbar {

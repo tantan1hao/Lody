@@ -1,6 +1,7 @@
 {
   "extends": "../configs/tsconfig.extend.json",
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "experimentalDecorators": true,
     "jsx": "react-jsx",
     "types": ["node"],

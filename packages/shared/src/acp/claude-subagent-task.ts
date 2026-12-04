@@ -59,10 +59,14 @@ export const SubagentTaskPayloadSchema = z.object({
   error: z.string().optional(),
   skipTranscript: z.boolean().optional(),
   hasOutputFile: z.boolean().optional(),
+  outputFile: z.string().optional(),
+  output_file: z.string().optional(),
 });
 
 const LodyTaskMetaSchema = z.object({
   version: z.literal(1),
+  outputFile: z.string().optional(),
+  output_file: z.string().optional(),
   taskId: z.string().min(1),
   kind: z.enum(['subagent', 'background', 'scheduled']),
   status: z.enum(SUBAGENT_TASK_STATUSES),
@@ -86,8 +90,10 @@ export const parseLodyTaskMeta = (meta: unknown): SubagentTaskPayload | null => 
   const parsed = LodyTaskMetaSchema.safeParse(meta.lody.task);
   if (!parsed.success) return null;
   const task = parsed.data;
+  const outputFile = [task.outputFile, task.output_file].find((path) => path?.trim());
   return {
     taskId: task.taskId,
+    ...(outputFile ? { outputFile } : {}),
     status: task.status,
     taskKind: task.kind,
     ...(task.actor !== undefined ? { actor: task.actor } : {}),
@@ -122,7 +128,10 @@ export const parseSubagentTaskWire = (rawInput: unknown): SubagentTaskPayload | 
     rawInput[LODY_CLAUDE_TASK_LIFECYCLE_RAW_INPUT_KEY];
   if (!isRecord(carrier)) return null;
   const parsed = SubagentTaskPayloadSchema.safeParse(carrier);
-  return parsed.success ? (parsed.data as SubagentTaskPayload) : null;
+  if (!parsed.success) return null;
+  const { output_file, ...task } = parsed.data;
+  const outputFile = [task.outputFile, output_file].find((path) => path?.trim());
+  return { ...task, ...(outputFile ? { outputFile } : {}) };
 };
 
 /**

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Provider, createStore } from 'jotai';
 import { machineMetaCacheAtom } from '../src/atoms/doc-meta';
@@ -105,7 +105,9 @@ describe('BrainLane', () => {
   });
 
   it('shows open tasks with state, title and note, and hides finished ones by default', () => {
+    vi.setSystemTime(new Date('2026-11-30T17:15:00+08:00'));
     const html = render({ 'machine-a': { id: 'a', brainTasks: ledger } });
+    vi.useRealTimers();
     expect(html).toContain('主脑');
     expect(html).toContain('等点头');
     expect(html).toContain('要长官点审批卡');

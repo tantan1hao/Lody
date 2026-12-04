@@ -6,9 +6,17 @@ gzip_types application/javascript application/json image/svg+xml text/css text/j
 
 location = /login {
     default_type text/html;
-    alias /srv/lody-oss/public-login.html;
+    alias /srv/lody-oss/web/index.html;
     add_header Cache-Control "no-store" always;
     add_header X-Content-Type-Options "nosniff" always;
+}
+
+location = /session/status {
+    include /etc/nginx/snippets/lody-oss-public-session-check-api.inc;
+    root /srv/lody-oss;
+    default_type text/plain;
+    try_files /session-ok.txt =404;
+    add_header Cache-Control "no-store" always;
 }
 
 location = /session {
