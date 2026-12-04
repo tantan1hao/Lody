@@ -29,6 +29,12 @@ import {
   getLoroStreamsPresenceBaseUrl,
   getLoroStreamsShardUrls,
   getSessionRoomId,
+  getMachineRoomId,
+  machineSupportsProtocolCapability,
+  MACHINE_PROTOCOL_CAPABILITIES,
+  BACKGROUND_TASK_CONTROL_PROTOCOL_VERSION,
+  type BackgroundTaskControlRequest,
+  type BackgroundTaskControlResponse,
   getMachineFlockAgentConfigs,
   getMachineFlockDocId,
   isMachineDocRoomId,
@@ -1704,11 +1710,35 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     requestLocalProjectGitState,
     requestLocalProjectControl,
     requestMachineBugReport,
+    requestBackgroundTaskControl: requestMachineBackgroundTaskControl,
   } = createWorkspaceMachineRpcFacade({
     workspaceId,
     targetRouter,
     getMachineRpcClient,
   });
+
+  const requestBackgroundTaskControl = async (
+    machineId: MachineId,
+    request: BackgroundTaskControlRequest
+  ): Promise<BackgroundTaskControlResponse> => {
+    try {
+      const sessionRecord = await repo.getDocMeta(getSessionRoomId(request.sessionId as SessionId));
+      const parentSessionId = sessionRecord?.meta?.parentSessionId;
+      return await requestMachineBackgroundTaskControl(machineId, request, {
+        ownerSessionId: typeof parentSessionId === 'string' ? parentSessionId : undefined,
+        supportsRemoteProtocol: async () => {
+          const machineRecord = await repo.getDocMeta(getMachineRoomId(machineId));
+          return machineSupportsProtocolCapability(
+            machineRecord?.meta ?? null,
+            MACHINE_PROTOCOL_CAPABILITIES.backgroundTaskControl,
+            BACKGROUND_TASK_CONTROL_PROTOCOL_VERSION
+          );
+        },
+      });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
 
   const dispatchMachineStatusViaRpc = async (
     message: Extract<ClientToServer, { type: 'machine/status' }>
@@ -4611,6 +4641,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     requestSessionImageSend,
     requestSessionImageGet,
     requestSessionFileGet,
+    requestBackgroundTaskControl,
     requestLocalCodeCollabFileIndex,
     requestCodeCollabOpenText,
     requestCodeCollabRefreshText,

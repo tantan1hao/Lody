@@ -175,6 +175,8 @@ import {
   type LodyOperationItemResult,
   type StoredLodyOperation,
   CURRENT_MACHINE_PROTOCOL_CAPABILITIES,
+  type BackgroundTaskControlRequest,
+  type BackgroundTaskControlResponse,
   type SessionFileGetRequest,
   type SessionFileGetResponse,
   type SessionImageGetRequest,
@@ -2941,6 +2943,28 @@ export class MessageHandler {
     return await this.executionService.steerSession(args);
   }
 
+  private async controlBackgroundTask(
+    request: BackgroundTaskControlRequest
+  ): Promise<BackgroundTaskControlResponse> {
+    const session = this.sessionManager.getSession(request.sessionId as SessionId);
+    const client = session?.agentClient;
+    if (!session?.acpSessionId || !client?.isCreated()) {
+      return { ok: false, error: 'No active agent connection for this session.' };
+    }
+    const capabilities = client.getBackgroundTaskControlCapabilities();
+    if (request.action === 'capabilities') return { ok: true, ...capabilities };
+    try {
+      if (request.action === 'stop') {
+        await client.cancelSubagent(request.taskId);
+      } else {
+        await client.sendTaskMessage(request.taskId, request.text);
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: formatErrorMessage(error) };
+    }
+  }
+
   private async forkSessionWithAccessCheck(args: SessionForkSpec): Promise<SessionForkResponse> {
     const access = await this.verifySessionMachineAccess(
       args.sourceSessionId,
@@ -3570,6 +3594,7 @@ export class MessageHandler {
             observedAtMs: getServerNow(),
           };
         },
+        controlBackgroundTask: async (request) => await this.controlBackgroundTask(request),
         steerSession: async (args) => await this.steerSessionWithAccessCheck(args),
         terminateSession: async ({ sessionId }) => await this.terminateAcpSession(sessionId),
         forkSession: async (args) => await this.forkSessionWithAccessCheck(args),
@@ -6866,6 +6891,9 @@ export class MessageHandler {
           sessionId: request.params.sessionId as SessionId,
           endpointId: request.params.endpointId,
         });
+      case 'session/background-task-control':
+        await assertOwner(request.params.sessionId as SessionId);
+        return await this.controlBackgroundTask(request.params);
       case 'session/steer': {
         return await this.steerSessionWithAccessCheck({
           ...request.params,

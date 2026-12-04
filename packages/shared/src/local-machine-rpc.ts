@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import {
+  BackgroundTaskControlRequestSchema,
+  BackgroundTaskControlResponseSchema,
+} from './background-task-control';
+import {
   CodeCollabV2ErrorSchema,
   CodeCollabV2FileIndexRequestSchema,
   CodeCollabV2FileIndexSnapshotSchema,
@@ -185,6 +189,10 @@ export const LocalMachineRpcRequestSchema = z.discriminatedUnion('method', [
     params: SessionPreparationCancelSpecSchema,
   }).strict(),
   BaseLocalMachineRpcRequestSchema.extend({
+    method: z.literal('session/background-task-control'),
+    params: BackgroundTaskControlRequestSchema,
+  }).strict(),
+  BaseLocalMachineRpcRequestSchema.extend({
     method: z.literal('session/steer'),
     params: z
       .object({
@@ -244,6 +252,7 @@ export const LocalMachineRpcResultSchema = z.union([
   SessionImageSendResponseSchema,
   SessionImageGetResponseSchema,
   SessionFileGetResponseSchema,
+  BackgroundTaskControlResponseSchema,
   SessionCancelResponseSchema,
   SessionDispatchTurnResponseSchema,
   SessionEditAndResendResponseSchema,

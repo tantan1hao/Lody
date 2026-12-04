@@ -266,6 +266,15 @@ export function collectBackgroundTasks(
         : task.taskType === 'local_bash' || command !== undefined
           ? 'shell'
           : 'subagent';
+    const bashOutputNotice =
+      tool && toolNameOf(tool) === 'bash'
+        ? tool.terminalOutput?.match(
+            /^Command running in background with ID: ([\w-]+)\. Output is being written to: ([^\r\n]+)\.\s*$/
+          )
+        : undefined;
+    const outputFile =
+      task.outputFile ??
+      (bashOutputNotice?.[1] === task.taskId ? asString(bashOutputNotice[2]) : undefined);
     const status =
       task.status === 'failed' && task.rawStatus?.toLowerCase() === 'stopped'
         ? 'stopped'
@@ -299,7 +308,7 @@ export function collectBackgroundTasks(
         task.taskId,
       ...(command !== undefined ? { command } : {}),
       terminalOutput: tool?.terminalOutput,
-      outputFile: task.outputFile,
+      outputFile,
       ...(prompt !== undefined
         ? { prompt }
         : kind === 'subagent' && task.description

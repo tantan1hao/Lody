@@ -3,6 +3,10 @@ import type {
   LocalProjectGitStateRpcResponse,
 } from '@lody/loro-streams-rpc';
 import {
+  BackgroundTaskControlRequestSchema,
+  BackgroundTaskControlResponseSchema,
+  type BackgroundTaskControlRequest,
+  type BackgroundTaskControlResponse,
   getServerNow,
   type CodeCollabV2Error,
   type CodeCollabV2FileIndexRequest,
@@ -337,6 +341,52 @@ export function createWorkspaceMachineRpcFacade(deps: WorkspaceMachineRpcFacadeD
         message: error instanceof Error ? error.message : String(error),
         retryable: true,
       });
+    }
+  };
+
+  const requestBackgroundTaskControl = async (
+    machineId: MachineId,
+    request: BackgroundTaskControlRequest,
+    options: { ownerSessionId?: string; supportsRemoteProtocol: () => Promise<boolean> }
+  ): Promise<BackgroundTaskControlResponse> => {
+    const parsed = BackgroundTaskControlRequestSchema.safeParse(request);
+    if (!parsed.success) return { ok: false, error: 'Invalid background task control request.' };
+    try {
+      const isElectron = typeof window !== 'undefined' && window.__LODY_ELECTRON__;
+      if (isElectron) {
+        await waitForMachineRoute(machineId);
+        if (targetRouter.getPlaneForMachine(machineId) === null) {
+          return { ok: false, error: 'Machine RPC routing is not available.' };
+        }
+      }
+      if (isElectron && targetRouter.getPlaneForMachine(machineId) === 'local') {
+        const response = await getLocalMachineRpcSender()?.({
+          machineId,
+          workspaceId,
+          method: 'session/background-task-control',
+          params: parsed.data,
+          ...(options.ownerSessionId ? { ownerSessionId: options.ownerSessionId } : {}),
+          timeoutMs: parsed.data.action === 'capabilities' ? 5_000 : 15_000,
+        });
+        if (!response) return { ok: false, error: 'Local Machine RPC is not available.' };
+        if (!response.ok) return { ok: false, error: response.error };
+        const result = BackgroundTaskControlResponseSchema.safeParse(response.result);
+        return result.success
+          ? result.data
+          : { ok: false, error: 'Invalid task control response.' };
+      }
+      if (!(await options.supportsRemoteProtocol())) {
+        return { ok: false, error: 'This machine does not advertise background task controls.' };
+      }
+      const client = await getMachineRpcClient(machineId);
+      return (
+        (await client.requestBackgroundTaskControl(parsed.data, options.ownerSessionId)) ?? {
+          ok: false,
+          error: 'Background task control request timed out.',
+        }
+      );
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   };
 
@@ -1296,6 +1346,7 @@ export function createWorkspaceMachineRpcFacade(deps: WorkspaceMachineRpcFacadeD
     requestSessionImageSend,
     requestSessionImageGet,
     requestSessionFileGet,
+    requestBackgroundTaskControl,
     requestLocalCodeCollabFileIndex,
     requestCodeCollabOpenText,
     requestCodeCollabRefreshText,

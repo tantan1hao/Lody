@@ -62,6 +62,8 @@ import type {
   CodeCollabV2RefreshTextResponse,
   CodeCollabV2SaveTextRequest,
   CodeCollabV2SaveTextResponse,
+  BackgroundTaskControlRequest,
+  BackgroundTaskControlResponse,
   FilePreviewV3Request,
   FilePreviewV3Response,
   SessionFileGetRequest,
@@ -370,6 +372,10 @@ export type WorkspaceRuntime = {
     endpointId: string,
     options?: { timeoutMs?: number }
   ) => Promise<SessionPreviewEndpointReleaseResponse | null>;
+  requestBackgroundTaskControl: (
+    machineId: MachineId,
+    request: BackgroundTaskControlRequest
+  ) => Promise<BackgroundTaskControlResponse>;
   /**
    * File Preview v3: read one file from the machine. Never activates Code Collab
    * there, and always resolves (transport failures come back as `status: 'error'`).
