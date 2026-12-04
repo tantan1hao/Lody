@@ -119,6 +119,13 @@ const plugin = {
         sendJson(res, boardJson);
         return;
       }
+      if (url === '/session/status' && req.method === 'GET') {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'text/plain; charset=utf-8');
+        res.setHeader('cache-control', 'no-store');
+        res.end('ok');
+        return;
+      }
       next();
     });
   },
@@ -204,6 +211,13 @@ try {
     break;
   }
   await server.listen();
+  const session = await fetch(`${origin}/session/status`, {
+    redirect: 'error', signal: AbortSignal.timeout(2000),
+  });
+  await session.body?.cancel();
+  if (!session.ok || !/^text\/plain(?:;|$)/i.test(session.headers.get('content-type') ?? '')) {
+    throw new Error(`Invalid Web session status response (${session.status})`);
+  }
   const status = await putStream(origin, `lody/${probe}`);
   if (status < 200 || status >= 300) throw new Error(`PUT /ds/lody/${probe} via Web returned HTTP ${status}`);
   console.log(`Streams proxy startup check: PUT /ds/lody/${probe} returned HTTP ${status}`);
