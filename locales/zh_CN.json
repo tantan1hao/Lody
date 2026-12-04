@@ -1,6 +1,7 @@
 {
   "jiangong.brainLedgerStale": "主脑台账 {{count}} 天没更新",
   "jiangong.archiveCard": "归档",
+  "jiangong.shelved": "已搁置",
   "jiangong.archiveEmpty": "暂无归档卡片",
   "jiangong.archiveError": "归档状态保存失败",
   "jiangong.archiveFinished": "归档已结束",

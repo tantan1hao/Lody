@@ -53,6 +53,7 @@ import { BrainLane, BrainLaneContent, BrainTaskCard } from './brain-lane';
 import { brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
 import { pruneArchived, useBoardArchive } from './board-archive';
+import { hasRecentWfOutput, isShelvedFailure } from './wf-card-activity';
 import {
   MobileJiangongCardList,
   MobileJiangongScreen,
@@ -91,6 +92,8 @@ const ALL_PROJECTS = '__all__';
 const PROJECT_ACTIVITY_SECONDS = 7 * 86400;
 
 function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], nowSec: number, archived?: ReadonlySet<string>) {
+  const { t } = useTranslation();
+  const shelvedLabel = t('jiangong.shelved', 'Shelved');
   const [selectedProject, setSelectedProject] = useState(ALL_PROJECTS);
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -102,19 +105,34 @@ function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], no
       cards: [],
     }));
 
+    function withOutputStatus(card: CardItem): CardItem {
+      const children = card.children.map(withOutputStatus);
+      if (!card.running || hasRecentWfOutput(card.main.wf.lastOutputAt, nowSec)) {
+        return { ...card, children };
+      }
+      return {
+        ...card,
+        children,
+        running: false,
+        tone: 'off',
+        main: { ...card.main, wf: { ...card.main.wf, label: shelvedLabel } },
+      };
+    }
+
     return [...projectGroups, ...extra]
       .map((group) => {
-        const flat = flattenCards(group.cards).filter((card) => !card.main.wf.stub && !archived?.has(card.card));
+        const cards = group.cards.map(withOutputStatus);
+        const flat = flattenCards(cards).filter((card) => !card.main.wf.stub && !archived?.has(card.card));
         const running = flat.filter((card) => card.running).length;
         const latest = flat.reduce((time, card) => Math.max(time, card.updatedAt), 0);
         const hold = holdByProject.get(group.project.toLowerCase());
         const inactive = latest < nowSec - PROJECT_ACTIVITY_SECONDS;
         const active = running > 0 || flat.some((card) => card.tone === 'wait' || card.tone === 'run');
         const rank = hold ? 4 : flat.length === 0 ? 3 : active ? 0 : inactive ? 2 : 1;
-        return { ...group, flat, running, latest, hold, rank };
+        return { ...group, cards, flat, running, latest, hold, rank };
       })
       .sort((a, b) => a.rank - b.rank || b.running - a.running || b.latest - a.latest);
-  }, [projectGroups, holds, nowSec, archived]);
+  }, [projectGroups, holds, nowSec, archived, shelvedLabel]);
 
   const visibleGroups = useMemo(() => {
     const all = selectedProject === ALL_PROJECTS;
@@ -401,9 +419,10 @@ function cardDur(c: CardItem, nowSec: number): number | undefined {
 function cardCritical(c: CardItem, nowSec: number): string {
   const w = wfOf(c);
   if (w.stub) return '';
+  if (w.status === 'running' && w.lastOutputAt && nowSec - w.lastOutputAt >= 20 * 60) {
+    return `已 ${fmtDur(nowSec - w.lastOutputAt)} 无新输出`;
+  }
   if (c.running) {
-    const idle = w.lastOutputAt ? Math.max(0, nowSec - w.lastOutputAt) : 0;
-    if (idle >= 20 * 60) return `已 ${fmtDur(idle)} 无新输出`;
     const dur = cardDur(c, nowSec) ?? 0;
     if (w.expectMin && dur > w.expectMin * 60) return `超预计 ${w.expectMin}m`;
     return '';
@@ -432,7 +451,9 @@ function needsYouCards(
   );
   return latestWfCards(rows, (row) => row.item.updatedAt).filter(({ group, item }) => {
     const { status, label, autoFix, unverified } = item.main.wf;
-    if (archived.has(item.card) || group.hold || item.running) return false;
+    const activity = Math.max(item.updatedAt, item.main.wf.lastOutputAt ?? 0);
+    if (archived.has(item.card) || group.hold || item.running ||
+      isShelvedFailure(item.main.wf, activity, nowSec)) return false;
     if ((status === 'needs_input' || status === 'waiting') && item.tone === 'wait') return true;
     if (item.updatedAt < nowSec - 86400 || item.tone !== 'bad' || unverified || autoFix === 'done') {
       return false;
@@ -450,7 +471,9 @@ function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCa
     of: item.main.wf.of,
     project,
     title: item.main.wf.title || item.main.wf.goal || item.card,
-    status: raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),
+    status: item.main.wf.status === 'running' && !item.running
+      ? raw
+      : raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),
     tone: item.tone,
     updatedAt: item.updatedAt > 0 ? item.updatedAt : undefined,
     sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
@@ -662,7 +685,7 @@ function layoutDAG(
     const recentCutoff = nowSec - PROJECT_ACTIVITY_SECONDS;
     const allCards = entry.showHistory ? rawAll : rawAll.filter((c) => {
       const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
-      if (c.running || c.tone === 'wait' || isCur) return true;
+      if (wfOf(c).status === 'running' || c.tone === 'wait' || isCur) return true;
       return c.updatedAt >= recentCutoff && !/-(1112|1113|1114|1115|1116)-/.test(c.card);
     });
     const allById = new Map<string, CardItem>(allCards.map((c) => [c.card, c]));
@@ -3070,6 +3093,8 @@ export function JiangongView() {
                           <div className="flex items-center gap-1">
                             {c.running ? (
                               <span className="text-[10px] leading-tight text-status-running">在跑</span>
+                            ) : w.status === 'running' ? (
+                              <span className="text-[10px] leading-tight text-muted-foreground">{badge.label}</span>
                             ) : null}
                             <span
                               className={cn(

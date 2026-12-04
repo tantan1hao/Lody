@@ -23,6 +23,7 @@ function glanceCards(groups: readonly OwnerGroup[]): HomeGlanceCard[] {
           tone: item.tone,
           title: wf.title || wf.goal || item.card,
           updatedAtMs: item.updatedAt > 0 ? item.updatedAt * 1000 : 0,
+          lastOutputAtMs: (wf.lastOutputAt ?? 0) * 1000,
           unverified: wf.unverified === true,
           running: item.running,
           project: wf.project,

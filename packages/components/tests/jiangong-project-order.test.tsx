@@ -32,6 +32,7 @@ function card(project: string, id: string, age: number, running = false): WfCard
     status: running ? 'running' : 'done',
     tone: running ? 'run' : 'ok',
     updatedAt: nowSec - age,
+    lastOutputAt: running ? nowSec - age : undefined,
   };
 }
 
