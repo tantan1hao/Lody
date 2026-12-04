@@ -67,6 +67,8 @@ import type {
   SessionTurnInputConfig,
   FilePreviewV3Request,
   FilePreviewV3Response,
+  BackgroundTaskControlRequest,
+  BackgroundTaskControlResponse,
   SessionFileGetRequest,
   SessionFileGetResponse,
   SessionImageGetRequest,
@@ -91,6 +93,7 @@ import {
   SessionImageGetErrorCodeSchema,
   SessionImageGetErrorSchema,
   SessionImageGetResponseSchema,
+  BackgroundTaskControlResponseSchema,
   sessionImageGetError,
   SessionImageSendErrorCodeSchema,
   SessionImageSendErrorSchema,
@@ -214,6 +217,7 @@ export const LoroStreamsRpcMethodSchema = z.enum([
   'session/image-send',
   'session/image-get',
   'session/file-get',
+  'session/background-task-control',
   'session/cancel',
   'session/live-status',
   'session/steer',
@@ -452,6 +456,11 @@ export const LoroSessionImageGetRpcRequestSchema = BaseRpcRequestSchema.extend({
   params: CodeCollabV2RpcContentEnvelopeSchema,
 }).strict();
 
+const LoroBackgroundTaskControlRpcRequestSchema = BaseRpcRequestSchema.extend({
+  method: z.literal('session/background-task-control'),
+  params: CodeCollabV2RpcContentEnvelopeSchema,
+}).strict();
+
 export const LoroSessionFileGetRpcRequestSchema = BaseRpcRequestSchema.extend({
   method: z.literal('session/file-get'),
   params: CodeCollabV2RpcContentEnvelopeSchema,
@@ -468,7 +477,8 @@ export const isOwnerScopedEncryptedRpcMethod = (method: string): boolean =>
   method === 'file/preview' ||
   method === 'session/image-send' ||
   method === 'session/image-get' ||
-  method === 'session/file-get';
+  method === 'session/file-get' ||
+  method === 'session/background-task-control';
 
 export const LoroSessionCancelRpcRequestSchema = BaseRpcRequestSchema.extend({
   method: z.literal('session/cancel'),
@@ -636,6 +646,7 @@ export const LoroStreamsRpcRequestSchema = z.discriminatedUnion('method', [
   LoroSessionImageSendRpcRequestSchema,
   LoroSessionImageGetRpcRequestSchema,
   LoroSessionFileGetRpcRequestSchema,
+  LoroBackgroundTaskControlRpcRequestSchema,
   LoroSessionCancelRpcRequestSchema,
   LoroSessionLiveStatusRpcRequestSchema,
   LoroSessionSteerRpcRequestSchema,
@@ -1481,6 +1492,7 @@ export type LoroMachineRpcResult =
   | SessionImageSendResponse
   | SessionImageGetResponse
   | SessionFileGetResponse
+  | BackgroundTaskControlResponse
   | MachineAcpCapabilitiesRefreshResponse
   | MachineAcpAuthenticateResponse
   | MachineAcpAuthenticationProgressMessage
@@ -1774,6 +1786,10 @@ const toLegacyRpcErrorResponse = (
     });
   }
 
+  if (method === 'session/background-task-control') {
+    return { ok: false, error: error.message };
+  }
+
   if (method === 'session/file-get') {
     const parsedData = SessionFileGetErrorSchema.safeParse(error.data);
     if (parsedData.success) {
@@ -1960,6 +1976,10 @@ const parseRpcSuccessResult = async (
     if (response.method === 'session/image-get') {
       const imageParsed = SessionImageGetResponseSchema.safeParse(decrypted);
       return imageParsed.success ? imageParsed.data : null;
+    }
+    if (response.method === 'session/background-task-control') {
+      const parsed = BackgroundTaskControlResponseSchema.safeParse(decrypted);
+      return parsed.success ? parsed.data : null;
     }
     if (response.method === 'session/file-get') {
       const fileParsed = SessionFileGetResponseSchema.safeParse(decrypted);
@@ -2877,6 +2897,18 @@ export class LoroStreamsMachineRpcClient {
     })) as SessionImageGetResponse | null;
   }
 
+  async requestBackgroundTaskControl(
+    request: BackgroundTaskControlRequest,
+    ownerSessionId: string = request.sessionId
+  ): Promise<BackgroundTaskControlResponse | null> {
+    return (await this.sendRequest({
+      method: 'session/background-task-control',
+      timeoutMs: request.action === 'capabilities' ? 5_000 : 15_000,
+      ownerSessionId,
+      params: request,
+    })) as BackgroundTaskControlResponse | null;
+  }
+
   async requestSessionFileGet(
     options: SessionFileGetRequest & { ownerSessionId?: string; timeoutMs?: number }
   ): Promise<SessionFileGetResponse | null> {
@@ -3338,6 +3370,12 @@ export class LoroStreamsMachineRpcClient {
           params: SessionImageGetRequest;
         }
       | {
+          method: 'session/background-task-control';
+          timeoutMs: number;
+          ownerSessionId: string;
+          params: BackgroundTaskControlRequest;
+        }
+      | {
           method: 'session/file-get';
           timeoutMs: number;
           ownerSessionId: string;
@@ -3405,7 +3443,8 @@ export class LoroStreamsMachineRpcClient {
       args.method === 'file/preview' ||
       args.method === 'session/image-send' ||
       args.method === 'session/image-get' ||
-      args.method === 'session/file-get'
+      args.method === 'session/file-get' ||
+      args.method === 'session/background-task-control'
         ? args.ownerSessionId
         : undefined;
     this.options.trace?.('machine rpc transport request start', traceContext);
@@ -3662,6 +3701,7 @@ export class LoroStreamsMachineRpcClient {
         case 'file/preview':
         case 'session/image-send':
         case 'session/image-get':
+        case 'session/background-task-control':
         case 'session/file-get':
           request = {
             ...envelope,

@@ -281,6 +281,23 @@ describe('self-hosted config', () => {
 });
 
 describe('self-hosted adapters', () => {
+  it('allows HTTP Streams on loopback only', () => {
+    for (const host of ['127.0.0.1', 'localhost', '[::1]']) {
+      const baseUrl = `http://${host}:8787`;
+      const config = createSelfHostedStreamsConfig(baseUrl);
+      expect(createStaticLoroStreamsTokenProvider(config, baseUrl).getGatewayBaseUrl()).toBe(
+        baseUrl
+      );
+    }
+
+    expect(() =>
+      createStaticLoroStreamsTokenProvider({
+        ...createSelfHostedStreamsConfig(selfHostedConfig.controlOrigin),
+        baseUrl: 'http://192.0.2.10:8787',
+      })
+    ).toThrow(/HTTPS/);
+  });
+
   it('preserves browser HTTP auth on same-origin Streams requests', async () => {
     const streams = createSelfHostedStreamsConfig(selfHostedConfig.controlOrigin);
     const sameOrigin = createStaticLoroStreamsTokenProvider(

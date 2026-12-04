@@ -1469,6 +1469,7 @@ export type SubagentTaskPayload = {
   /** Ambient/housekeeping task — hidden from the inline task panel. */
   skipTranscript?: boolean;
   hasOutputFile?: boolean;
+  outputFile?: string;
 };
 
 export type MessageContent =

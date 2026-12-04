@@ -1104,7 +1104,33 @@ export const buildMessageContentFromNotification = (
         parseLodyTaskMeta((update as ToolCallUpdateWithMeta)._meta) ??
         parseSubagentTaskWire(update.rawInput);
       if (subagentTask) {
-        return [{ type: 'subagent_task', ...subagentTask }];
+        const rawOutput = update.rawOutput;
+        const taskOutput =
+          rawOutput && typeof rawOutput === 'object' && 'lodyTask' in rawOutput
+            ? rawOutput.lodyTask
+            : undefined;
+        const outputFile =
+          taskOutput &&
+          typeof taskOutput === 'object' &&
+          'outputFile' in taskOutput &&
+          typeof taskOutput.outputFile === 'string'
+            ? taskOutput.outputFile
+            : undefined;
+        const rawStatus =
+          taskOutput &&
+          typeof taskOutput === 'object' &&
+          'rawStatus' in taskOutput &&
+          typeof taskOutput.rawStatus === 'string'
+            ? taskOutput.rawStatus
+            : undefined;
+        return [
+          {
+            type: 'subagent_task',
+            ...subagentTask,
+            ...(outputFile ? { outputFile } : {}),
+            ...(rawStatus ? { rawStatus } : {}),
+          },
+        ];
       }
 
       const codexCollabTasks = parseCodexCollabAgentTasks(update.title, update.rawInput);

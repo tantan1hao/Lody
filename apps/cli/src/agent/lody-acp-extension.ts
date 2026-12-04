@@ -2,7 +2,6 @@ import { normalizePersistedRateLimit } from '@lody/shared';
 import {
   LODY_EXTENSION_METHODS,
   normalizeLodyExtensionMethod,
-  type LodyExtensionCapabilities,
   type RateLimitsSnapshot,
   type SessionUsageUpdate,
 } from 'acp-extension-core';
@@ -27,6 +26,7 @@ const LodyCapabilitiesSchema = z
       lifecycle: z.literal(true),
       list: z.literal(true).optional(),
       cancel: z.literal(true).optional(),
+      send: z.literal(true).optional(),
       output: z.literal(true).optional(),
     }).optional(),
     goal: VersionOneSchema.extend({
@@ -120,9 +120,11 @@ export type LodyExtensionEvent =
       readonly params: Record<string, unknown>;
     };
 
+export type ParsedLodyExtensionCapabilities = z.infer<typeof LodyCapabilitiesSchema>;
+
 export function parseLodyExtensionCapabilities(
   meta: Record<string, unknown> | null | undefined
-): LodyExtensionCapabilities {
+): ParsedLodyExtensionCapabilities {
   const lody = meta?.lody;
   const parsed = LodyCapabilitiesSchema.safeParse(lody);
   const capabilities = parsed.success ? parsed.data : {};

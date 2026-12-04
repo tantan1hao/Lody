@@ -79,6 +79,43 @@ describe('collectBackgroundTasks', () => {
     });
   });
 
+  it('uses the output path from a Claude Bash launch result for the same lifecycle task', () => {
+    const history = [
+      entry('h1', [
+        {
+          type: 'subagent_task',
+          taskId: 'bg-1',
+          status: 'in_progress',
+          taskType: 'local_bash',
+          toolUseId: 'bash',
+        },
+        {
+          type: 'subagent_task',
+          taskId: 'bg-2',
+          status: 'in_progress',
+          taskType: 'local_bash',
+          toolUseId: 'bash',
+        },
+        {
+          type: 'tool_call',
+          toolCallId: 'bash',
+          toolName: 'Bash',
+          rawInput: { command: 'printf test' },
+          content: [
+            {
+              type: 'terminal_output',
+              output:
+                'Command running in background with ID: bg-1. Output is being written to: logs/bash.output.',
+            },
+          ],
+        },
+      ]),
+    ];
+    const rows = collectBackgroundTasks(history);
+    expect(rows.find((task) => task.id === 'bg-1')?.outputFile).toBe('logs/bash.output');
+    expect(rows.find((task) => task.id === 'bg-2')?.outputFile).toBeUndefined();
+  });
+
   it('keeps subagent identity and maps failed / killed lifecycle status', () => {
     const tasks = collectBackgroundTasks([
       entry('h1', [
