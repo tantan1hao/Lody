@@ -1,10 +1,13 @@
 import { execSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import wasm from 'vite-plugin-wasm';
 import {
   loroCrdtBundlerAlias,
@@ -31,6 +34,43 @@ function getAppVersion(): string {
     version?: string;
   };
   return manifest.version ?? '0.0.0';
+}
+
+function webBootAssets(): Plugin {
+  return {
+    name: 'lody-web-boot-assets',
+    apply: 'build',
+    async writeBundle(output, bundle) {
+      const entry = Object.values(bundle).find((asset) => asset.type === 'chunk' && asset.isEntry);
+      if (!entry || entry.type !== 'chunk' || entry.imports.length !== 0) {
+        throw new Error('Web boot must be a self-contained entry');
+      }
+      const directory = output.dir!;
+      const htmlPath = resolve(directory, 'index.html');
+      const html = await readFile(htmlPath, 'utf8');
+      // The production watchdog must run even when no external asset can load.
+      const code = entry.code
+        .replace(/import\((['"])\.\/([^'"]+)\1\)/g, 'import("/assets/$2")')
+        .replace(/<\/script/gi, '<\\/script');
+      const hash = createHash('sha256').update(code).digest('base64');
+      const script = /<script type="module"[^>]*src="[^"]+"[^>]*><\/script>/;
+      if (!script.test(html)) throw new Error('Missing Web boot script tag');
+      await writeFile(
+        htmlPath,
+        html.replace(script, () => `<script type="module">${code}</script>`)
+          .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`),
+      );
+      await rm(resolve(directory, entry.fileName));
+      await Promise.all(
+        Object.entries(bundle)
+          .filter(([name]) => name !== entry.fileName && /^assets\/.*\.(?:js|css|wasm)$/.test(name))
+          .map(async ([name]) => {
+            const path = resolve(directory, name);
+            await writeFile(`${path}.gz`, gzipSync(await readFile(path), { level: 9 }));
+          }),
+      );
+    },
+  };
 }
 
 export default defineConfig({
@@ -94,5 +134,6 @@ export default defineConfig({
     emojibaseAssetsPlugin(),
     rendererBundleAliasPlugin(),
     mermaidLazyBoundaryGuardPlugin(),
+    webBootAssets(),
   ],
 });

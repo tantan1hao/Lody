@@ -1,0 +1,159 @@
+import { createServer, type Server } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, type Browser, type Page } from '@playwright/test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+let browser: Browser;
+let server: Server;
+let page: Page;
+let origin: string;
+let session = false;
+let asset: 'pending' | 'failed' | 'ready' = 'ready';
+let navigations = 0;
+let assetRequests = 0;
+const pending = new Set<import('node:http').ServerResponse>();
+const web = new URL('../../../apps/web-oss/', import.meta.url);
+let dist: string;
+
+beforeAll(async () => {
+  dist = await mkdtemp(join(tmpdir(), 'lody-boot-test-'));
+  execFileSync('pnpm', ['exec', 'vite', 'build', '--outDir', dist], { cwd: web, stdio: 'inherit' });
+  const html = await readFile(join(dist, 'index.html'), 'utf8');
+  const appPath = html.match(/"(?<path>\/assets\/main-[^"]+\.js)"/)?.groups?.path;
+  if (!appPath) throw new Error('Missing application module in production HTML');
+
+  server = createServer(async (request, response) => {
+    const path = new URL(request.url!, 'http://localhost').pathname;
+    if (path === '/session/status') {
+      response.writeHead(session ? 200 : 401, { 'Content-Type': 'text/plain' }).end();
+      return;
+    }
+    if (path === appPath) {
+      assetRequests++;
+      if (asset === 'pending') {
+        pending.add(response);
+        response.on('close', () => pending.delete(response));
+        return;
+      }
+      if (asset === 'failed') {
+        response.writeHead(503).end();
+        return;
+      }
+    }
+    if (path.startsWith('/assets/')) {
+      try {
+        const content = await readFile(join(dist, path));
+        const type = path.endsWith('.js') ? 'text/javascript'
+          : path.endsWith('.css') ? 'text/css' : 'application/wasm';
+        response.writeHead(200, { 'Content-Type': type }).end(content);
+      } catch {
+        response.writeHead(404).end();
+      }
+      return;
+    }
+    if (path === '/' || path === '/login') {
+      navigations++;
+      response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(html);
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(process.env.WF_PORT_BASE ? Number(process.env.WF_PORT_BASE) : 0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (typeof address !== 'object' || !address) throw new Error('Missing test server address');
+  origin = `http://127.0.0.1:${address.port}`;
+  browser = await chromium.launch(
+    existsSync(chromium.executablePath()) ? {} : { channel: 'chrome' },
+  );
+}, 120_000);
+
+afterAll(async () => {
+  await browser?.close();
+  server?.closeAllConnections();
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  if (dist) await rm(dist, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  session = true;
+  asset = 'ready';
+  navigations = 0;
+  assetRequests = 0;
+  page = await browser.newPage();
+  await page.clock.install();
+});
+
+afterEach(async () => {
+  for (const response of pending) response.destroy();
+  await page?.close();
+});
+
+async function openWithPendingScript() {
+  asset = 'pending';
+  await page.goto(origin, { waitUntil: 'commit' });
+  await expect.poll(() => assetRequests).toBe(1);
+  await page.clock.fastForward(20_000);
+}
+
+async function appMounted() {
+  await page.waitForFunction(() => {
+    const root = document.getElementById('root');
+    return root?.childElementCount && !document.getElementById('boot-status') && !root.querySelector('form');
+  });
+  expect(await page.getByRole('button', { name: '重试' }).count()).toBe(0);
+}
+
+describe('Web OSS startup', () => {
+  it('shows the pending script and elapsed time after twenty seconds', async () => {
+    await openWithPendingScript();
+    expect(await page.getByRole('alert').innerText({ timeout: 1500 })).toMatch(/脚本还没下完.*已等 20 秒/s);
+    expect(await page.getByRole('button', { name: '重试' }).isVisible()).toBe(true);
+  });
+
+  it('shows the script download failure and a retry button', async () => {
+    asset = 'failed';
+    await page.goto(origin);
+    expect(await page.getByRole('alert').innerText({ timeout: 1500 })).toContain('脚本加载失败');
+    expect(await page.getByRole('button', { name: '重试' }).isVisible()).toBe(true);
+  });
+
+  it('reloads the document after timeout and opens the app on success', async () => {
+    await openWithPendingScript();
+    asset = 'ready';
+    await page.getByRole('button', { name: '重试' }).click({ timeout: 1500 });
+    await appMounted();
+    expect(navigations).toBe(2);
+    expect(assetRequests).toBe(2);
+    expect(await page.getByRole('alert').count()).toBe(0);
+  });
+
+  it('stays successful after the deadline on a normal startup', async () => {
+    await page.goto(origin);
+    await appMounted();
+    await page.clock.fastForward(20_000);
+    expect(await page.getByRole('alert').count()).toBe(0);
+  });
+
+  it('opens the actual login form without requesting the application', async () => {
+    session = false;
+    await page.goto(`${origin}/login`);
+    await page.getByLabel('用户名').waitFor({ timeout: 1500 });
+    expect(await page.getByLabel('密码').getAttribute('type')).toBe('password');
+    expect(await page.getByRole('button', { name: '登录' }).isVisible()).toBe(true);
+    expect(assetRequests).toBe(0);
+  });
+
+  it('returns to the home page with an existing valid session', async () => {
+    await page.goto(`${origin}/login`);
+    await page.waitForURL(`${origin}/`, { timeout: 1500 });
+    await appMounted();
+    expect(await page.getByRole('button', { name: '登录' }).count()).toBe(0);
+  });
+});

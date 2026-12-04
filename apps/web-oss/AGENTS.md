@@ -17,6 +17,8 @@ because Vite module tags use `crossorigin`. Without it, iOS Safari reports
 iOS Safari often drops `Set-Cookie` from `fetch('/session')`. The login page
 must also persist `X-Lody-Session` via `document.cookie` before navigating.
 
-After copying `apps/web-oss/dist` to `/srv/lody-oss/web`, precompress hashed
-assets (`gzip -9 -k` on JS/CSS/wasm) and keep `gzip_static on`. Do not
-on-the-fly gzip wasm; that stalls the phone boot spinner.
+Deploy the Vite-generated `.gz` sidecars with their hashed JS/CSS/wasm originals
+and keep `gzip_static on`. Avoid on-the-fly gzip for wasm.
+The tiny boot module is inlined with its CSP hash so it can report failures
+before any application module downloads. Feed both `/` and `/login` the built
+HTML and expose `/session/status` through the same session gate as the Streams API.
