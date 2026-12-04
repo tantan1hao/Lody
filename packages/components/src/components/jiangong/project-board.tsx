@@ -158,7 +158,7 @@ function ProjectTabs({
       selected === project ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover hover:text-foreground'
     );
   return (
-    <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+    <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       <button
         type="button"
         aria-pressed={selected === ALL_PROJECTS}
@@ -2334,7 +2334,7 @@ export function JiangongView() {
       if (archived) setSelectedNodeId(null);
       else {
         setRestoreCount((count) => count + 1);
-        setSelectedProject(restoredProject ?? ALL_PROJECTS);
+        if (selectedProject !== ALL_PROJECTS && restoredProject) setSelectedProject(restoredProject);
         setShowDone(true);
       }
     } catch {
@@ -2440,10 +2440,33 @@ export function JiangongView() {
       </span>
     </div>
   );
+  function archiveCardButton(card: CardItem, className?: string) {
+    if (!archive.canArchive(card.card)) return null;
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className={className}
+        onClick={(event) => {
+          event.stopPropagation();
+          void changeArchive([card], true);
+        }}
+      >
+        {t('jiangong.archiveCard', '归档')}
+      </Button>
+    );
+  }
+
+  const mobileArchiveAction = (card: MobileJiangongCard) => {
+    const item = archive.findArchivable(card.id);
+    return item ? archiveCardButton(item, 'min-h-11') : null;
+  };
+
   const needsYouList = needsYouOnly ? (
     <div className="mx-auto w-full max-w-3xl space-y-2">
       {needsYouBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} />)}
-      <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} />
+      <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} archiveAction={mobileArchiveAction} />
     </div>
   ) : null;
 
@@ -2455,16 +2478,6 @@ export function JiangongView() {
       folded: group.collapsed,
     }))
   );
-  const mobileArchiveAction = (card: MobileJiangongCard) => {
-    if (!archive.canArchive(card.id)) return null;
-    const item = archive.visibleFinished(card.project).find((entry) => entry.card === card.id);
-    return item ? (
-      <Button variant="ghost" className="min-h-11" onClick={() => void changeArchive([item], true)}>
-        {t('jiangong.archiveCard', '归档')}
-      </Button>
-    ) : null;
-  };
-
   const projectTabs = (
     <ProjectTabs
       groups={allGroups}
@@ -2982,6 +2995,13 @@ export function JiangongView() {
                       }}
                       className={cn('absolute', isHovered ? 'z-30' : isNodeRunning || selected ? 'z-10' : 'z-0')}
                     >
+                      {archiveCardButton(
+                        c,
+                        cn(
+                          'absolute right-1 top-1 z-10 h-7 bg-card px-2 text-xs focus-visible:opacity-100',
+                          !isHovered && 'pointer-events-none opacity-0'
+                        )
+                      )}
                       {/* 悬停触发面积严格等于真实面积（node.w × node.h）；展开浮层挂 pointer-events-none，鼠标一离开真实面积立刻收起，绝不扩大命中区挡住下方第 2 步 */}
                       <div
                         style={{
@@ -3195,8 +3215,8 @@ export function JiangongView() {
                                   : cardCritical(rv, nowSec) || wfOf(rv).label || rb.label;
                                 const canOpen = Boolean(rvMain);
                                 return (
+                                  <div key={rv.card} className="flex min-w-0 items-center">
                                   <button
-                                    key={rv.card}
                                     type="button"
                                     draggable
                                     data-wf-card-id={rv.card}
@@ -3212,7 +3232,7 @@ export function JiangongView() {
                                     onClick={() => (rvMain ? openSession(rvMain.session.id) : setSelectedNodeId(node.id))}
                                     title={canOpen ? '点击直达该验收会话' : '点击在右侧查看验收详情'}
                                     className={cn(
-                                      'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-hover',
+                                      'group flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-hover',
                                       rb.isRun
                                         ? 'bg-muted font-medium text-foreground'
                                         : 'bg-muted/35 text-foreground/90'
@@ -3239,6 +3259,8 @@ export function JiangongView() {
                                       <MessageSquare className="mt-[2px] h-2.5 w-2.5 shrink-0 opacity-45 group-hover:opacity-100" />
                                     ) : null}
                                   </button>
+                                  {archiveCardButton(rv, 'pointer-events-auto h-7 shrink-0 px-2 text-xs')}
+                                  </div>
                                 );
                               })}
                               {node.reviews.length > shownReviews.length ? (
