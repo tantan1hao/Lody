@@ -1,6 +1,5 @@
 {
   "jiangong.brainLedgerStale": "Brain ledger last updated {{count}} days ago",
-  "jiangong.needsAttention": "{{count}} need attention",
   "jiangong.archiveCard": "Archive",
   "jiangong.archiveEmpty": "No archived cards",
   "jiangong.archiveError": "Could not save archive status",
@@ -8,6 +7,9 @@
   "jiangong.archiveTitle": "Archived",
   "jiangong.archivedCount": "Archived {{count}}",
   "jiangong.unarchiveCard": "Restore",
+  "jiangong.needsYouCount": "{{count}} need your attention",
+  "jiangong.needsYouEmpty": "Nothing needs your attention",
+  "jiangong.needsYouHint": "Waiting for your decision, or failed review or execution in the past 24 hours",
   "agents.acpCapabilities.refreshError": "Refresh failed",
   "agents.acpCapabilities.refreshModelsAndModes": "Refresh models and modes",
   "agents.acpCapabilities.refreshSuccess": "Capabilities refreshed: {{modelCount}} models, {{modeCount}} modes",
