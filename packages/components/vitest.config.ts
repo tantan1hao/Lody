@@ -1,26 +1,10 @@
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
-
-const require = createRequire(new URL('./package.json', import.meta.url));
 import tsconfigPaths from 'vite-tsconfig-paths';
 import topLevelAwait from 'vite-plugin-top-level-await';
 import wasm from 'vite-plugin-wasm';
 import { loroCrdtWasmUrlWorkaround, VITEST_INLINE_WASM_DEPS } from './vite-wasm-workarounds';
 
 export default defineConfig({
-  resolve: {
-    alias: {
-      // This checkout does not vendor the DeepSeek harness package. The shared
-      // barrel re-exports it, and the production home imports that barrel.
-      'acp-extension-dsh/capabilities': fileURLToPath(
-        new URL('./tests/stubs/acp-extension-dsh-capabilities.ts', import.meta.url)
-      ),
-      // Platform and the test renderer otherwise pick up two React copies.
-      react: dirname(require.resolve('react/package.json')),
-    },
-  },
   define: {
     'import.meta.env.VITE_PREVIEW_PUBLIC_BASE_DOMAIN': JSON.stringify('mylody.app'),
   },

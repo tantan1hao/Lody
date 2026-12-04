@@ -418,6 +418,7 @@ function toMobileJiangongCard(project: string, item: CardItem, superseded: boole
   return {
     id: item.card,
     cardId: item.card,
+    of: item.main.wf.of,
     project,
     title: item.main.wf.title || item.main.wf.goal || item.card,
     status: raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),

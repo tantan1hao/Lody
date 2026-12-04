@@ -564,6 +564,28 @@ describe('paused project history on the mobile board', () => {
     ]);
   });
 
+  it('counts only the latest card linked by of, even in a collapsed project', async () => {
+    await renderBoard(
+      [
+        boardCard('心里', 'xinli-of-root', 300),
+        {
+          ...boardCard('心里', 'xinli-of-rv', 240),
+          of: 'xinli-of-root',
+          status: 'failed',
+          tone: 'bad',
+        },
+        { ...boardCard('心里', 'xinli-of-rv2', 180, true), of: 'xinli-of-rv' },
+      ],
+      [{ project: '心里' }]
+    );
+    expect(chip(boardHost!, 'run').textContent).toMatch(/在跑\s+1/);
+    expect(chip(boardHost!, 'bad').textContent).toMatch(/没过\s+0/);
+    expect(chip(boardHost!, 'all').textContent).toMatch(/全部\s+1/);
+    expect([...boardHost!.querySelectorAll('[data-card-id]')].map((node) => node.textContent)).toEqual([
+      'xinli-of-rv2',
+    ]);
+  });
+
   it('folds an old failed card only after a later card continues it', async () => {
     await renderBoard(
       [

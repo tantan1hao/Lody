@@ -4,6 +4,7 @@ import type { BrainTask } from '../jiangong/brain-tasks';
 import { timeOf } from '../jiangong/brain-tasks';
 import type { RadarHomeCard, RadarSync } from './mobile-radar-cards';
 import { RadarHomeList } from './mobile-radar-list';
+import { latestWfCards } from './latest-wf-cards';
 
 const TITLE_LIMIT = 16;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -59,38 +60,6 @@ function headline(entries: GlanceEntry[]): string {
   return ranked[0] ? clipTitle(ranked[0].title) : '';
 }
 
-function cardIndex(cards: readonly HomeGlanceCard[]): Map<string, HomeGlanceCard> {
-  const byId = new Map<string, HomeGlanceCard>();
-  for (const card of cards) {
-    const id = card.id?.trim();
-    if (!id) continue;
-    byId.set(id, card);
-    byId.set(id.toLowerCase(), card);
-  }
-  return byId;
-}
-
-/** 顺着 of 走到根卡。of 指向的卡不在列表里时，那个卡号就是根。 */
-function rootOf(card: HomeGlanceCard, byId: Map<string, HomeGlanceCard>): string {
-  const seen = new Set<string>();
-  let current: HomeGlanceCard | undefined = card;
-  let root = card.id?.trim() || '';
-  while (current) {
-    const id = current.id?.trim() ?? '';
-    if (id) {
-      if (seen.has(id.toLowerCase())) break;
-      seen.add(id.toLowerCase());
-      root = id;
-    }
-    const parentId = current.of?.trim();
-    if (!parentId || seen.has(parentId.toLowerCase())) break;
-    root = parentId;
-    current = byId.get(parentId) ?? byId.get(parentId.toLowerCase());
-    if (!current) break;
-  }
-  return root.toLowerCase();
-}
-
 function isPassed(card: HomeGlanceCard): boolean {
   return card.tone === 'ok' || PASSED_LABELS.has(card.label ?? '');
 }
@@ -112,24 +81,9 @@ function currentCards(
     pausedProjects.map((project) => project.trim().toLowerCase()).filter(Boolean)
   );
   const active = cards.filter((card) => !paused.has((card.project ?? '').trim().toLowerCase()));
-  const byId = cardIndex(active);
-  const families = new Map<string, HomeGlanceCard[]>();
-  active.forEach((card, index) => {
-    const key = card.id?.trim() ? rootOf(card, byId) : `anon:${index}`;
-    const list = families.get(key);
-    if (list) list.push(card);
-    else families.set(key, [card]);
-  });
-  const current: HomeGlanceCard[] = [];
-  for (const family of families.values()) {
-    const latest = [...family].sort(
-      (a, b) =>
-        (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0) || (a.id ?? '').localeCompare(b.id ?? '')
-    )[0];
-    if (!latest || isPassed(latest) || isStopped(latest)) continue;
-    current.push(latest);
-  }
-  return current;
+  return latestWfCards(active, (card) => card.updatedAtMs ?? 0).filter(
+    (card) => !isPassed(card) && !isStopped(card)
+  );
 }
 
 /** 要你定 / 在跑 / 没过+没验全。三项都是 0 时不排三行。 */

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { latestWfCards } from './latest-wf-cards';
 
 export type MobileJiangongTone = 'run' | 'wait' | 'warn' | 'bad' | 'ok' | 'off';
 
@@ -10,6 +11,7 @@ export type MobileJiangongCard = {
   sessionId: string | null;
   /** 卡号，例如 lody-1203-ux03。 */
   cardId?: string;
+  of?: string;
   /** 最近更新时间，Unix 秒。和 wf 卡上的 updatedAt 同一单位。 */
   updatedAt?: number;
   tone?: MobileJiangongTone;
@@ -128,7 +130,7 @@ function chipPressed(mode: FilterMode, id: FilterId): boolean {
 }
 
 export function MobileJiangongScreen({
-  cards,
+  cards: allCards,
   projectTabs,
   children,
   nowMs,
@@ -146,6 +148,7 @@ export function MobileJiangongScreen({
   const clock = nowMs ?? Date.now();
   const [picked, setPicked] = useState<FilterMode | null>(null);
   const [showOlder, setShowOlder] = useState(false);
+  const cards = latestWfCards(allCards, (card) => card.updatedAt ?? 0);
   const mode = picked ?? (hasActive(cards) ? 'focus' : 'all');
   const counts = countCards(cards);
 
