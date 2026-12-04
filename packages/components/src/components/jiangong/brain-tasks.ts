@@ -133,3 +133,21 @@ export function fmtBrainTime(iso: string | undefined, now: Date): string {
     d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
   return sameDay ? hhmm : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`;
 }
+
+const DAY_MS = 86_400_000;
+
+export function brainLedgerStaleDays(board: BrainTasksBoard | null, nowMs: number): number {
+  const updatedAt = timeOf(board?.updatedAt) || board?.at || 0;
+  const age = nowMs - updatedAt;
+  if (updatedAt <= 0 || age <= DAY_MS) return 0;
+  const calendarDay = (time: number) => {
+    const date = new Date(time);
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  };
+  return (calendarDay(nowMs) - calendarDay(updatedAt)) / DAY_MS;
+}
+
+export function brainTaskIsArchived(task: BrainTask, nowMs: number): boolean {
+  const activity = timeOf(task.updatedAt) || timeOf(task.startedAt);
+  return task.status === '已完成' && activity > 0 && nowMs - activity > DAY_MS;
+}

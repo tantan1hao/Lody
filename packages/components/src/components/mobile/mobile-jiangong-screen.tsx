@@ -132,6 +132,9 @@ function chipPressed(mode: FilterMode, id: FilterId): boolean {
 export function MobileJiangongScreen({
   cards: allCards,
   projectTabs,
+  attentionLabel,
+  beforeCards,
+  afterCards,
   archiveControls,
   archiveAction,
   restoreCount,
@@ -142,6 +145,9 @@ export function MobileJiangongScreen({
 }: {
   cards: readonly MobileJiangongCard[];
   projectTabs?: ReactNode;
+  attentionLabel?: string | null;
+  beforeCards?: ReactNode;
+  afterCards?: ReactNode;
   archiveControls?: ReactNode;
   restoreCount?: number;
   archiveAction?: (card: MobileJiangongCard) => ReactNode;
@@ -161,7 +167,8 @@ export function MobileJiangongScreen({
   }
   const current = latestWfCards(allCards, (card) => card.updatedAt ?? 0);
   const cards = archiveAction ? allCards : current;
-  const mode = picked ?? (hasActive(cards) ? 'focus' : 'all');
+  const visible = cards.filter((card) => !card.folded);
+  const mode = picked ?? (hasActive(visible) ? 'focus' : 'all');
   const counts = { ...countCards(current), all: cards.length };
 
   return (
@@ -176,6 +183,7 @@ export function MobileJiangongScreen({
           返回
         </button>
         <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">监工</h1>
+        {attentionLabel ? <span className="text-sm text-status-fail">{attentionLabel}</span> : null}
       </header>
       {archiveControls}
       {projectTabs ? (
@@ -185,10 +193,10 @@ export function MobileJiangongScreen({
         <FilterBar counts={counts} mode={mode} onPick={setPicked} />
       ) : null}
       <div className="min-h-0 min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
-        {children}
+        {beforeCards}
         {cards.length ? (
           <MobileJiangongCardList
-            cards={cards}
+            cards={visible}
             archiveAction={archiveAction}
             mode={mode}
             nowMs={clock}
@@ -197,6 +205,8 @@ export function MobileJiangongScreen({
             onOpen={onOpen}
           />
         ) : null}
+        {children}
+        {afterCards}
         {!cards.length && !children ? (
           <p className="px-1 py-8 text-center text-base text-muted-foreground">
             暂无在跑或需处理的任务

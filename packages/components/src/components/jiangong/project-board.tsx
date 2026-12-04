@@ -49,8 +49,9 @@ import {
   type CardItem,
   type ProjectGroup,
 } from './jiangong-view';
-import { BrainLane } from './brain-lane';
-import { pickBrainTasks } from './brain-tasks';
+import { BrainLane, BrainLaneContent, BrainTaskCard } from './brain-lane';
+import { brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
+import { buildHomeGlance } from '../mobile/mobile-home-glance';
 import { pruneArchived, useBoardArchive } from './board-archive';
 import {
   MobileJiangongScreen,
@@ -88,7 +89,7 @@ const DEFAULT_PROJECTS: Array<{ project: string; owner: string }> = [
 const ALL_PROJECTS = '__all__';
 const PROJECT_ACTIVITY_SECONDS = 7 * 86400;
 
-function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], nowSec: number) {
+function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], nowSec: number, archived?: ReadonlySet<string>) {
   const [selectedProject, setSelectedProject] = useState(ALL_PROJECTS);
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -102,16 +103,17 @@ function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], no
 
     return [...projectGroups, ...extra]
       .map((group) => {
-        const flat = flattenCards(group.cards).filter((card) => !card.main.wf.stub);
+        const flat = flattenCards(group.cards).filter((card) => !card.main.wf.stub && !archived?.has(card.card));
         const running = flat.filter((card) => card.running).length;
         const latest = flat.reduce((time, card) => Math.max(time, card.updatedAt), 0);
         const hold = holdByProject.get(group.project.toLowerCase());
         const inactive = latest < nowSec - PROJECT_ACTIVITY_SECONDS;
-        const rank = hold ? 3 : flat.length === 0 ? 2 : Number(inactive);
+        const active = running > 0 || flat.some((card) => card.tone === 'wait' || card.tone === 'run');
+        const rank = hold ? 4 : flat.length === 0 ? 3 : active ? 0 : inactive ? 2 : 1;
         return { ...group, flat, running, latest, hold, rank };
       })
       .sort((a, b) => a.rank - b.rank || b.running - a.running || b.latest - a.latest);
-  }, [projectGroups, holds, nowSec]);
+  }, [projectGroups, holds, nowSec, archived]);
 
   const visibleGroups = useMemo(() => {
     const all = selectedProject === ALL_PROJECTS;
@@ -120,7 +122,7 @@ function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], no
       .map((group) => ({
         ...group,
         showHistory: group.rank > 0,
-        collapsed: all && group.rank > 0 && group.cards.length > 0
+        collapsed: all && (group.hold || (group.rank >= 2 && group.cards.length > 0))
           ? !expandedProjects.has(group.project)
           : undefined,
       }));
@@ -634,7 +636,7 @@ function layoutDAG(
     const recentCutoff = nowSec - PROJECT_ACTIVITY_SECONDS;
     const allCards = entry.showHistory ? rawAll : rawAll.filter((c) => {
       const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
-      if (c.running || isCur) return true;
+      if (c.running || c.tone === 'wait' || isCur) return true;
       return c.updatedAt >= recentCutoff && !/-(1112|1113|1114|1115|1116)-/.test(c.card);
     });
     const allById = new Map<string, CardItem>(allCards.map((c) => [c.card, c]));
@@ -2110,9 +2112,14 @@ export function JiangongView() {
   const nowSec = Math.floor(now.getTime() / 1000);
   const machines = useAtomValue(machineMetaCacheAtom);
 
-  const { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject } =
-    useBoardProjects(projectGroups, holds, nowSec);
   const archive = useBoardArchive(projectGroups, nowSec);
+  const { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject } =
+    useBoardProjects(projectGroups, holds, nowSec, archive.archived);
+  const brain = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
+  const staleDays = brainLedgerStaleDays(brain, now.getTime());
+  const archivedBrainTasks = brain?.tasks.filter((task) => brainTaskIsArchived(task, now.getTime())) ?? [];
+  const brainLane = brain ? <BrainLaneContent key={staleDays ? 'stale' : 'fresh'} data={brain} now={now} variant="board" /> : null;
+  const archivedCount = archive.archivedRows.length + archivedBrainTasks.length;
 
   const { activeEntries, doneCount } = useMemo(() => {
     let doneTrees = 0;
@@ -2331,7 +2338,7 @@ export function JiangongView() {
         aria-expanded={archiveOpen}
         onClick={() => setArchiveOpen((open) => !open)}
       >
-        {t('jiangong.archivedCount', '已归档 {{count}}', { count: archive.archivedRows.length })}
+        {t('jiangong.archivedCount', '已归档 {{count}}', { count: archivedCount })}
       </Button>
     </>
   );
@@ -2351,52 +2358,56 @@ export function JiangongView() {
             </Button>
           )}
         />
-      ) : <p className="text-sm text-muted-foreground">{t('jiangong.archiveEmpty', '暂无归档卡片')}</p>}
+      ) : null}
+      {archivedBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} compact />)}
+      {!archivedCount ? <p className="text-sm text-muted-foreground">{t('jiangong.archiveEmpty', '暂无归档卡片')}</p> : null}
     </section>
   ) : null;
 
-  // 统计各项目 Tab 角标
   const tabStats = useMemo(() => {
-    const fresh = nowSec - 24 * 3600;
     const lookCounts = new Map<string, number>();
-    let totalRun = 0;
-    let totalLook = 0;
-    for (const g of allGroups) {
-      const l = g.flat.filter((c) => !c.running && Boolean(cardCritical(c, nowSec)) && c.updatedAt >= fresh).length;
-      lookCounts.set(g.project, l);
-      totalRun += g.running;
-      totalLook += l;
+    const count = (model: ReturnType<typeof buildHomeGlance>, id: 'decide' | 'miss' | 'run') =>
+      model.kind === 'rows' ? model.rows.find((row) => row.id === id)?.count ?? 0 : 0;
+    const attention = (model: ReturnType<typeof buildHomeGlance>) =>
+      count(model, 'decide') + count(model, 'miss');
+    for (const group of allGroups) {
+      const model = buildHomeGlance({
+        brainTasks: [],
+        cards: group.flat.map((item) => ({
+          ...toMobileJiangongCard(group.project, item),
+          tone: item.tone,
+          updatedAtMs: item.updatedAt * 1000,
+          status: item.main.wf.status,
+          label: item.main.wf.label,
+          unverified: item.main.wf.unverified,
+          running: item.running,
+        })),
+        nowMs: now.getTime(),
+        pausedProjects: group.hold ? [group.project] : [],
+      });
+      lookCounts.set(group.project, attention(model));
     }
+    const brainModel = buildHomeGlance({
+      brainTasks: staleDays ? [] : brain?.tasks ?? [],
+      cards: [],
+      nowMs: now.getTime(),
+    });
+    const totalRun = allGroups.reduce((sum, group) => sum + (group.hold ? 0 : group.running), 0);
+    const totalLook = [...lookCounts.values()].reduce((sum, look) => sum + look, attention(brainModel));
     return { lookCounts, totalRun, totalLook };
-  }, [allGroups, nowSec]);
+  }, [allGroups, brain, now, staleDays]);
 
   const isMobile = useIsMobile();
   const router = useRouter();
-  const commanderCards = useMemo<MobileJiangongCard[]>(
-    () => (pickBrainTasks(Object.values(machines))?.tasks ?? [])
-      .filter((task) => task.status === '等长官')
-      .map((task) => {
-        const updatedMs = task.updatedAt ? Date.parse(task.updatedAt) : Number.NaN;
-        return {
-          id: `brain:${task.id}`,
-          cardId: task.id,
-          project: '主脑',
-          title: task.note && task.note !== task.title ? `${task.title} · ${task.note}` : task.title,
-          status: '等你',
-          tone: 'wait' as const,
-          updatedAt: Number.isFinite(updatedMs) ? Math.floor(updatedMs / 1000) : undefined,
-          sessionId: null,
-        };
-      }),
-    [machines]
+  const mobileCards = visibleGroups.flatMap((group) =>
+    group.flat.map((item) => ({
+      ...toMobileJiangongCard(group.project, item),
+      folded: group.collapsed,
+    }))
   );
-
-  const mobileCards = [
-    ...(selectedProject === ALL_PROJECTS ? commanderCards : []),
-    ...visibleGroups.flatMap((group) => group.flat
-      .filter((item) => !archive.archived.has(item.card))
-      .map((item) => toMobileJiangongCard(group.project, item))),
-  ];
+  const attentionLabel = tabStats.totalLook > 0
+    ? t('jiangong.needsAttention', '{{count}} need attention', { count: tabStats.totalLook })
+    : null;
   const mobileArchiveAction = (card: MobileJiangongCard) => {
     if (!archive.canArchive(card.id)) return null;
     const item = archive.visibleFinished(card.project).find((entry) => entry.card === card.id);
@@ -2420,6 +2431,9 @@ export function JiangongView() {
     return (
       <MobileJiangongScreen
         cards={mobileCards}
+        attentionLabel={attentionLabel}
+        beforeCards={!staleDays ? brainLane : null}
+        afterCards={staleDays ? brainLane : null}
         archiveControls={
           <>
             <div className="flex shrink-0 items-center gap-1 border-b px-2">{archiveControls}</div>
@@ -2508,7 +2522,7 @@ export function JiangongView() {
             {tabStats.totalLook > 0 ? (
               <>
                 {' · '}
-                <span className={RED_TEXT}>{tabStats.totalLook} 要你看</span>
+                <span className={RED_TEXT}>{attentionLabel}</span>
               </>
             ) : null}
           </span>
@@ -2589,8 +2603,7 @@ export function JiangongView() {
         </div>
       ) : null}
 
-      {/* 主脑任务线：看板顶部一条泳道（主脑自己的台账，没有数据时不显示） */}
-      <BrainLane variant="board" />
+      {!staleDays ? brainLane : null}
 
       {/* 主区域：左 DAG 并行拓扑画布 + 右固定详情栏 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -3250,6 +3263,7 @@ export function JiangongView() {
           />
         ) : null}
       </div>
+      {staleDays ? brainLane : null}
     </div>
   );
 }

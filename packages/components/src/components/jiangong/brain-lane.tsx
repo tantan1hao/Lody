@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
+import { useTranslation } from 'react-i18next';
 import { Brain, ChevronDown, ChevronRight } from 'lucide-react';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { cn } from '@/lib/utils';
 import { TONE_STYLE, type Tone } from './jiangong-view';
-import { countBrainTasks, fmtBrainTime, pickBrainTasks, type BrainTask } from './brain-tasks';
+import { brainLedgerStaleDays, brainTaskIsArchived, countBrainTasks, fmtBrainTime, pickBrainTasks, type BrainTask, type BrainTasksBoard } from './brain-tasks';
 
 function toneOfBrain(status: string): Tone {
   if (status === '等长官') return 'wait';
@@ -22,7 +23,7 @@ function useMinuteNow(): Date {
   return now;
 }
 
-function BrainTaskCard({ task, now, compact }: { task: BrainTask; now: Date; compact?: boolean }) {
+export function BrainTaskCard({ task, now, compact }: { task: BrainTask; now: Date; compact?: boolean }) {
   const tone = TONE_STYLE[toneOfBrain(task.status)];
   const when = fmtBrainTime(task.updatedAt ?? task.startedAt, now);
   return (
@@ -58,12 +59,23 @@ export function BrainLane({ variant = 'board' }: { variant?: 'board' | 'panel' }
   const machines = useAtomValue(machineMetaCacheAtom);
   const data = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
   const now = useMinuteNow();
-  const [open, setOpen] = useState(true);
-  const [showDone, setShowDone] = useState(false);
   if (!data) return null;
-  const counts = countBrainTasks(data.tasks);
-  const active = data.tasks.filter((t) => t.status !== '已完成');
-  const done = data.tasks.filter((t) => t.status === '已完成');
+  return <BrainLaneContent key={Boolean(brainLedgerStaleDays(data, now.getTime())).toString()} data={data} now={now} variant={variant} />;
+}
+
+export function BrainLaneContent({
+  data,
+  now,
+  variant,
+}: { data: BrainTasksBoard; now: Date; variant: 'board' | 'panel' }) {
+  const { t } = useTranslation();
+  const staleDays = brainLedgerStaleDays(data, now.getTime());
+  const [open, setOpen] = useState(!staleDays);
+  const [showDone, setShowDone] = useState(false);
+  const tasks = data.tasks.filter((task) => !brainTaskIsArchived(task, now.getTime()));
+  const counts = countBrainTasks(tasks);
+  const active = tasks.filter((t) => t.status !== '已完成');
+  const done = tasks.filter((t) => t.status === '已完成');
   const shown = showDone ? [...active, ...done] : active;
   const panel = variant === 'panel';
   const syncedAt = fmtBrainTime(data.updatedAt, now);
@@ -77,19 +89,21 @@ export function BrainLane({ variant = 'board' }: { variant?: 'board' | 'panel' }
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex shrink-0 items-center gap-1 font-semibold text-foreground"
+          className={cn('flex min-w-0 items-center gap-1', staleDays ? 'text-muted-foreground' : 'font-semibold text-foreground')}
           aria-expanded={open}
         >
           {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          <Brain className="h-3.5 w-3.5" />
-          主脑
+          {staleDays ? t('jiangong.brainLedgerStale', 'Brain ledger last updated {{count}} days ago', { count: staleDays }) : <>
+            <Brain className="h-3.5 w-3.5" />
+            主脑
+          </>}
         </button>
-        <span className="flex min-w-0 items-center gap-2 truncate text-[11px] tabular-nums text-muted-foreground">
+        {!staleDays || open ? <span className="flex min-w-0 items-center gap-2 truncate text-[11px] tabular-nums text-muted-foreground">
           {counts.等长官 ? <span className="font-medium text-foreground">{counts.等长官} 等长官</span> : null}
           {counts.进行中 ? <span className="text-status-running">{counts.进行中} 进行中</span> : null}
           {counts.已完成 ? <span>{counts.已完成} 已完成</span> : null}
           {syncedAt ? <span className="hidden sm:inline">· 台账 {syncedAt}</span> : null}
-        </span>
+        </span> : null}
         {done.length > 0 && open ? (
           <button
             type="button"
