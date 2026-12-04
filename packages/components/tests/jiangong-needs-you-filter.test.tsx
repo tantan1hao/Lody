@@ -60,7 +60,7 @@ const authClient = createLodyAuthClient();
 let root: ReturnType<typeof createRoot> | undefined;
 let container: HTMLDivElement;
 
-async function render(view: 'desktop' | 'mobile') {
+async function render(view: 'desktop' | 'mobile', boardCards = cards) {
   vi.setSystemTime(now);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
@@ -72,7 +72,7 @@ async function render(view: 'desktop' | 'mobile') {
       cliVersion: '0.0.1',
       os: 'darwin',
       sessions: [],
-      wfBoard: { cards, holds: [] },
+      wfBoard: { cards: boardCards, holds: [] },
     };
   store.set(machineMetaCacheAtom, { fixture: { ...machine, 'wfHidden:decision-archived': 'yes' } });
   container = document.createElement('div');
@@ -168,4 +168,22 @@ it('omits an archived board card that otherwise needs a decision', async () => {
   await click(/^dot-radar1$/);
   expect(button(/^1 要你看$/).getAttribute('aria-pressed')).toBe('true');
   expect(shownCards()).toEqual(['decision']);
+});
+
+
+it('drops a failed card once its replacement in another project passes', async () => {
+  const replacement: WfCardMeta = {
+    card: 'successor',
+    project: 'Lody',
+    status: 'pass',
+    label: '验收通过',
+    tone: 'ok',
+    from: 'review',
+    updatedAt: nowSec,
+  };
+  await render('desktop', [...cards, replacement]);
+  await click(/^3 要你看$/);
+  expect(shownCards()).toEqual(['decision', 'failure', 'mirrored-review']);
+  await click(/^agentCPM1$/);
+  expect(shownCards()).toEqual(['mirrored-review']);
 });

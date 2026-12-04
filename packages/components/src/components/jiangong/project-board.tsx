@@ -415,23 +415,24 @@ function cardCritical(c: CardItem, nowSec: number): string {
   return '';
 }
 
-function needsYouCards(cards: CardItem[], nowSec: number): CardItem[] {
-  const rows = cards.map((item) => ({
-    id: item.card,
-    of: item.main.wf.of || item.main.wf.from,
-    item,
-  }));
-  return latestWfCards(rows, (row) => row.item.updatedAt)
-    .map(({ item }) => item)
-    .filter((item) => {
-      const { status, label, autoFix, unverified } = item.main.wf;
-      if (item.running) return false;
-      if (status === 'needs_input' && item.tone === 'wait') return true;
-      if (item.updatedAt < nowSec - 86400 || item.tone !== 'bad' || unverified || autoFix === 'done') {
-        return false;
-      }
-      return status === 'fail' || status === 'review_fail' || (status === 'pass' && label === '验收没过');
-    });
+function needsYouCards(groups: ReturnType<typeof useBoardProjects>['allGroups'], nowSec: number) {
+  const rows = groups.flatMap((group) =>
+    group.flat.map((item) => ({
+      id: item.card,
+      of: item.main.wf.of || item.main.wf.from,
+      item,
+      group,
+    }))
+  );
+  return latestWfCards(rows, (row) => row.item.updatedAt).filter(({ group, item }) => {
+    const { status, label, autoFix, unverified } = item.main.wf;
+    if (group.hold || item.running) return false;
+    if (status === 'needs_input' && item.tone === 'wait') return true;
+    if (item.updatedAt < nowSec - 86400 || item.tone !== 'bad' || unverified || autoFix === 'done') {
+      return false;
+    }
+    return status === 'fail' || status === 'review_fail' || (status === 'pass' && label === '验收没过');
+  });
 }
 
 function toMobileJiangongCard(project: string, item: CardItem, superseded: boolean): MobileJiangongCard {
@@ -2319,20 +2320,17 @@ export function JiangongView() {
     [archiveCards]
   );
 
-  const needsYouByProject = useMemo(
-    () => new Map(allGroups.map((group) => [
-      group.project,
-      group.hold ? [] : needsYouCards(group.flat, nowSec),
-    ])),
-    [allGroups, nowSec]
-  );
-  const lookCounts = new Map([...needsYouByProject].map(([project, cards]) => [project, cards.length]));
-  const selectedNeedsYouCards = visibleGroups.flatMap(({ project }) =>
-    (needsYouByProject.get(project) ?? []).map((item) => ({
-      ...toMobileJiangongCard(project, item, false),
+  const needsYou = useMemo(() => needsYouCards(allGroups, nowSec), [allGroups, nowSec]);
+  const lookCounts = new Map<string, number>();
+  for (const { group } of needsYou) {
+    lookCounts.set(group.project, (lookCounts.get(group.project) ?? 0) + 1);
+  }
+  const selectedNeedsYouCards = needsYou
+    .filter(({ group }) => selectedProject === ALL_PROJECTS || group.project === selectedProject)
+    .map(({ group, item }) => ({
+      ...toMobileJiangongCard(group.project, item, false),
       status: item.main.wf.label || mobileJiangongStatus(item.tone),
-    }))
-  );
+    }));
   const needsYouCount = selectedNeedsYouCards.length;
   const totalRun = allGroups.reduce((total, group) => total + group.running, 0);
   const needsYouLabel = needsYouCount
