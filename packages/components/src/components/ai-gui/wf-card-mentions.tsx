@@ -5,11 +5,7 @@ import { toast } from 'sonner';
 import type { SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
 import { machineMetaCacheAtom, sessionMetaCacheAtom } from '@/atoms/doc-meta';
 import { mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
-import {
-  HARNESS_STYLE,
-  TONE_STYLE,
-  roleLabel,
-} from '@/components/jiangong/jiangong-view';
+import { HARNESS_STYLE, TONE_STYLE, roleLabel } from '@/components/jiangong/jiangong-view';
 import { resolveMainBrainSession } from '@/lib/main-brain-session';
 import type { SessionNavigationTarget } from '@/lib/session-navigation';
 import {
@@ -19,6 +15,7 @@ import {
   type WfCardDragPayload,
 } from '@/lib/wf-card-drag';
 import {
+  describeWfCardStatusNote,
   extractWfCardIdsFromText,
   resolveMentionedWfCards,
   type ResolvedWfCardMention,
@@ -39,9 +36,7 @@ function buildPayloadFromMention(item: ResolvedWfCardMention): WfCardDragPayload
   };
 }
 
-function collectMachineBoardCards(
-  machines: Record<string, unknown>
-): WfCardMeta[] {
+function collectMachineBoardCards(machines: Record<string, unknown>): WfCardMeta[] {
   const out: WfCardMeta[] = [];
   for (const machine of Object.values(machines)) {
     const wfBoard = (machine as { wfBoard?: { cards?: unknown } } | null)?.wfBoard;
@@ -57,11 +52,13 @@ function collectMachineBoardCards(
 
 const InlineWfMentionCard = ({
   item,
+  knownCards,
   verdictSessionId,
   mainBrainSessionId,
   onOpenSession,
 }: {
   item: ResolvedWfCardMention;
+  knownCards: readonly WfCardMeta[];
   verdictSessionId: SessionId | null;
   mainBrainSessionId: SessionId | null;
   onOpenSession?: (target: SessionNavigationTarget) => void;
@@ -72,9 +69,10 @@ const InlineWfMentionCard = ({
   const { wf } = item;
   const title = wf.title || wf.goal || item.cardId;
   const harnessBadgeStyle = wf.harness
-    ? HARNESS_STYLE[wf.harness] ?? 'bg-muted text-foreground/80'
+    ? (HARNESS_STYLE[wf.harness] ?? 'bg-muted text-foreground/80')
     : '';
   const dragPayload = useMemo(() => buildPayloadFromMention(item), [item]);
+  const statusNote = describeWfCardStatusNote(wf, Date.now(), knownCards);
 
   const handleOpenPrimary = useCallback(() => {
     if (item.noSession || !item.primarySessionId) {
@@ -134,10 +132,7 @@ const InlineWfMentionCard = ({
         style.card
       )}
     >
-      <span
-        className={cn('absolute inset-y-0 left-0 w-[3px]', style.bar)}
-        aria-hidden
-      />
+      <span className={cn('absolute inset-y-0 left-0 w-[3px]', style.bar)} aria-hidden />
 
       <div className="flex flex-wrap items-center gap-1.5">
         <span
@@ -149,6 +144,11 @@ const InlineWfMentionCard = ({
           <span className={cn('h-1.5 w-1.5 rounded-full', style.dot)} />
           <span>{wf.label ?? wf.status ?? '未知'}</span>
         </span>
+        {statusNote ? (
+          <span data-wf-card-status-note="" className="text-[11px] text-muted-foreground">
+            {statusNote}
+          </span>
+        ) : null}
         <code className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
           {item.cardId}
         </code>
@@ -189,11 +189,7 @@ const InlineWfMentionCard = ({
             }}
           >
             <span>详情</span>
-            {expanded ? (
-              <ChevronUp className="h-3 w-3" />
-            ) : (
-              <ChevronDown className="h-3 w-3" />
-            )}
+            {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </button>
           {item.primarySessionId && onOpenSession ? (
             <button
@@ -218,22 +214,13 @@ const InlineWfMentionCard = ({
 
       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
         {wf.harness ? (
-          <span
-            className={cn(
-              'rounded px-1.5 py-px text-[10px] font-semibold',
-              harnessBadgeStyle
-            )}
-          >
+          <span className={cn('rounded px-1.5 py-px text-[10px] font-semibold', harnessBadgeStyle)}>
             {wf.harness}
           </span>
         ) : null}
         {wf.model ? <span className="truncate max-w-[160px]">{wf.model}</span> : null}
-        {typeof wf.rounds === 'number' && wf.rounds > 0 ? (
-          <span>第 {wf.rounds} 轮</span>
-        ) : null}
-        {typeof wf.parts === 'number' && wf.parts > 1 ? (
-          <span>{wf.parts} 块并行</span>
-        ) : null}
+        {typeof wf.rounds === 'number' && wf.rounds > 0 ? <span>第 {wf.rounds} 轮</span> : null}
+        {typeof wf.parts === 'number' && wf.parts > 1 ? <span>{wf.parts} 块并行</span> : null}
         {wf.owner ? <span className="truncate">· {wf.owner}</span> : null}
       </div>
 
@@ -253,9 +240,7 @@ const InlineWfMentionCard = ({
           onClick={(event) => event.stopPropagation()}
         >
           {wf.goal && wf.goal !== title ? (
-            <div className="whitespace-pre-wrap text-foreground/85">
-              目标：{wf.goal}
-            </div>
+            <div className="whitespace-pre-wrap text-foreground/85">目标：{wf.goal}</div>
           ) : null}
           {wf.owner ? <div>负责 PM Bot：{wf.owner}</div> : null}
           {wf.verdictCard ? (
@@ -331,6 +316,13 @@ const AssistantWfCardMentionsInner = ({
     () => collectMachineBoardCards(machineMetaCache as Record<string, unknown>),
     [machineMetaCache]
   );
+  const knownCards = useMemo(() => {
+    const cards = [...boardCards];
+    for (const session of allSessions) {
+      if (session.wf?.card) cards.push(session.wf);
+    }
+    return cards;
+  }, [allSessions, boardCards]);
   const mentions = useMemo(
     () =>
       resolveMentionedWfCards({
@@ -372,9 +364,7 @@ const AssistantWfCardMentionsInner = ({
     <div
       data-wf-card-mentions=""
       className={cn(
-        mentions.length === 1
-          ? 'max-w-[540px]'
-          : 'grid grid-cols-1 gap-2 sm:grid-cols-2',
+        mentions.length === 1 ? 'max-w-[540px]' : 'grid grid-cols-1 gap-2 sm:grid-cols-2',
         className
       )}
     >
@@ -384,6 +374,7 @@ const AssistantWfCardMentionsInner = ({
           <InlineWfMentionCard
             key={item.cardId}
             item={item}
+            knownCards={knownCards}
             verdictSessionId={verdictSessionMap.get(verdictKey) ?? null}
             mainBrainSessionId={mainBrainSession?.id ?? null}
             onOpenSession={onOpenSession}
