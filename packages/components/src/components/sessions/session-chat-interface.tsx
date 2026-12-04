@@ -5960,6 +5960,15 @@ export const SessionChatInterface = memo(
             ref={setOutlineOverlayRoot}
             className="pointer-events-none absolute inset-0 @container"
           />
+          {/* Same height as the floating conversation bar (`--conversation-top-inset`).
+              Latest-reply alignment reads this box only, so the outline mount above
+              is not treated as a covering header. */}
+          <div
+            data-conversation-header=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0"
+            style={{ height: 'var(--conversation-top-inset, 0px)' }}
+          />
           {canHandlePageDrop && isVisible && (wfCardDropZone.isActive || Boolean(inFlightWfCard)) ? (
             <div
               data-wf-card-drop-overlay="true"
