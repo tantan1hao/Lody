@@ -24,14 +24,16 @@ function isLoopbackHostname(hostname: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
-function parseHttpsUrl(value: string, label: string): string {
+function parseHttpsUrl(value: string, label: string, allowLoopbackHttp = false): string {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     throw new Error(`${label} must be a valid URL`);
   }
-  if (url.protocol !== 'https:') throw new Error(`${label} must use HTTPS`);
+  const loopbackHttp =
+    allowLoopbackHttp && url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  if (url.protocol !== 'https:' && !loopbackHttp) throw new Error(`${label} must use HTTPS`);
   if (url.username || url.password) throw new Error(`${label} must not contain credentials`);
   return url.href;
 }
@@ -247,7 +249,7 @@ export function createStaticLoroStreamsTokenProvider(
   config: SelfHostedStreamsConfig,
   requestOrigin = globalThis.location?.origin
 ): LoroStreamsTokenProvider {
-  const baseUrl = parseHttpsUrl(config.baseUrl, 'Streams base URL').replace(/\/$/u, '');
+  const baseUrl = parseHttpsUrl(config.baseUrl, 'Streams base URL', true).replace(/\/$/u, '');
   const token = config.token.trim();
   if (!token) throw new Error('Streams token must not be empty');
   const useSameOriginCredentials = requestOrigin === new URL(baseUrl).origin;

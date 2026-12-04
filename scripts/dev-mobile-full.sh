@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Start the real web-oss entry for phone acceptance (home, main brain, 监工).
-# Port: WF_PORT_BASE when set, otherwise a free loopback port.
+# Ports: WF_PORT_BASE for Web and the next port for Streams, or two free loopback ports.
+# LODY_DEV_STREAMS_URL reuses an existing loopback Streams origin.
+# LODY_DEV_LORO_BIN selects the loro CLI. LODY_DEV_CLIENT_ENTRY selects the built CLI.
+# LODY_DEV_ATTACH_CLIENT=1 leaves client startup to the caller.
 # Board: LODY_BOARD_JSON, else $HOME/wf-lody/board.json, else a built-in sample.
 set -euo pipefail
 
@@ -23,7 +26,7 @@ if [[ -n "$BOARD_PATH" && ! -f "$BOARD_PATH" ]]; then
   exit 1
 fi
 
-RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lody-dev-mobile-full.XXXXXX")"
+RUN_DIR="$(mktemp -d "/tmp/lody-dev-mobile-full.XXXXXX")"
 cleanup() {
   local status=$?
   rm -rf "$RUN_DIR"
@@ -32,6 +35,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 cat >"$RUN_DIR/start.mjs" <<'EOF'
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -41,6 +47,12 @@ const webOss = process.env.WEB_OSS_DIR;
 const port = Number(process.env.LODY_DEV_PORT);
 const origin = `http://127.0.0.1:${port}`;
 const boardPath = process.env.LODY_BOARD_PATH || '';
+const runDir = process.env.LODY_DEV_RUN_DIR;
+const streams = new URL(process.env.LODY_DEV_STREAMS_URL || `http://127.0.0.1:${process.env.LODY_DEV_STREAMS_PORT}`);
+if (streams.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(streams.hostname) ||
+    streams.username || streams.password || streams.pathname !== '/' || streams.search || streams.hash) {
+  throw new Error('LODY_DEV_STREAMS_URL must be a loopback HTTP origin');
+}
 
 const require = createRequire(pathToFileURL(path.join(webOss, 'package.json')));
 const vite = await import(pathToFileURL(require.resolve('vite')).href);
@@ -124,38 +136,131 @@ config.server = {
   host: '127.0.0.1',
   port,
   strictPort: true,
+  proxy: {
+    ...config.server?.proxy,
+    '/ds/': { target: streams.origin, changeOrigin: true },
+  },
 };
 config.plugins = [...(config.plugins ?? []), plugin];
 
+const children = new Set();
 const server = await vite.createServer(config);
 let closing = false;
-const shutdown = () => {
+async function shutdown(code) {
   if (closing) return;
   closing = true;
-  server
-    .close()
-    .catch(() => {})
-    .finally(() => process.exit(0));
-};
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-await server.listen();
-console.log(`mobile full entry: ${origin}`);
-console.log(`board: ${boardPath || 'sample'}`);
+  const exits = [...children].map((child) => new Promise((resolve) => {
+    child.once('close', resolve);
+    child.kill('SIGTERM');
+  }));
+  await Promise.all([server.close().catch(() => {}), ...exits]);
+  process.exit(code);
+}
+
+function start(name, binary, args, env = process.env) {
+  const child = spawn(binary, args, { env, stdio: ['ignore', 'inherit', 'inherit'] });
+  children.add(child);
+  child.once('close', (code, signal) => {
+    children.delete(child);
+    if (closing) return;
+    console.error(`${name} exited (${code ?? signal})`);
+    void shutdown(1);
+  });
+  child.once('error', (error) => {
+    console.error(`${name} could not start: ${error.message}`);
+  });
+}
+
+async function putStream(base, streamPath) {
+  const response = await fetch(`${base}/ds/${streamPath}`, {
+    method: 'PUT', headers: { 'content-type': 'application/octet-stream' },
+    signal: AbortSignal.timeout(2000),
+  });
+  await response.body?.cancel();
+  return response.status;
+}
+
+process.on('SIGINT', () => void shutdown(130));
+process.on('SIGTERM', () => void shutdown(143));
+try {
+  if (!process.env.LODY_DEV_STREAMS_URL) {
+    start('Streams', process.env.LODY_DEV_LORO_BIN, [
+      'dev', '--db-path', path.join(runDir, 'streams.sqlite'),
+      '--host', '127.0.0.1', '--port', streams.port, '--protocol', 'http1',
+    ]);
+  }
+  const probe = `wf-startup-${randomUUID()}`;
+  const deadline = Date.now() + 12_000;
+  for (;;) {
+    let status;
+    try {
+      status = await putStream(streams.origin, 'lody');
+    } catch (error) {
+      if (Date.now() >= deadline) throw new Error(`Streams did not start at ${streams.origin}`, { cause: error });
+      await delay(150);
+      continue;
+    }
+    if (status < 200 || status >= 300) throw new Error(`Streams startup probe returned HTTP ${status}`);
+    break;
+  }
+  await server.listen();
+  const status = await putStream(origin, `lody/${probe}`);
+  if (status < 200 || status >= 300) throw new Error(`PUT /ds/lody/${probe} via Web returned HTTP ${status}`);
+  console.log(`Streams proxy startup check: PUT /ds/lody/${probe} returned HTTP ${status}`);
+
+  if (process.env.LODY_DEV_ATTACH_CLIENT !== '1') {
+    start('Lody client', process.execPath, [
+      process.env.LODY_DEV_CLIENT_ENTRY, 'start', '--machine-name', 'Lody mobile acceptance',
+    ], {
+      ...process.env,
+      LODY_PLATFORM: 'self-hosted',
+      LODY_OSS_CONTROL_URL: origin,
+      LODY_DATA_DIR: path.join(runDir, 'lody'),
+    });
+  }
+  console.log(`mobile full entry: ${origin}`);
+  if (process.env.LODY_DEV_ATTACH_CLIENT !== '1') {
+    console.log(`Lody client data dir: ${path.join(runDir, 'lody')}`);
+  }
+  console.log(`board: ${boardPath || 'sample'}`);
+} catch (error) {
+  console.error(error);
+  await shutdown(1);
+}
 EOF
 
+if [[ -z "${LODY_DEV_STREAMS_URL:-}" ]]; then
+  if [[ -n "${WF_PORT_BASE:-}" ]]; then
+    STREAMS_PORT="$((10#$PORT + 1))"
+  else
+    STREAMS_PORT="$(node -e 'const s=require("net").createServer(); s.listen(0,"127.0.0.1",()=>{ console.log(s.address().port); s.close(); });')"
+  fi
+  LODY_DEV_LORO_BIN="${LODY_DEV_LORO_BIN:-$(command -v loro || true)}"
+  if [[ -z "$LODY_DEV_LORO_BIN" ]]; then
+    LODY_DEV_LORO_BIN="$(npm exec --yes --fetch-retries=0 --package=@loro-dev/loro-cli@0.6.0 -- which loro)"
+  fi
+  export LODY_DEV_LORO_BIN
+fi
+
+export LODY_DEV_CLIENT_ENTRY="${LODY_DEV_CLIENT_ENTRY:-$ROOT/apps/cli/dist-dev/index.js}"
+if [[ "${LODY_DEV_ATTACH_CLIENT:-0}" != 1 && ! -f "$LODY_DEV_CLIENT_ENTRY" ]]; then
+  echo "Lody CLI entry missing: $LODY_DEV_CLIENT_ENTRY (run pnpm --filter lody run dev:build)" >&2
+  exit 1
+fi
+
 cd "$ROOT/apps/web-oss"
-set -m
 WEB_OSS_DIR="$ROOT/apps/web-oss" \
   LODY_DEV_PORT="$PORT" \
+  LODY_DEV_STREAMS_PORT="${STREAMS_PORT:-}" \
+  LODY_DEV_RUN_DIR="$RUN_DIR" \
   LODY_BOARD_PATH="$BOARD_PATH" \
-  pnpm exec node "$RUN_DIR/start.mjs" &
+  node "$RUN_DIR/start.mjs" &
 NODE_PID=$!
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
   if kill -0 "$NODE_PID" 2>/dev/null; then
-    kill -TERM -"$NODE_PID" 2>/dev/null || kill -TERM "$NODE_PID" 2>/dev/null || true
+    kill -TERM "$NODE_PID" 2>/dev/null || true
     wait "$NODE_PID" 2>/dev/null || true
   fi
   rm -rf "$RUN_DIR"
