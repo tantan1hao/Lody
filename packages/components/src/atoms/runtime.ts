@@ -377,7 +377,11 @@ export type WorkspaceRuntime = {
   requestFilePreview: (
     machineId: MachineId,
     request: Omit<FilePreviewV3Request, 'v'>,
-    options?: { timeoutMs?: number; ownerSessionId?: SessionId | string }
+    options?: {
+      timeoutMs?: number;
+      ownerSessionId?: SessionId | string;
+      restrictLocalPaths?: boolean;
+    }
   ) => Promise<FilePreviewV3Response>;
   /**
    * Put a composer image onto the session's execution machine. Official cloud

@@ -13,6 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import type { SessionId } from '@lody/shared';
+import { useAtomValue } from 'jotai';
+import { sessionMetaAtomFamily } from '@/atoms/doc-meta';
+import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
+import {
+  useBackgroundTaskOutput,
+  type RequestBackgroundTaskOutputFile,
+} from './use-background-task-output';
 import { useSessionDoc } from '@/hooks/use-session-doc';
 import {
   backgroundTaskDurationMs,
@@ -41,7 +48,20 @@ type BackgroundTasksPanelProps = {
 export function BackgroundTasksPanel(props: BackgroundTasksPanelProps) {
   const { doc } = useSessionDoc(props.sessionId);
   const history = doc.history as unknown as readonly BackgroundTaskHistoryEntry[] | undefined;
-  return <BackgroundTasksView {...props} history={history} />;
+  const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
+  const machineId = useAtomValue(sessionMetaAtomFamily(props.sessionId))?.machineId;
+  const requestOutputFile = useMemo<RequestBackgroundTaskOutputFile | undefined>(
+    () =>
+      runtime && machineId
+        ? (request) =>
+            runtime.requestFilePreview(machineId, request, {
+              restrictLocalPaths: true,
+              timeoutMs: 5000,
+            })
+        : undefined,
+    [machineId, runtime]
+  );
+  return <BackgroundTasksView {...props} history={history} requestOutputFile={requestOutputFile} />;
 }
 
 export function BackgroundTasksView({
@@ -50,7 +70,11 @@ export function BackgroundTasksView({
   onOpenSession,
   className,
   history,
-}: BackgroundTasksPanelProps & { history?: readonly BackgroundTaskHistoryEntry[] }) {
+  requestOutputFile,
+}: BackgroundTasksPanelProps & {
+  history?: readonly BackgroundTaskHistoryEntry[];
+  requestOutputFile?: RequestBackgroundTaskOutputFile;
+}) {
   const { t } = useTranslation();
   const tasks = useMemo(() => collectBackgroundTasks(history ?? []), [history]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -89,8 +113,10 @@ export function BackgroundTasksView({
   if (selected) {
     return (
       <BackgroundTaskDetail
-        key={selected.id}
+        key={`${sessionId}:${selected.id}`}
         task={selected}
+        sessionId={sessionId}
+        requestOutputFile={requestOutputFile}
         nowMs={nowMs}
         onBack={() => setSelectedId(null)}
         onJump={() => jump(selected.historyId)}
@@ -256,12 +282,16 @@ function DetailField({ label, children }: { label: string; children: ReactNode }
 
 function BackgroundTaskDetail({
   task,
+  sessionId,
+  requestOutputFile,
   nowMs,
   onBack,
   onJump,
   className,
 }: {
   task: BackgroundTask;
+  sessionId: SessionId;
+  requestOutputFile?: RequestBackgroundTaskOutputFile;
   nowMs: number;
   onBack: () => void;
   onJump: () => void;
@@ -281,14 +311,21 @@ function BackgroundTaskDetail({
   const body = task.command ?? task.prompt;
   const terminal = useRef<HTMLPreElement>(null);
   const followOutput = useRef(true);
+  const file = useBackgroundTaskOutput(
+    sessionId,
+    task.outputFile,
+    task.status === 'running',
+    requestOutputFile
+  );
+  const terminalText = file?.text || task.terminalOutput;
   const output = useMemo(
     () =>
-      task.terminalOutput
+      terminalText
         ?.replace(/\r?\n$/, '')
         .split(/\r?\n/)
         .slice(-200)
         .join('\n'),
-    [task.terminalOutput]
+    [terminalText]
   );
 
   useEffect(() => {
@@ -394,10 +431,19 @@ function BackgroundTaskDetail({
               <p className="text-sm text-muted-foreground">
                 {t('sessions.backgroundTasks.output.empty', 'This task has no readable output')}
                 {' · '}
-                {t(
-                  'sessions.backgroundTasks.output.unavailable',
-                  'This session has not published a readable output source for the task.'
-                )}
+                {file?.error === 'binary'
+                  ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
+                  : file?.error && file.error !== 'unavailable'
+                    ? file.error
+                    : task.outputFile
+                      ? t(
+                          'sessions.backgroundTasks.output.fileUnavailable',
+                          'The output file is empty or could not be read.'
+                        )
+                      : t(
+                          'sessions.backgroundTasks.output.unavailable',
+                          'This session has not published a readable output source for the task.'
+                        )}
               </p>
             )}
           </section>

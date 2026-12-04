@@ -20,6 +20,7 @@ const BaseTaskMessageSchema = z
     task_id: z.string().min(1),
     tool_use_id: z.string().optional(),
     description: z.string().optional(),
+    output_file: z.string().optional(),
     subagent_type: z.string().optional(),
     task_type: z.string().optional(),
     uuid: z.string().optional(),
@@ -54,7 +55,6 @@ const TaskUpdatedMessageSchema = BaseTaskMessageSchema.extend({
 const TaskNotificationMessageSchema = BaseTaskMessageSchema.extend({
   subtype: z.literal('task_notification'),
   status: z.string().optional(),
-  output_file: z.string().optional(),
   summary: z.string().optional(),
   usage: TaskUsageSchema.optional(),
 });
@@ -151,7 +151,15 @@ const buildTaskLifecycleAcpNotification = (
     defaultActor: options.defaultActor,
   });
 
+  const outputFile = message.output_file;
   const updateBase = {
+    ...(outputFile?.trim() || rawStatus
+      ? {
+          rawOutput: {
+            lodyTask: { outputFile: outputFile?.trim() ? outputFile : undefined, rawStatus },
+          },
+        }
+      : {}),
     toolCallId: `task:${taskId}`,
     title,
     kind: 'think' as const,

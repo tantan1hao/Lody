@@ -1382,6 +1382,8 @@
   "sessions.backgroundTasks.output.title": "Terminal output",
   "sessions.backgroundTasks.output.bottom": "Scroll to bottom",
   "sessions.backgroundTasks.output.empty": "This task has no readable output",
+  "sessions.backgroundTasks.output.binary": "The output file is not text.",
+  "sessions.backgroundTasks.output.fileUnavailable": "The output file is empty or could not be read.",
   "sessions.backgroundTasks.output.unavailable": "This session has not published a readable output source for the task.",
   "sessions.backgroundTasks.stop": "Stop",
   "sessions.backgroundTasks.stopUnavailable": "This session does not expose a task stop command.",

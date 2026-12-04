@@ -1410,6 +1410,22 @@ export class AgentClient implements acp.Client {
       await this.handleSteerApplied(logicalMethod, params);
       return;
     }
+    if (logicalMethod === 'claude/sdkMessage' && this.options.agentConfig?.agentType === 'claude') {
+      const message = params.message;
+      if (
+        message &&
+        typeof message === 'object' &&
+        'subtype' in message &&
+        (message.subtype === 'task_started' || message.subtype === 'task_notification') &&
+        (('output_file' in message &&
+          typeof message.output_file === 'string' &&
+          message.output_file.trim()) ||
+          ('status' in message && message.status === 'stopped'))
+      ) {
+        this.tryHandleClaudeTaskLifecycleExtension(logicalMethod, params);
+      }
+      return;
+    }
     const event = parseLodyExtensionMessage({
       method,
       params,
@@ -1593,6 +1609,16 @@ export class AgentClient implements acp.Client {
 
   private getSessionStartMeta(forkSessionTurnId?: string) {
     const clientIdentifier = this.getGrokClientIdentifier();
+    const claudeCode =
+      this.options.agentConfig?.cliType === 'builtin' &&
+      this.options.agentConfig.agentType === 'claude'
+        ? {
+            emitRawSDKMessages: [
+              { type: 'system', subtype: 'task_started' },
+              { type: 'system', subtype: 'task_notification' },
+            ],
+          }
+        : undefined;
     const lody = {
       ...(forkSessionTurnId !== undefined
         ? { forkAtTurn: { version: 1 as const, turnId: forkSessionTurnId } }
@@ -1606,10 +1632,11 @@ export class AgentClient implements acp.Client {
           }
         : {}),
     };
-    if (clientIdentifier === undefined && Object.keys(lody).length === 0) return {};
+    if (!claudeCode && clientIdentifier === undefined && Object.keys(lody).length === 0) return {};
     return {
       _meta: {
         ...(clientIdentifier !== undefined ? { clientIdentifier } : {}),
+        ...(claudeCode ? { claudeCode } : {}),
         ...(Object.keys(lody).length > 0 ? { lody } : {}),
       },
     };

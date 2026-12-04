@@ -180,7 +180,7 @@ export function createWorkspaceMachineRpcFacade(deps: WorkspaceMachineRpcFacadeD
   const requestFilePreview = async (
     machineId: MachineId,
     request: Omit<FilePreviewV3Request, 'v'>,
-    options?: CodeCollabRequestOptions
+    options?: CodeCollabRequestOptions & { restrictLocalPaths?: boolean }
   ): Promise<FilePreviewV3Response> => {
     const params: FilePreviewV3Request = {
       v: FILE_PREVIEW_PROTOCOL_VERSION,
@@ -218,7 +218,7 @@ export function createWorkspaceMachineRpcFacade(deps: WorkspaceMachineRpcFacadeD
           const response = await sender({
             machineId,
             workspaceId,
-            method: 'file/preview-local',
+            method: options?.restrictLocalPaths ? 'file/preview' : 'file/preview-local',
             params,
             ...ownerSessionFields(options),
             timeoutMs: options?.timeoutMs ?? 30_000,

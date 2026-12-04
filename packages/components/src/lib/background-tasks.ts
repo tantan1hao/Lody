@@ -30,6 +30,7 @@ export type BackgroundTask = {
   name: string;
   command?: string;
   terminalOutput?: string;
+  outputFile?: string;
   prompt?: string;
   description?: string;
   actor?: string;
@@ -191,7 +192,10 @@ export function deriveToolCallStatus(
 function parseLifecycleItem(item: Record<string, unknown>): SubagentTaskPayload | null {
   const { type: _type, ...rest } = item;
   const parsed = SubagentTaskPayloadSchema.safeParse(rest);
-  return parsed.success ? (parsed.data as SubagentTaskPayload) : null;
+  if (!parsed.success) return null;
+  const { output_file, ...task } = parsed.data;
+  const outputFile = asString(task.outputFile) ?? asString(output_file);
+  return { ...task, ...(outputFile ? { outputFile } : {}) };
 }
 
 export function collectBackgroundTasks(
@@ -295,6 +299,7 @@ export function collectBackgroundTasks(
         task.taskId,
       ...(command !== undefined ? { command } : {}),
       terminalOutput: tool?.terminalOutput,
+      outputFile: task.outputFile,
       ...(prompt !== undefined
         ? { prompt }
         : kind === 'subagent' && task.description

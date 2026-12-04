@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { act } from 'react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { SessionId } from '@lody/shared';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { FILE_PREVIEW_PROTOCOL_VERSION, type SessionId } from '@lody/shared';
+import { FilePreviewService } from '../../../apps/cli/src/lib/file-preview/file-preview-service';
 import { BackgroundTasksView } from '../src/components/sessions/background-tasks-panel';
 
 const sessionId = 'test-session' as SessionId;
@@ -13,9 +17,11 @@ const i18n = createInstance();
 await i18n.init({ lng: 'en', resources: { en: { translation: {} } } });
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
+let fileRead: Promise<unknown> | undefined;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  fileRead = undefined;
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -26,7 +32,12 @@ afterEach(() => {
   container.remove();
 });
 
-function renderTask(kind: 'shell' | 'subagent', output?: string, rawStatus?: string) {
+function renderTask(
+  kind: 'shell' | 'subagent',
+  output?: string,
+  rawStatus?: string,
+  source?: { path: string; workspace: string }
+) {
   const tool =
     kind === 'shell'
       ? {
@@ -37,6 +48,16 @@ function renderTask(kind: 'shell' | 'subagent', output?: string, rawStatus?: str
           content: output === undefined ? [] : [{ type: 'terminal_output', output }],
         }
       : undefined;
+  const preview = source
+    ? new FilePreviewService({
+        resolveWorkspace: async () => ({
+          ok: true,
+          ownerSessionId: sessionId,
+          workspaceRoot: source.workspace,
+        }),
+        extraRoots: [],
+      })
+    : undefined;
   const history = [
     {
       id: 'history-1',
@@ -50,6 +71,7 @@ function renderTask(kind: 'shell' | 'subagent', output?: string, rawStatus?: str
           description: 'Test task',
           status: rawStatus ? 'failed' : 'in_progress',
           ...(rawStatus ? { rawStatus } : {}),
+          ...(source ? { output_file: source.path } : {}),
         },
       ],
     },
@@ -57,7 +79,22 @@ function renderTask(kind: 'shell' | 'subagent', output?: string, rawStatus?: str
   act(() =>
     root.render(
       <I18nextProvider i18n={i18n}>
-        <BackgroundTasksView sessionId={sessionId} history={history} />
+        <BackgroundTasksView
+          sessionId={sessionId}
+          history={history}
+          requestOutputFile={
+            preview
+              ? (request) => {
+                  const result = preview.previewFile({
+                    ...request,
+                    v: FILE_PREVIEW_PROTOCOL_VERSION,
+                  });
+                  fileRead = result;
+                  return result;
+                }
+              : undefined
+          }
+        />
       </I18nextProvider>
     )
   );
@@ -90,6 +127,38 @@ it('shows the last 200 synced terminal lines and updates when more output arrive
   terminal.scrollTop = 0;
   act(() => button('Scroll to bottom').click());
   expect(terminal.scrollTop).toBe(800);
+});
+
+it('refreshes a reported output file every two seconds and shows its last 200 lines', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'background-task-live-'));
+  const path = join(workspace, 'task.output');
+  const output = Array.from({ length: 201 }, (_, index) => `file line ${index}\n`).join('');
+  try {
+    await writeFile(path, output);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    renderTask('shell', 'historical terminal text', undefined, { path, workspace });
+    openTask();
+    await act(async () => {
+      await fileRead;
+    });
+    expect(await fileRead).toMatchObject({ status: 'ok', kind: 'text' });
+    const terminal = () => container.querySelector('pre[data-task-output]')?.textContent;
+    expect(terminal()).toMatch(/^file line 1\n/);
+    expect(terminal()?.trimEnd().split('\n')).toHaveLength(200);
+
+    await appendFile(path, 'appended by task\n');
+    await act(() => vi.advanceTimersByTimeAsync(1999));
+    expect(terminal()).not.toContain('appended by task');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      await fileRead;
+    });
+    expect(terminal()).toMatch(/^file line 2\n/);
+    expect(terminal()).toContain('appended by task');
+  } finally {
+    vi.useRealTimers();
+    await rm(workspace, { recursive: true });
+  }
 });
 
 it('shows a stopped status only when history reports it and explains unavailable stop', () => {

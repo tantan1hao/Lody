@@ -1382,6 +1382,8 @@
   "sessions.backgroundTasks.output.title": "终端输出",
   "sessions.backgroundTasks.output.bottom": "滚到底部",
   "sessions.backgroundTasks.output.empty": "这个任务没有可读的输出",
+  "sessions.backgroundTasks.output.binary": "输出文件不是文本。",
+  "sessions.backgroundTasks.output.fileUnavailable": "输出文件为空或无法读取。",
   "sessions.backgroundTasks.output.unavailable": "会话未提供这个任务的可读输出来源。",
   "sessions.backgroundTasks.stop": "停止",
   "sessions.backgroundTasks.stopUnavailable": "这个会话没有提供按任务停止的接口。",
