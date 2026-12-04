@@ -343,6 +343,7 @@ import { useComposerCycleCommands } from '@/hooks/use-composer-cycle-commands';
 import { chatScopeAtom, mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
 import { openMobileChatTab } from '@/components/mobile/mobile-patch-1202';
 import { resolveMainBrainSession } from '@/lib/main-brain-session';
+import { LOCAL_FULL_MAIN_BRAIN_ID, useLocalFullBoard } from '@/lib/local-full-board';
 import {
   lodyConnectionUiStateAtom,
   lodyControlConnectionStateAtom,
@@ -577,6 +578,7 @@ function WorkspaceChatLanding({
   resetDraftOnKeyChange = true,
 }: ChatLandingProps) {
   const { t, i18n } = useTranslation();
+  useLocalFullBoard();
   const navigate = useNavigate();
   const { openSettings } = useOpenSettings();
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
@@ -5426,15 +5428,16 @@ function WorkspaceChatLanding({
         inputConfig,
       });
       if (!entry) return false;
+      const openBrain = () =>
+        navigate({
+          to: '/$workspaceName/sessions/$sessionId',
+          params: { workspaceName: workspaceSlug, sessionId: target.id },
+        });
       void addSessionHistory(target.id, entry, { dispatch: true })
-        .then(() =>
-          navigate({
-            to: '/$workspaceName/sessions/$sessionId',
-            params: { workspaceName: workspaceSlug, sessionId: target.id },
-          })
-        )
+        .then(() => openBrain())
         .catch((error: unknown) => {
           console.error('Failed to hand radar item to main brain', error);
+          if (target.id === LOCAL_FULL_MAIN_BRAIN_ID) void openBrain();
         });
       return true;
     },
