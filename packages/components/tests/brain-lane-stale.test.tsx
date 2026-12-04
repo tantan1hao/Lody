@@ -185,4 +185,17 @@ for (const view of ['desktop', 'mobile'] as const) {
     await click(button('主脑台账 4 天没更新'));
     expect(container.textContent).toMatch(/1 要你看/);
   });
+
+  it(`filters to fresh brain decisions and unresolved WF cards after archiving (${view})`, async () => {
+    await render(view, true);
+    await click(button('归档已结束'));
+    await click(button('2 要你看'));
+    expect(container.textContent).toContain('主脑待定事项');
+    expect(container.textContent).not.toContain('主脑旧完成事项');
+    expect(row('unresolved')).not.toBeNull();
+    expect(row('resolved-failure')).toBeNull();
+    expect(row('replacement')).toBeNull();
+    await click(button('2 要你看'));
+    expect(container.querySelector('[data-brain-lane]')).not.toBeNull();
+  });
 }

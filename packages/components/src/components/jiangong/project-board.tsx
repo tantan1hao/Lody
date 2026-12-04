@@ -416,9 +416,13 @@ function cardCritical(c: CardItem, nowSec: number): string {
   return '';
 }
 
-function needsYouCards(groups: ReturnType<typeof useBoardProjects>['allGroups'], nowSec: number) {
+function needsYouCards(
+  groups: ReturnType<typeof useBoardProjects>['allGroups'],
+  archived: ReadonlySet<string>,
+  nowSec: number
+) {
   const rows = groups.flatMap((group) =>
-    group.flat.map((item) => ({
+    flattenCards(group.cards).filter((item) => !item.main.wf.stub).map((item) => ({
       id: item.card,
       of: item.main.wf.of || item.main.wf.from,
       item,
@@ -427,12 +431,13 @@ function needsYouCards(groups: ReturnType<typeof useBoardProjects>['allGroups'],
   );
   return latestWfCards(rows, (row) => row.item.updatedAt).filter(({ group, item }) => {
     const { status, label, autoFix, unverified } = item.main.wf;
-    if (group.hold || item.running) return false;
-    if (status === 'needs_input' && item.tone === 'wait') return true;
+    if (archived.has(item.card) || group.hold || item.running) return false;
+    if ((status === 'needs_input' || status === 'waiting') && item.tone === 'wait') return true;
     if (item.updatedAt < nowSec - 86400 || item.tone !== 'bad' || unverified || autoFix === 'done') {
       return false;
     }
-    return status === 'fail' || status === 'review_fail' || (status === 'pass' && label === '验收没过');
+    return status === 'fail' || status === 'failed' || status === 'review_fail' ||
+      (status === 'pass' && label === '验收没过');
   });
 }
 
@@ -2389,7 +2394,10 @@ export function JiangongView() {
     </section>
   ) : null;
 
-  const needsYou = useMemo(() => needsYouCards(allGroups, nowSec), [allGroups, nowSec]);
+  const needsYou = useMemo(
+    () => needsYouCards(allGroups, archive.archived, nowSec),
+    [allGroups, archive.archived, nowSec]
+  );
   const lookCounts = new Map<string, number>();
   for (const { group } of needsYou) {
     lookCounts.set(group.project, (lookCounts.get(group.project) ?? 0) + 1);
@@ -2400,7 +2408,11 @@ export function JiangongView() {
       ...toMobileJiangongCard(group.project, item),
       status: item.main.wf.label || mobileJiangongStatus(item.tone),
     }));
-  const needsYouCount = selectedNeedsYouCards.length;
+  const needsYouBrainTasks =
+    selectedProject === ALL_PROJECTS && !staleDays
+      ? brain?.tasks.filter((task) => task.status === '等长官') ?? []
+      : [];
+  const needsYouCount = selectedNeedsYouCards.length + needsYouBrainTasks.length;
   const totalRun = allGroups.reduce((total, group) => total + (group.hold ? 0 : group.running), 0);
   const needsYouLabel = needsYouCount
     ? t('jiangong.needsYouCount', { defaultValue: `${needsYouCount} 要你看`, count: needsYouCount })
@@ -2427,7 +2439,8 @@ export function JiangongView() {
     </div>
   );
   const needsYouList = needsYouOnly ? (
-    <div className="mx-auto w-full max-w-3xl">
+    <div className="mx-auto w-full max-w-3xl space-y-2">
+      {needsYouBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} />)}
       <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} />
     </div>
   ) : null;
