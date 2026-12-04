@@ -45,15 +45,16 @@ import {
   buildWfCardDragPayload,
   flattenCards,
   hm,
-  useArchiveCards,
   useJiangong,
   type CardItem,
   type ProjectGroup,
 } from './jiangong-view';
 import { BrainLane } from './brain-lane';
 import { pickBrainTasks } from './brain-tasks';
+import { pruneArchived, useBoardArchive } from './board-archive';
 import {
   MobileJiangongScreen,
+  MobileJiangongCardList,
   type MobileJiangongCard,
 } from '../mobile/mobile-jiangong-screen';
 import { mobileJiangongStatus } from '../mobile/mobile-patch-1202';
@@ -413,7 +414,7 @@ function cardCritical(c: CardItem, nowSec: number): string {
   return '';
 }
 
-function toMobileJiangongCard(project: string, item: CardItem, superseded: boolean): MobileJiangongCard {
+function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCard {
   const raw = item.main.wf.label || item.main.wf.status || '';
   return {
     id: item.card,
@@ -425,7 +426,6 @@ function toMobileJiangongCard(project: string, item: CardItem, superseded: boole
     tone: item.tone,
     updatedAt: item.updatedAt > 0 ? item.updatedAt : undefined,
     sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
-    superseded: item.tone === 'bad' && superseded ? true : undefined,
   };
 }
 
@@ -1296,6 +1296,7 @@ function NodeInspector({
   onSendToMainBrain,
   send,
   archiveOne,
+  canArchive,
   fallbackMachine,
 }: {
   card: CardItem;
@@ -1309,9 +1310,11 @@ function NodeInspector({
   onSendToMainBrain?: (card: CardItem, project: string) => void;
   send: ReturnType<typeof useSendCommand>;
   archiveOne: (card: CardItem) => void;
+  canArchive: (id: string) => boolean;
   fallbackMachine?: string;
 }) {
   const [saying, setSaying] = useState(false);
+  const { t } = useTranslation();
   const w = wfOf(card);
   const badge = cardBadge(card);
   const red = cardCritical(card, nowSec);
@@ -1400,9 +1403,11 @@ function NodeInspector({
                 <Button variant="outline" size="sm" className="h-7 rounded-lg px-2.5 text-xs" onClick={() => setSaying((v) => !v)}>
                   续跑
                 </Button>
-                <Button variant="ghost" size="sm" className="h-7 gap-1 rounded-lg px-2 text-xs text-muted-foreground" onClick={() => archiveOne(card)}>
-                  <Archive className="h-3 w-3" />收起
-                </Button>
+                {canArchive(card.card) ? (
+                  <Button variant="ghost" size="sm" className="h-7 gap-1 rounded-lg px-2 text-xs text-muted-foreground" onClick={() => archiveOne(card)}>
+                    <Archive className="h-3 w-3" />{t('jiangong.archiveCard', '归档')}
+                  </Button>
+                ) : null}
               </>
             )}
           </div>
@@ -1536,6 +1541,11 @@ function NodeInspector({
                           <div className={cn('mt-0.5 text-[11px] leading-snug', RED_TEXT)}>{rRed}</div>
                         ) : null}
                       </div>
+                      {canArchive(rv.card) ? (
+                        <Button variant="ghost" size="sm" onClick={() => archiveOne(rv)}>
+                          {t('jiangong.archiveCard', '归档')}
+                        </Button>
+                      ) : null}
                       {rMain ? (
                         <button
                           type="button"
@@ -1569,6 +1579,11 @@ function NodeInspector({
                       <span className="font-medium text-muted-foreground">{rb.label}</span>
                       <span className="font-mono text-[11px] text-muted-foreground/80">{rt.card}</span>
                       <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">{hm(rt.updatedAt, now)}</span>
+                      {canArchive(rt.card) ? (
+                        <Button variant="ghost" size="sm" onClick={() => archiveOne(rt)}>
+                          {t('jiangong.archiveCard', '归档')}
+                        </Button>
+                      ) : null}
                     </div>
                     {rRed ? <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{rRed}</div> : null}
                   </div>
@@ -2060,7 +2075,8 @@ export function JiangongView() {
   const isElectronFullscreen = useElectronFullscreen();
   const hasMacOSTitlebarInset = !isNativeAppShell() && isMacOSElectronRenderer() && !isElectronFullscreen;
   const send = useSendCommand();
-  const archiveCards = useArchiveCards();
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [restoreCount, setRestoreCount] = useState(0);
 
   const [showDone, setShowDone] = useState(true);
   const [compactDone, setCompactDone] = useState(true);
@@ -2096,29 +2112,25 @@ export function JiangongView() {
 
   const { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject } =
     useBoardProjects(projectGroups, holds, nowSec);
+  const archive = useBoardArchive(projectGroups, nowSec);
 
-  // 默认展示整个项目的完整节点树；可通过顶栏开关临时筛选「仅看在跑/异常」
   const { activeEntries, doneCount } = useMemo(() => {
-    const fresh = nowSec - 24 * 3600;
     let doneTrees = 0;
     const entries: BoardEntry[] = [];
     for (const g of visibleGroups) {
       const kept: CardItem[] = [];
-      for (const root of g.cards) {
-        const flat = flattenCards([root]).filter((c) => !wfOf(c).stub);
-        const hasRun = flat.some((c) => c.running);
-        const hasFreshLook = flat.some((c) => Boolean(cardCritical(c, nowSec)) && c.updatedAt >= fresh);
-        if (hasRun || hasFreshLook) {
-          kept.push(root);
-        } else {
+      for (const root of pruneArchived(g.cards, archive.archived)) {
+        const flat = flattenCards([root]).filter((card) => !wfOf(card).stub);
+        if (flat.every((card) => archive.finished.has(card.card))) {
           doneTrees += 1;
-          if (showDone) kept.push(root);
+          if (!showDone) continue;
         }
+        kept.push(root);
       }
       if (kept.length || g.showHistory) entries.push({ ...g, cards: kept });
     }
     return { activeEntries: entries, doneCount: doneTrees };
-  }, [visibleGroups, nowSec, showDone]);
+  }, [visibleGroups, showDone, archive.archived, archive.finished]);
 
   const layout = useMemo(
     () => layoutDAG(activeEntries, nowSec, compactDone, selectedNodeId),
@@ -2280,21 +2292,68 @@ export function JiangongView() {
     return m?.id;
   }, [layout.nodes, machines]);
 
-  const archiveOne = useCallback(
-    async (card: CardItem) => {
-      try {
-        await archiveCards([card]);
-        setSelectedNodeId(null);
-        toast.success(`已收起 ${card.card}`, {
-          duration: 10000,
-          action: { label: '撤销', onClick: () => void archiveCards([card], false) },
-        });
-      } catch (e) {
-        toast.error(`收起失败：${e instanceof Error ? e.message : String(e)}`);
+  async function changeArchive(items: CardItem[], archived: boolean, restoredProject?: string) {
+    try {
+      await archive.setArchived(items, archived);
+      if (archived) setSelectedNodeId(null);
+      else {
+        setRestoreCount((count) => count + 1);
+        setSelectedProject(restoredProject ?? ALL_PROJECTS);
+        setShowDone(true);
       }
-    },
-    [archiveCards]
+    } catch {
+      toast.error(t('jiangong.archiveError', '归档状态保存失败'));
+    }
+  }
+
+  function archiveFinishedButton(project?: string) {
+    const cards = archive.visibleFinished(project);
+    return (
+      <Button
+        variant="ghost"
+        size="sm"
+        className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs md:min-h-0"
+        disabled={!cards.length}
+        onClick={() => void changeArchive(cards, true)}
+      >
+        {t('jiangong.archiveFinished', '归档已结束')}
+      </Button>
+    );
+  }
+
+  const archiveControls = (
+    <>
+      {archiveFinishedButton()}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs md:min-h-0"
+        aria-expanded={archiveOpen}
+        onClick={() => setArchiveOpen((open) => !open)}
+      >
+        {t('jiangong.archivedCount', '已归档 {{count}}', { count: archive.archivedRows.length })}
+      </Button>
+    </>
   );
+  const archivePanel = archiveOpen ? (
+    <section aria-label={t('jiangong.archiveTitle', '已归档')} className="max-h-[45vh] shrink-0 overflow-y-auto border-b px-3 py-2">
+      {archive.archivedRows.length ? (
+        <MobileJiangongCardList
+          cards={archive.archivedRows.map(({ project, item }) => toMobileJiangongCard(project, item))}
+          nowMs={now.getTime()}
+          onOpen={openSession}
+          archiveAction={(card) => (
+            <Button variant="ghost" onClick={() => {
+              const row = archive.archivedRows.find((row) => row.id === card.id);
+              if (row) void changeArchive([row.item], false, row.project);
+            }}>
+              {t('jiangong.unarchiveCard', '取消归档')}
+            </Button>
+          )}
+        />
+      ) : <p className="text-sm text-muted-foreground">{t('jiangong.archiveEmpty', '暂无归档卡片')}</p>}
+    </section>
+  ) : null;
 
   // 统计各项目 Tab 角标
   const tabStats = useMemo(() => {
@@ -2332,20 +2391,21 @@ export function JiangongView() {
     [machines]
   );
 
-  const mobileCards = useMemo<MobileJiangongCard[]>(() => {
-    const brain = selectedProject === ALL_PROJECTS ? commanderCards : [];
-    const rows = visibleGroups.flatMap((group) => group.flat.map((item) => ({ group, item })));
-    const replaced = new Set<string>();
-    for (const { item } of rows) {
-      const from = item.main.wf.from;
-      if (typeof from === 'string' && from && from !== item.card) replaced.add(from);
-    }
-    const listed = rows.map(({ group, item }) => {
-      const card = toMobileJiangongCard(group.project, item, replaced.has(item.card));
-      return group.collapsed === true ? { ...card, folded: true } : card;
-    });
-    return [...brain, ...listed];
-  }, [commanderCards, selectedProject, visibleGroups]);
+  const mobileCards = [
+    ...(selectedProject === ALL_PROJECTS ? commanderCards : []),
+    ...visibleGroups.flatMap((group) => group.flat
+      .filter((item) => !archive.archived.has(item.card))
+      .map((item) => toMobileJiangongCard(group.project, item))),
+  ];
+  const mobileArchiveAction = (card: MobileJiangongCard) => {
+    if (!archive.canArchive(card.id)) return null;
+    const item = archive.visibleFinished(card.project).find((entry) => entry.card === card.id);
+    return item ? (
+      <Button variant="ghost" className="min-h-11" onClick={() => void changeArchive([item], true)}>
+        {t('jiangong.archiveCard', '归档')}
+      </Button>
+    ) : null;
+  };
 
   const projectTabs = (
     <ProjectTabs
@@ -2360,6 +2420,14 @@ export function JiangongView() {
     return (
       <MobileJiangongScreen
         cards={mobileCards}
+        archiveControls={
+          <>
+            <div className="flex shrink-0 items-center gap-1 border-b px-2">{archiveControls}</div>
+            {archivePanel}
+          </>
+        }
+        archiveAction={mobileArchiveAction}
+        restoreCount={restoreCount}
         nowMs={now.getTime()}
         projectTabs={projectTabs}
         onBack={() => {
@@ -2377,7 +2445,7 @@ export function JiangongView() {
         {visibleGroups.map((group) => {
           const Header = group.collapsed === undefined ? 'div' : 'button';
           return (
-            <section key={group.project} className="space-y-2">
+            <section key={group.project} className="flex items-center gap-1">
               <Header
                 data-jg-project={group.project}
                 type={Header === 'button' ? 'button' : undefined}
@@ -2390,6 +2458,7 @@ export function JiangongView() {
                 <span>{group.project}</span>
                 {group.hold ? <span className={cn('text-sm', RED_TEXT)}>{t('jiangong.pausedShort', '停')}</span> : null}
               </Header>
+              {archive.visibleFinished(group.project).length ? archiveFinishedButton(group.project) : null}
             </section>
           );
         })}
@@ -2433,6 +2502,7 @@ export function JiangongView() {
         {projectTabs}
 
         <div className="ml-auto flex shrink-0 items-center gap-2.5">
+          {archiveControls}
           <span className="hidden tabular-nums sm:inline">
             {tabStats.totalRun} 在跑
             {tabStats.totalLook > 0 ? (
@@ -2508,6 +2578,8 @@ export function JiangongView() {
           </span>
         </div>
       </div>
+
+      {archivePanel}
 
       {/* 项目冻结提示条（仅冻结时出现一行） */}
       {activeHold ? (
@@ -2717,8 +2789,8 @@ export function JiangongView() {
                 {layout.pmNodes.map((pm) => {
                   const held = allGroups.find((group) => group.project === pm.project)?.hold;
                   return (
+                    <div key={pm.id} className="absolute flex items-center gap-1" style={{ left: pm.x, top: pm.y, width: pm.w, height: pm.h }}>
                     <button
-                      key={pm.id}
                       type="button"
                       data-dag-node="true"
                       data-jg-project={pm.project}
@@ -2729,15 +2801,9 @@ export function JiangongView() {
                         else toggleProject(pm.project);
                         setSelectedNodeId(null);
                       }}
-                      style={{
-                        left: pm.x,
-                        top: pm.y,
-                        width: pm.w,
-                        height: pm.h,
-                      }}
                       title={pm.collapsed === undefined ? `点击聚焦「${pm.project}」并直接给${pm.owner}发话` : undefined}
                       className={cn(
-                        'absolute flex cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
+                        'flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
                       )}
                     >
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-button text-muted-foreground">
@@ -2760,6 +2826,8 @@ export function JiangongView() {
                         {held ? <span className={RED_TEXT}>已暂停</span> : null}
                       </div>
                     </button>
+                    {archive.visibleFinished(pm.project).length ? archiveFinishedButton(pm.project) : null}
+                    </div>
                   );
                 })}
 
@@ -3176,7 +3244,8 @@ export function JiangongView() {
             onClose={() => setSelectedNodeId(null)}
             onSendToMainBrain={handleSendToMainBrain}
             send={send}
-            archiveOne={archiveOne}
+            archiveOne={(card) => void changeArchive([card], true)}
+            canArchive={archive.canArchive}
             fallbackMachine={fallbackMachine}
           />
         ) : null}

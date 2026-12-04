@@ -1,4 +1,11 @@
 {
+  "jiangong.archiveCard": "归档",
+  "jiangong.archiveEmpty": "暂无归档卡片",
+  "jiangong.archiveError": "归档状态保存失败",
+  "jiangong.archiveFinished": "归档已结束",
+  "jiangong.archiveTitle": "已归档",
+  "jiangong.archivedCount": "已归档 {{count}}",
+  "jiangong.unarchiveCard": "取消归档",
   "agents.acpCapabilities.refreshError": "刷新失败",
   "agents.acpCapabilities.refreshModelsAndModes": "刷新模型和模式",
   "agents.acpCapabilities.refreshSuccess": "能力已刷新：{{modelCount}} 个模型，{{modeCount}} 个模式",

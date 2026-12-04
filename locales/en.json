@@ -1,4 +1,11 @@
 {
+  "jiangong.archiveCard": "Archive",
+  "jiangong.archiveEmpty": "No archived cards",
+  "jiangong.archiveError": "Could not save archive status",
+  "jiangong.archiveFinished": "Archive finished",
+  "jiangong.archiveTitle": "Archived",
+  "jiangong.archivedCount": "Archived {{count}}",
+  "jiangong.unarchiveCard": "Restore",
   "agents.acpCapabilities.refreshError": "Refresh failed",
   "agents.acpCapabilities.refreshModelsAndModes": "Refresh models and modes",
   "agents.acpCapabilities.refreshSuccess": "Capabilities refreshed: {{modelCount}} models, {{modeCount}} modes",

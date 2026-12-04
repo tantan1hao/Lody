@@ -132,6 +132,9 @@ function chipPressed(mode: FilterMode, id: FilterId): boolean {
 export function MobileJiangongScreen({
   cards: allCards,
   projectTabs,
+  archiveControls,
+  archiveAction,
+  restoreCount,
   children,
   nowMs,
   onBack,
@@ -139,6 +142,9 @@ export function MobileJiangongScreen({
 }: {
   cards: readonly MobileJiangongCard[];
   projectTabs?: ReactNode;
+  archiveControls?: ReactNode;
+  restoreCount?: number;
+  archiveAction?: (card: MobileJiangongCard) => ReactNode;
   children?: ReactNode;
   /** 注入时钟，默认当前时间。测试用它固定「几分钟前」。 */
   nowMs?: number;
@@ -148,9 +154,15 @@ export function MobileJiangongScreen({
   const clock = nowMs ?? Date.now();
   const [picked, setPicked] = useState<FilterMode | null>(null);
   const [showOlder, setShowOlder] = useState(false);
-  const cards = latestWfCards(allCards, (card) => card.updatedAt ?? 0);
+  const [lastRestored, setLastRestored] = useState(restoreCount);
+  if (restoreCount !== lastRestored) {
+    setLastRestored(restoreCount);
+    setPicked('all');
+  }
+  const current = latestWfCards(allCards, (card) => card.updatedAt ?? 0);
+  const cards = archiveAction ? allCards : current;
   const mode = picked ?? (hasActive(cards) ? 'focus' : 'all');
-  const counts = countCards(cards);
+  const counts = { ...countCards(current), all: cards.length };
 
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden bg-background text-foreground">
@@ -165,6 +177,7 @@ export function MobileJiangongScreen({
         </button>
         <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">监工</h1>
       </header>
+      {archiveControls}
       {projectTabs ? (
         <div className="shrink-0 border-b border-border/50 px-2 py-1">{projectTabs}</div>
       ) : null}
@@ -176,6 +189,7 @@ export function MobileJiangongScreen({
         {cards.length ? (
           <MobileJiangongCardList
             cards={cards}
+            archiveAction={archiveAction}
             mode={mode}
             nowMs={clock}
             showOlder={showOlder}
@@ -243,6 +257,7 @@ export function MobileJiangongCardList({
   nowMs,
   showOlder = true,
   onToggleOlder,
+  archiveAction,
 }: {
   cards: readonly MobileJiangongCard[];
   onOpen: (sessionId: string) => void;
@@ -250,10 +265,11 @@ export function MobileJiangongCardList({
   nowMs?: number;
   showOlder?: boolean;
   onToggleOlder?: () => void;
+  archiveAction?: (card: MobileJiangongCard) => ReactNode;
 }) {
   const clock = nowMs ?? Date.now();
   const filtered = applyMode(cards, mode);
-  const aged = mode === 'all' ? splitByAge(filtered, clock, showOlder) : { shown: filtered, olderCount: 0 };
+  const aged = mode === 'all' && !archiveAction ? splitByAge(filtered, clock, showOlder) : { shown: filtered, olderCount: 0 };
 
   return (
     <div className="min-w-0">
@@ -262,6 +278,7 @@ export function MobileJiangongCardList({
           {aged.shown.map((card) => (
             <li key={card.id} className="min-w-0">
               <JiangongCardFace card={card} nowMs={clock} onOpen={onOpen} />
+              {archiveAction?.(card)}
             </li>
           ))}
         </ul>
