@@ -12,6 +12,10 @@ import { flattenCards, type CardItem, type ProjectGroup } from './jiangong-view'
 
 const DAY_SECONDS = 24 * 3600;
 type ArchiveChoice = 'archived' | 'restored';
+const individuallyFinishedStatuses = new Set([
+  'pass', 'done', 'fail', 'failed', 'review_fail', 'error', 'review_error',
+  'timeout', 'lost', 'bad_accept', 'channel_error',
+]);
 const localChoicesAtom = atomWithStorage<Record<string, ArchiveChoice>>(
   'lody:jiangong-archive',
   {},
@@ -66,9 +70,10 @@ export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
     [groups]
   );
 
-  const { finished, archived } = useMemo(() => {
+  const { finished, archivable, archived } = useMemo(() => {
     const current = new Set(latestWfCards(rows, (row) => row.item.updatedAt));
     const finished = new Set<string>();
+    const archivable = new Map<string, CardItem>();
     const archived = new Set<string>();
     const machineById = new Map(
       Object.values(machines).map((machine) => [machine.id as string, machine])
@@ -77,15 +82,11 @@ export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
       const { item, activity, id } = row;
       const { status, label } = item.main.wf;
       if (item.running || item.tone === 'run' || item.tone === 'wait') continue;
-      if (
-        item.tone !== 'ok' &&
-        status !== 'stopped' &&
-        status !== '已停' &&
-        label !== '已停' &&
-        current.has(row)
-      )
-        continue;
-      finished.add(id);
+      const bulkEligible =
+        item.tone === 'ok' || status === 'stopped' || status === '已停' || label === '已停' || !current.has(row);
+      if (!bulkEligible && !individuallyFinishedStatuses.has(status ?? '')) continue;
+      archivable.set(id, item);
+      if (bulkEligible) finished.add(id);
       const machine = machineById.get(machineIdOf(item) ?? '');
       const synced = (machine as unknown as Record<string, unknown> | undefined)?.[
         archiveField(item)
@@ -93,12 +94,12 @@ export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
       const choice = synced ?? localChoices[localKey(workspace, item)];
       if (
         choice === 'archived' ||
-        (choice !== 'restored' && activity > 0 && nowSec - activity > DAY_SECONDS)
+        (bulkEligible && choice !== 'restored' && activity > 0 && nowSec - activity > DAY_SECONDS)
       ) {
         archived.add(id);
       }
     }
-    return { finished, archived };
+    return { finished, archivable, archived };
   }, [rows, machines, localChoices, workspace, nowSec]);
 
   async function setArchived(items: CardItem[], archive: boolean) {
@@ -107,7 +108,7 @@ export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
     const machinePatches = new Map<string, Record<string, ArchiveChoice>>();
     const localPatch: Record<string, ArchiveChoice> = {};
     for (const item of items) {
-      if (!finished.has(item.card)) continue;
+      if (!archivable.has(item.card)) continue;
       const machine = machineIdOf(item);
       if (!runtime || !machine || machine === LOCAL_FULL_MACHINE_ID) {
         localPatch[localKey(workspace, item)] = choice;
@@ -132,7 +133,8 @@ export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
     finished,
     archived,
     archivedRows: rows.filter((row) => archived.has(row.id)),
-    canArchive: (id: string) => finished.has(id) && !archived.has(id),
+    canArchive: (id: string) => archivable.has(id) && !archived.has(id),
+    findArchivable: (id: string) => archived.has(id) ? undefined : archivable.get(id),
     visibleFinished: (project?: string) =>
       rows
         .filter(
