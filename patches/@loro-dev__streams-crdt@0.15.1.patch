@@ -1,0 +1,36 @@
+diff --git a/dist/stream-id-BygPTNvQ.js b/dist/stream-id-BygPTNvQ.js
+index a9e2f4127fc531407bd8501ed1364abfe93bda61..531182101294c7fd3fa46c20a391b97ade1ed1bc 100644
+--- a/dist/stream-id-BygPTNvQ.js
++++ b/dist/stream-id-BygPTNvQ.js
+@@ -3045,10 +3045,13 @@ var StreamsCrdt = class StreamsCrdt {
+ 		}
+ 	}
+ 	async syncOnce(operation, parentSignal) {
+-		let cursor = (await this.finalizeDirectLocalAppendIfNeeded(await this.resolveInitialRemoteState(operation, parentSignal))).cursor;
+-		const localBatch = this.exportUpdates(cursor.serverLowerBoundVersion);
+-		if (localBatch.batch != null) cursor = (await this.appendLocalBatchDurably(cursor, localBatch.batch)).cursor;
+-		return cursor;
++		const initial = await this.resolveInitialRemoteState(operation, parentSignal);
++		return await this.enqueueExclusive(async () => {
++			let cursor = (await this.finalizeDirectLocalAppendIfNeeded(initial)).cursor;
++			const localBatch = this.exportUpdates(cursor.serverLowerBoundVersion);
++			if (localBatch.batch != null) cursor = (await this.appendLocalBatchDurably(cursor, localBatch.batch)).cursor;
++			return cursor;
++		});
+ 	}
+ 	async performInitialJoinSync(preferredLiveMode, parentSignal) {
+ 		const initial = await this.finalizeDirectLocalAppendIfNeeded(await this.resolveInitialRemoteState("join", parentSignal));
+@@ -3299,7 +3302,12 @@ var StreamsCrdt = class StreamsCrdt {
+ 		};
+ 	}
+ 	async getOrCreateFrozenLocalAppend(cursor, batch, pendingCount, source = pendingCount == null ? "direct" : "pending") {
+-		const existing = this.frozenLocalAppend;
++		let existing = this.frozenLocalAppend;
++		if (existing != null && existing.source === "direct" && source === "pending") {
++			const appended = await this.appendFrozenLocalBatchRemote(existing);
++			if (this.frozenLocalAppend === existing) this.commitProducerAck(appended.producerAck);
++			existing = this.frozenLocalAppend;
++		}
+ 		if (existing != null) {
+ 			if (existing.source !== source) throw new Error(`${existing.source} local append must be finalized before ${source} append`);
+ 			return existing;

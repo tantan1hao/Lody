@@ -98,6 +98,7 @@ packageManagerStrictVersion: true
 patchedDependencies:
   '@better-auth/api-key@1.5.5': patches/@better-auth__api-key@1.5.5.patch
   '@better-auth/electron@1.5.5': patches/@better-auth__electron@1.5.5.patch
+  '@loro-dev/streams-crdt@0.15.1': patches/@loro-dev__streams-crdt@0.15.1.patch
   '@pierre/diffs@1.0.10': patches/@pierre__diffs@1.0.10.patch
   '@tanstack/router-generator@1.159.4': patches/@tanstack__router-generator@1.159.4.patch
   loro-repo@0.20.0: patches/loro-repo.patch
