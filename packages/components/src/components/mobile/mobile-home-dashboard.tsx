@@ -5,6 +5,7 @@ import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { currentWorkspaceSlugAtom } from '@/atoms';
 import { useVisibleMachineMetas } from '@/hooks/use-visible-machine-metas';
 import { useStableNow } from '@/hooks/use-stable-now';
+import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from '../jiangong/board-freshness';
 import { pickBrainTasks } from '../jiangong/brain-tasks';
 import { useJiangong, type CardItem, type OwnerGroup } from '../jiangong/jiangong-view';
 import { mobileGreeting, shanghaiHour } from './mobile-patch-1202';
@@ -44,7 +45,8 @@ export function MobileHomeDashboard({
 }) {
   const router = useRouter();
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
-  const { machines } = useVisibleMachineMetas({ includeMachineFlock: false });
+  const syncing = useAtomValue(boardSyncingAtom);
+  const { machines, isLoading } = useVisibleMachineMetas({ includeMachineFlock: false });
   const machineMeta = useAtomValue(machineMetaCacheAtom);
   const { groups, holds } = useJiangong();
   const now = useStableNow().getTime();
@@ -83,15 +85,29 @@ export function MobileHomeDashboard({
       <h1 className="mobile-action-greeting text-[30px] font-semibold leading-tight tracking-tight">
         {greeting.title}
       </h1>
-      <MobileHomeFeed
-        cards={radar.cards}
-        now={now}
-        sync={radar.sync}
-        glance={glance}
-        onOpenCard={openCard}
-        onHandToBrain={onHandToBrain}
-        onOpenGlance={openJiangong}
-      />
+      {syncing || isLoading ? (
+        <div data-home-feed>
+          <p className="mobile-action-empty mobile-radar-empty">
+            <BoardSyncingText />
+          </p>
+          <section className="mobile-home-glance" data-home-glance>
+            <p className="mobile-action-empty">
+              <BoardSyncingText />
+            </p>
+          </section>
+        </div>
+      ) : (
+        <MobileHomeFeed
+          cards={radar.cards}
+          now={now}
+          sync={radar.sync}
+          glance={glance}
+          onOpenCard={openCard}
+          onHandToBrain={onHandToBrain}
+          onOpenGlance={openJiangong}
+          glanceStatus={<BoardFreshness machines={Object.values(machineMeta)} now={now} />}
+        />
+      )}
     </section>
   );
 }

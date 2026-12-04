@@ -165,6 +165,7 @@ type RuntimeDeps = {
    */
   syncMode?: PlatformSyncMode;
   selfHostedStreams?: SelfHostedStreamsConfig;
+  onWorkspaceMetaReadyChange?: (ready: boolean) => void;
   onControlConnectionStateChange?: (state: LodyControlConnectionState) => void;
   onDocMetaPatch?: (roomId: string, patch: unknown) => void;
   onPresenceSnapshot?: (states: LodyPresenceStateMap) => void;
@@ -925,6 +926,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     }
 
     const nextState = resolveControlConnectionState();
+    deps.onWorkspaceMetaReadyChange?.(nextState === 'online');
 
     if (!deps.onControlConnectionStateChange) {
       return;
@@ -3301,6 +3303,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       return;
     }
 
+    deps.onWorkspaceMetaReadyChange?.(false);
     deps.onControlConnectionStateChange?.('connecting');
     await attachTransportAdapter();
     if (disposePromise) {

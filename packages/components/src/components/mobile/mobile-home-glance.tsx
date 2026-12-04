@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { BrainTask } from '../jiangong/brain-tasks';
@@ -181,6 +182,7 @@ export function MobileHomeFeed({
   onOpenCard,
   onHandToBrain,
   onOpenGlance,
+  glanceStatus,
 }: {
   cards: RadarHomeCard[];
   now: number;
@@ -189,6 +191,7 @@ export function MobileHomeFeed({
   onOpenCard: (card: RadarHomeCard) => void;
   onHandToBrain: (sentence: string) => void;
   onOpenGlance: (row: HomeGlanceRow['id']) => void;
+  glanceStatus?: ReactNode;
 }) {
   return (
     <div data-home-feed>
@@ -199,6 +202,7 @@ export function MobileHomeFeed({
         onOpen={onOpenCard}
         onHandToBrain={onHandToBrain}
       />
+      {glanceStatus}
       <MobileHomeGlance model={glance} onOpen={onOpenGlance} />
     </div>
   );

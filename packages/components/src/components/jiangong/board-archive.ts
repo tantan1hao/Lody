@@ -1,4 +1,4 @@
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useStore } from 'jotai';
 import { atomWithStorage } from 'jotai/utils';
 import { useMemo } from 'react';
 import { getMachineRoomId } from '@lody/shared';
@@ -6,6 +6,7 @@ import { currentWorkspaceSlugAtom } from '@/atoms';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { LOCAL_FULL_MACHINE_ID } from '@/lib/local-full-board';
+import { boardSyncingAtom } from './board-freshness';
 import { latestWfCards } from '../mobile/latest-wf-cards';
 import { flattenCards, type CardItem, type ProjectGroup } from './jiangong-view';
 
@@ -44,6 +45,7 @@ export function pruneArchived(
 }
 
 export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
+  const store = useStore();
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
   const machines = useAtomValue(machineMetaCacheAtom);
   const workspace = useAtomValue(currentWorkspaceSlugAtom);
@@ -100,6 +102,7 @@ export function useBoardArchive(groups: ProjectGroup[], nowSec: number) {
   }, [rows, machines, localChoices, workspace, nowSec]);
 
   async function setArchived(items: CardItem[], archive: boolean) {
+    if (store.get(boardSyncingAtom)) return;
     const choice: ArchiveChoice = archive ? 'archived' : 'restored';
     const machinePatches = new Map<string, Record<string, ArchiveChoice>>();
     const localPatch: Record<string, ArchiveChoice> = {};
