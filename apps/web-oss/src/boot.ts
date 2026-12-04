@@ -111,5 +111,8 @@ async function boot(root: HTMLElement): Promise<void> {
   }
 }
 
-const root = document.getElementById('root');
-if (root) void boot(root);
+// Rollup also reuses this module's preload helper from application chunks.
+if (import.meta.env.DEV || new URL(import.meta.url).pathname === location.pathname) {
+  const root = document.getElementById('root');
+  if (root) void boot(root);
+}

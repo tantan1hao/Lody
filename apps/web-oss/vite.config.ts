@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
@@ -60,10 +60,9 @@ function webBootAssets(): Plugin {
         html.replace(script, () => `<script type="module">${code}</script>`)
           .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`),
       );
-      await rm(resolve(directory, entry.fileName));
       await Promise.all(
         Object.entries(bundle)
-          .filter(([name]) => name !== entry.fileName && /^assets\/.*\.(?:js|css|wasm)$/.test(name))
+          .filter(([name]) => /^assets\/.*\.(?:js|css|wasm)$/.test(name))
           .map(async ([name]) => {
             const path = resolve(directory, name);
             await writeFile(`${path}.gz`, gzipSync(await readFile(path), { level: 9 }));

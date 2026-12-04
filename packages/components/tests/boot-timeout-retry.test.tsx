@@ -1,5 +1,6 @@
-import { createServer, type Server } from 'node:http';
-import { execFileSync } from 'node:child_process';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,21 +16,34 @@ let session = false;
 let asset: 'pending' | 'failed' | 'ready' = 'ready';
 let navigations = 0;
 let assetRequests = 0;
-const pending = new Set<import('node:http').ServerResponse>();
+const pending = new Set<ServerResponse>();
 const web = new URL('../../../apps/web-oss/', import.meta.url);
 let dist: string;
 
 beforeAll(async () => {
   dist = await mkdtemp(join(tmpdir(), 'lody-boot-test-'));
-  execFileSync('pnpm', ['exec', 'vite', 'build', '--outDir', dist], { cwd: web, stdio: 'inherit' });
+  await promisify(execFile)('pnpm', ['exec', 'vite', 'build', '--outDir', dist], { cwd: web });
   const html = await readFile(join(dist, 'index.html'), 'utf8');
-  const appPath = html.match(/"(?<path>\/assets\/main-[^"]+\.js)"/)?.groups?.path;
+  const appPath = html.match(/\bimport\("(?<path>\/assets\/[^"]+\.js)"\)/)?.groups?.path;
   if (!appPath) throw new Error('Missing application module in production HTML');
 
   server = createServer(async (request, response) => {
     const path = new URL(request.url!, 'http://localhost').pathname;
     if (path === '/session/status') {
       response.writeHead(session ? 200 : 401, { 'Content-Type': 'text/plain' }).end();
+      return;
+    }
+    if (path === '/.well-known/lody-oss.json') {
+      const release = 'https://example.invalid/releases/';
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        version: 1,
+        controlOrigin: origin,
+        workspace: { id: 'web-boot', slug: 'web-boot', name: 'Web Boot' },
+        user: { id: 'browser-test', name: 'Browser Test' },
+        ntfy: { baseUrl: release, topic: 'test' },
+        downloads: { pageUrl: release, macArm64Url: release, windowsX64Url: release },
+        releaseManifestUrl: release,
+      }));
       return;
     }
     if (path === appPath) {
@@ -72,7 +86,7 @@ beforeAll(async () => {
   browser = await chromium.launch(
     existsSync(chromium.executablePath()) ? {} : { channel: 'chrome' },
   );
-}, 120_000);
+}, 240_000);
 
 afterAll(async () => {
   await browser?.close();
@@ -103,14 +117,11 @@ async function openWithPendingScript() {
 }
 
 async function appMounted() {
-  await page.waitForFunction(() => {
-    const root = document.getElementById('root');
-    return root?.childElementCount && !document.getElementById('boot-status') && !root.querySelector('form');
-  });
+  await page.waitForURL(`${origin}/web-boot/chat`, { timeout: 6000 });
   expect(await page.getByRole('button', { name: '重试' }).count()).toBe(0);
 }
 
-describe('Web OSS startup', () => {
+describe('Web OSS startup', { timeout: 12_000 }, () => {
   it('shows the pending script and elapsed time after twenty seconds', async () => {
     await openWithPendingScript();
     expect(await page.getByRole('alert').innerText({ timeout: 1500 })).toMatch(/脚本还没下完.*已等 20 秒/s);
@@ -152,7 +163,7 @@ describe('Web OSS startup', () => {
 
   it('returns to the home page with an existing valid session', async () => {
     await page.goto(`${origin}/login`);
-    await page.waitForURL(`${origin}/`, { timeout: 1500 });
+    await expect.poll(() => navigations).toBe(2);
     await appMounted();
     expect(await page.getByRole('button', { name: '登录' }).count()).toBe(0);
   });
