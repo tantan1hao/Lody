@@ -1,4 +1,8 @@
-import { SubagentTaskPayloadSchema, type SubagentTaskPayload } from '@lody/shared';
+import {
+  parseClaudeBackgroundTaskResult,
+  SubagentTaskPayloadSchema,
+  type SubagentTaskPayload,
+} from '@lody/shared';
 
 /**
  * Derive the "后台任务 / Background tasks" side panel rows purely from the session history
@@ -31,6 +35,8 @@ export type BackgroundTask = {
   command?: string;
   terminalOutput?: string;
   outputFile?: string;
+  nativeTaskId?: string;
+  agentId?: string;
   prompt?: string;
   description?: string;
   actor?: string;
@@ -71,6 +77,7 @@ type ToolCallRef = {
   terminalOutput?: string;
   rawInput: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
+  declaredOutput?: ReturnType<typeof parseClaudeBackgroundTaskResult>;
   meta?: Record<string, unknown>;
   entry: BackgroundTaskHistoryEntry;
 };
@@ -225,14 +232,21 @@ export function collectBackgroundTasks(
               })
               .join('\n')
           : undefined;
+        const rawInput = asRecord(item.rawInput) ?? {};
+        const ref = { toolName: asString(item.toolName), title: asString(item.title), rawInput };
+        const declaredOutput =
+          (toolNameOf(ref) === 'bash' && isBackgroundShellToolCall(rawInput)) ||
+          (['agent', 'task'].includes(toolNameOf(ref) ?? '') &&
+            (rawInput.run_in_background === true || rawInput.runInBackground === true))
+            ? parseClaudeBackgroundTaskResult([item.rawOutput, item.content])
+            : undefined;
         toolCalls.set(toolCallId, {
+          ...ref,
           toolCallId,
           status: asString(item.status),
-          title: asString(item.title),
-          toolName: asString(item.toolName),
           terminalOutput,
-          rawInput: asRecord(item.rawInput) ?? {},
           rawOutput: asRecord(item.rawOutput),
+          declaredOutput,
           meta: asRecord(item._meta),
           entry,
         });
@@ -272,7 +286,9 @@ export function collectBackgroundTasks(
             /^Command running in background with ID: ([\w-]+)\. Output is being written to: ([^\r\n]+)\.\s*$/
           )
         : undefined;
+    const declared = kind !== 'scheduled' ? tool?.declaredOutput : undefined;
     const outputFile =
+      declared?.outputFile ??
       task.outputFile ??
       (bashOutputNotice?.[1] === task.taskId ? asString(bashOutputNotice[2]) : undefined);
     const status =
@@ -307,8 +323,10 @@ export function collectBackgroundTasks(
         actor ??
         task.taskId,
       ...(command !== undefined ? { command } : {}),
-      terminalOutput: tool?.terminalOutput,
+      terminalOutput: declared ? undefined : tool?.terminalOutput,
       outputFile,
+      nativeTaskId: declared?.taskId,
+      agentId: declared?.agentId,
       ...(prompt !== undefined
         ? { prompt }
         : kind === 'subagent' && task.description
@@ -343,7 +361,11 @@ export function collectBackgroundTasks(
     const description = asString(tool.rawInput.description);
     const actor = asString(tool.rawInput.subagent_type);
     const sessionId = readToolChildSessionId(tool);
-    const status = deriveToolCallStatus(kind, tool.status, isTurnLive(tool.entry));
+    const declared = tool.declaredOutput;
+    const status =
+      declared && tool.status !== 'failed'
+        ? 'running'
+        : deriveToolCallStatus(kind, tool.status, isTurnLive(tool.entry));
     const startedAtMs = entryStartMs(tool.entry);
     const endedAtMs =
       kind === 'subagent' && status === 'completed' ? finite(tool.entry.endedAt) : undefined;
@@ -359,7 +381,10 @@ export function collectBackgroundTasks(
         actor ??
         tool.toolCallId,
       ...(command !== undefined ? { command } : {}),
-      terminalOutput: tool.terminalOutput,
+      terminalOutput: declared ? undefined : tool.terminalOutput,
+      outputFile: declared?.outputFile,
+      nativeTaskId: declared?.taskId,
+      agentId: declared?.agentId,
       ...(prompt !== undefined ? { prompt } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(actor !== undefined ? { actor } : {}),

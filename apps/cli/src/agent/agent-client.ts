@@ -1204,6 +1204,10 @@ export class AgentClient implements acp.Client {
     return !!this.connection;
   }
 
+  isClaudeAgent(): boolean {
+    return this.options.agentConfig?.agentType === 'claude';
+  }
+
   supportsAcknowledgedSteer(): boolean {
     return this.acknowledgedSteerCapability !== null;
   }
@@ -1631,8 +1635,7 @@ export class AgentClient implements acp.Client {
   private getSessionStartMeta(forkSessionTurnId?: string) {
     const clientIdentifier = this.getGrokClientIdentifier();
     const claudeCode =
-      this.options.agentConfig?.cliType === 'builtin' &&
-      this.options.agentConfig.agentType === 'claude'
+      this.options.agentConfig?.cliType === 'builtin' && this.isClaudeAgent()
         ? {
             emitRawSDKMessages: [
               { type: 'system', subtype: 'task_started' },

@@ -33,6 +33,7 @@ import {
   machineSupportsProtocolCapability,
   MACHINE_PROTOCOL_CAPABILITIES,
   BACKGROUND_TASK_CONTROL_PROTOCOL_VERSION,
+  BACKGROUND_TASK_OUTPUT_PROTOCOL_VERSION,
   type BackgroundTaskControlRequest,
   type BackgroundTaskControlResponse,
   getMachineFlockAgentConfigs,
@@ -1733,7 +1734,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           return machineSupportsProtocolCapability(
             machineRecord?.meta ?? null,
             MACHINE_PROTOCOL_CAPABILITIES.backgroundTaskControl,
-            BACKGROUND_TASK_CONTROL_PROTOCOL_VERSION
+            request.action === 'output'
+              ? BACKGROUND_TASK_OUTPUT_PROTOCOL_VERSION
+              : BACKGROUND_TASK_CONTROL_PROTOCOL_VERSION
           );
         },
       });
