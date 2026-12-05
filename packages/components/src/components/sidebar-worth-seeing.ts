@@ -127,10 +127,39 @@ function reviewRound(card: string): number {
   return Number(card.match(REVIEW_SUFFIX)?.[1] || 1);
 }
 
+export type CcRulingTable =
+  | ReadonlyMap<string, string | null>
+  | Readonly<Record<string, string | null>>;
+
+function rulingText(card: string | undefined, rulings: CcRulingTable | undefined): string | null | undefined {
+  if (!card || !rulings) return undefined;
+  if (rulings instanceof Map) return rulings.has(card) ? rulings.get(card) : undefined;
+  return Object.prototype.hasOwnProperty.call(rulings, card) ? rulings[card] : undefined;
+}
+
+/** A readable ruling whose first line says 判通过 overrides the review status. Null means unreadable. */
+function rulingGrantsPass(card: string | undefined, rulings: CcRulingTable | undefined): boolean {
+  const text = rulingText(card, rulings);
+  if (typeof text !== 'string') return false;
+  return (text.split(/\r?\n/, 1)[0] ?? '').includes('判通过');
+}
+
+function isReviewCard(wf: WfCardMeta): boolean {
+  return Boolean(wf.of || wf.kind === 'review' || wf.kind === '验收' || REVIEW_SUFFIX.test(wf.card));
+}
+
+function takenOverByLaterCard(card: string, implIds: readonly string[]): boolean {
+  return implIds.some((other) => {
+    if (other === card || !other.startsWith(card)) return false;
+    return /^[A-Za-z]/.test(other.slice(card.length));
+  });
+}
+
 export function groupSidebarWorthSeeing(
   sessions: readonly SidebarSession[],
   board: readonly WfCardMeta[],
-  now: number
+  now: number,
+  rulings?: CcRulingTable
 ) {
   const attention: TaskRow[] = [];
   const running: TaskRow[] = [];
@@ -186,6 +215,13 @@ export function groupSidebarWorthSeeing(
       reviews.set(parent, wf);
   }
 
+  const implIds = [...cards.values()].filter((wf) => !isReviewCard(wf)).map((wf) => wf.card);
+  for (const wf of cards.values()) {
+    if (isReviewCard(wf)) continue;
+    if (wf.status !== 'stopped' && wf.status !== 'error') continue;
+    if (takenOverByLaterCard(wf.card, implIds)) superseded.add(wf.card);
+  }
+
   const visibleIds = new Set<string>();
   const ordered = [...cards.values()].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   for (const wf of ordered) {
@@ -205,12 +241,14 @@ export function groupSidebarWorthSeeing(
     const reviewTone = review && cardTone(review);
     const reviewIsCurrent = tone !== 'run' || (review?.updatedAt ?? 0) >= (wf.updatedAt ?? 0);
     const currentReview = reviewIsCurrent ? review : undefined;
-    const currentVerdict = reviewIsCurrent ? verdict : 'pending';
-    const passed = currentReview ? currentVerdict === 'passed' : tone === 'ok';
+    let currentVerdict = reviewIsCurrent ? verdict : 'pending';
+    const rulingCard = currentReview?.card ?? (reviewIsCurrent ? wf.verdictCard : undefined);
+    if (rulingGrantsPass(rulingCard, rulings)) currentVerdict = 'passed';
+    const passed = currentVerdict === 'passed' || (!currentReview && tone === 'ok');
     const finishedAt = (currentReview?.updatedAt ?? wf.updatedAt ?? 0) * 1000;
     const recent = finishedAt > 0 && now - finishedAt < DAY_MS;
     const needsAction =
-      (!currentReview || currentVerdict !== 'passed') &&
+      currentVerdict !== 'passed' &&
       (tone === 'wait' ||
         reviewTone === 'wait' ||
         (recent && (currentReview ? cardTone(currentReview) : tone) === 'bad'));

@@ -135,6 +135,7 @@ import {
   type SidebarUpdatedItem,
 } from '@/components/sidebar-updated-session-list';
 import { groupSidebarWorthSeeing, sidebarWorkflowMetaAtom } from './sidebar-worth-seeing';
+import { localFullCcRulingsAtom } from '@/lib/local-full-board';
 import { SidebarUpdateBanner } from '@/components/sidebar-update-banner';
 import { UpdateChangelogDialog } from '@/components/update-changelog-dialog';
 import { pickLocalizedReleaseNotes, readUpdateBannerState } from '@/lib/electron-update-banner';
@@ -3251,12 +3252,18 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const [otherWorkflowCollapsed, setOtherWorkflowCollapsed] = useState(true);
   const workflowNow = useStableNow(60_000);
   const workflowMeta = useAtomValue(sidebarWorkflowMetaAtom);
+  const localCcRulings = useAtomValue(localFullCcRulingsAtom);
   const workflowSections = useMemo(() => {
     if (searchActive || organizeMode === 'updated') return null;
     const items = new Map(allSidebarItems.map((item) => [item.id, item]));
+    const rulings: Record<string, string | null> = { ...localCcRulings };
     const board = [...machineMetaMap.values()].flatMap((machine) => {
       if (!('wfBoard' in machine)) return [];
-      const data = machine.wfBoard as { cards?: WfCardMeta[] } | undefined;
+      const data = machine.wfBoard as {
+        cards?: WfCardMeta[];
+        ccRulings?: Record<string, string | null>;
+      } | undefined;
+      if (data?.ccRulings) Object.assign(rulings, data.ccRulings);
       return Array.isArray(data?.cards) ? data.cards : [];
     });
     const grouped = groupSidebarWorthSeeing(
@@ -3270,7 +3277,8 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         return [{ ...session, wf: workflowMeta.get(session.id), directory: directory ?? item.subtitle ?? undefined }];
       }),
       board,
-      workflowNow.getTime()
+      workflowNow.getTime(),
+      rulings
     );
     if (!grouped.hasWorkflowSessions) return null;
     const reviewLabels = {
@@ -3318,7 +3326,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     });
     return [...sections, { key: 'other', label: t('sidebar.workflow.other', '其他'), items: other }];
   }, [
-    allSidebarItems, machineMetaMap, mainBrainSession?.id, organizeMode,
+    allSidebarItems, localCcRulings, machineMetaMap, mainBrainSession?.id, organizeMode,
     searchActive, sessions, t, visibleLocalProjectMap, workflowMeta, workflowNow,
   ]);
 
