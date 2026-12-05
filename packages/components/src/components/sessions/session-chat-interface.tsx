@@ -165,6 +165,7 @@ import {
 import { useMachineOnlineStatus } from '@/hooks/use-machine-online-status';
 import { useDelayedFlag } from '@/hooks/use-delayed-flag';
 import { resolveSessionStatusStripState } from './session-status-strip';
+import { SessionSyncRecovery } from './session-sync-recovery';
 import { isSyncingRoomSyncState } from '@/lib/room-sync-state';
 import {
   resolveSessionConversationPreparationState,
@@ -2324,6 +2325,7 @@ export const SessionChatInterface = memo(
       ready: sessionDocReady,
       synced: sessionDocSynced,
       syncState: sessionDocSyncState,
+      syncRecovery: sessionSyncRecovery,
     } = useSessionDoc(session.id, {
       enabled: !hideMessageArea,
       syncEnabled: !hideMessageArea && syncEnabled,
@@ -6333,6 +6335,7 @@ export const SessionChatInterface = memo(
                       and work context, glued to the composer shell. It
                       replaced the mobile status strip / goal banner /
                       in-composer scheduled panel. */}
+                  <SessionSyncRecovery recovery={sessionSyncRecovery} />
                   <SessionInfoBar
                     status={statusStripState}
                     goal={latestGoal}

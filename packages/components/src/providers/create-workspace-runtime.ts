@@ -3741,6 +3741,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
             // Give the caller one task to populate the new doc before bootstrapping
             // the remote room. This avoids racing brand-new session creation.
             initialDelayMs: 0,
+            onFailure: syncTracker.recordFailure,
             isCancelled: () => disposed || syncLeaseCount <= 0,
             firstSynced: (sub) => readinessBindingForDocRoom(sub, roomId).firstSyncedWithRemote,
             onSubscription: (joinedSub) => {
@@ -3765,7 +3766,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           resolveFirstSynced?.();
           resolveFirstSynced = null;
         } catch (error) {
-          syncTracker.markFirstSyncFailed();
+          if (!disposed && syncLeaseCount > 0) syncTracker.markFirstSyncFailed(error);
           throw error;
         }
       });
@@ -3805,6 +3806,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       doc: persistedDoc.doc as LoroDoc,
       firstSynced,
       acquireSync,
+      getSyncRecovery: syncTracker.getSyncRecovery,
       getSyncState: () =>
         syncLeaseCount > 0 || roomSub || syncJoinPromise ? syncTracker.getSyncState() : 'idle',
       subscribeSyncState: (listener) =>

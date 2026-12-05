@@ -1,5 +1,6 @@
 import type { RepoTransportRoomStatus } from 'loro-repo';
-import type { RoomSyncState } from '@/lib/room-sync-state';
+import { redactSensitiveTokens } from '@lody/shared';
+import type { RoomSyncRecovery, RoomSyncState } from '@/lib/room-sync-state';
 
 /**
  * Minimal structural surface a tracker observes: satisfied by both the
@@ -23,7 +24,9 @@ export type RoomSyncTracker = {
   readonly roomId: string;
   attach: (sub: TrackedRoomSubscription) => void;
   markFirstSynced: () => void;
-  markFirstSyncFailed: () => void;
+  markFirstSyncFailed: (error?: unknown) => void;
+  recordFailure: (error: unknown) => void;
+  getSyncRecovery: () => RoomSyncRecovery | null;
   /**
    * Reset to an idle (not-joined, not-reconnectable) state because the live
    * subscription was intentionally torn down (e.g. the sync lease was released
@@ -79,8 +82,36 @@ export function createRoomSyncTracker(roomId: string): RoomSyncTracker {
     return 'connecting';
   };
 
+  let recovery: RoomSyncRecovery | null = null;
+  const recordFailure = (error: unknown) => {
+    if (typeof error !== 'object' || error === null) return;
+    const cause =
+      'cause' in error && typeof error.cause === 'object' && error.cause !== null
+        ? error.cause
+        : error;
+    const message = 'message' in cause && typeof cause.message === 'string' ? cause.message : '';
+    const code =
+      'code' in cause && typeof cause.code === 'string'
+        ? cause.code
+        : /^(?:Failed to join (?:doc|Flock doc) room [^ ]+|Streams (?:join|sync) failed): ([a-z0-9_]+)$/i.exec(
+            message
+          )?.[1];
+    if (!code || code === 'unknown' || !/^[a-z0-9_.:-]{1,128}$/i.test(code)) return;
+    const lastError = {
+      code,
+      message: redactSensitiveTokens(message),
+      occurredAt: new Date().toISOString(),
+    };
+    recovery = { outcome: 'failed', error: lastError };
+    console.warn('Session room sync failed', { roomId, ...lastError });
+  };
+
   const emitSyncState = () => {
     const nextState = getSyncState();
+    if (nextState === 'synced' && recovery?.outcome === 'failed') {
+      recovery = { outcome: 'recovered', error: recovery.error };
+      console.info('Session room sync recovered', { roomId, ...recovery.error });
+    }
     for (const listener of Array.from(listeners)) {
       listener(nextState);
     }
@@ -101,11 +132,12 @@ export function createRoomSyncTracker(roomId: string): RoomSyncTracker {
         initialSyncFailed = false;
         emitSyncState();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (disposed || activeSubscription !== sub) {
           return;
         }
         initialSyncFailed = true;
+        recordFailure(error);
         emitSyncState();
       })
       .finally(() => {
@@ -145,11 +177,14 @@ export function createRoomSyncTracker(roomId: string): RoomSyncTracker {
       }
       emitSyncState();
     },
-    markFirstSyncFailed: () => {
+    recordFailure: (error) => {
+      recordFailure(error);
+      emitSyncState();
+    },
+    getSyncRecovery: () => recovery,
+    markFirstSyncFailed: (error) => {
       initialSyncFailed = true;
-      if (!status) {
-        status = 'error';
-      }
+      recordFailure(error);
       emitSyncState();
     },
     markStopped: () => {

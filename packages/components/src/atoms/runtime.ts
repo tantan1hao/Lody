@@ -77,7 +77,7 @@ import type { LocalProjectGitStateRpcResponse } from '@lody/loro-streams-rpc';
 import type { WorkspaceWriter } from '../providers/workspace-writer';
 import type { CodeCollabFileIndexCache } from '@/lib/code-collab-file-index-cache';
 import { readStoredAuthToken } from '@/lib/auth-bootstrap';
-import type { RoomSyncState } from '@/lib/room-sync-state';
+import type { RoomSyncRecovery, RoomSyncState } from '@/lib/room-sync-state';
 import { currentWorkspaceIdAtom, currentWorkspaceSlugAtom } from './workspace-context';
 
 export type SessionDocState = InferType<typeof sessionDocSchema>;
@@ -98,6 +98,7 @@ export type SessionDocStore = {
   readonly doc: LoroDoc;
   readonly firstSynced: Promise<void>;
   acquireSync: () => () => void;
+  getSyncRecovery?: () => RoomSyncRecovery | null;
   getSyncState: () => RoomSyncState;
   subscribeSyncState: (listener: (state: RoomSyncState) => void) => () => void;
   getState: () => SessionDocState;

@@ -1,4 +1,9 @@
 {
+  "sessions.syncRecovery.recovered": "已自动恢复（原因：{{code}}）",
+  "sessions.syncRecovery.failed": "同步失败（{{code}}）",
+  "sessions.syncRecovery.copy": "复制诊断",
+  "sessions.syncRecovery.copied": "已复制诊断",
+  "sessions.syncRecovery.copyFailed": "复制诊断失败",
   "jiangong.brainLedgerStale": "主脑台账 {{count}} 天没更新",
   "jiangong.archiveCard": "归档",
   "jiangong.shelved": "已搁置",

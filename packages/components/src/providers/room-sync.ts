@@ -13,6 +13,7 @@ type WaitForRoomSyncOptions<T extends SyncRoomSubscription> = {
    */
   initialDelayMs?: number;
   isCancelled?: () => boolean;
+  onFailure?: (error: unknown) => void;
   onSubscription?: (sub: T) => void;
   /**
    * Selects which first-sync promise gates the wait. Dual-homed rooms must
@@ -50,6 +51,7 @@ export async function waitForRoomToSync<T extends SyncRoomSubscription>(
     initialDelayMs,
     isCancelled,
     onSubscription,
+    onFailure,
     firstSynced = (sub: T) => sub.firstSyncedWithRemote,
     sleep = defaultSleep,
     warn = (message: string) => {
@@ -90,6 +92,8 @@ export async function waitForRoomToSync<T extends SyncRoomSubscription>(
         sub?.unsubscribe();
         return null;
       }
+
+      if (!sub && attempt < maxJoinRetries - 1) onFailure?.(error);
 
       if (sub) {
         warn(`[${roomId}] initial room sync unavailable, continuing offline-first: ${errMsg}`);
