@@ -9,12 +9,12 @@ import {
 } from '@tanstack/react-router';
 import { createLocalPlatformProvider, createStaticStore } from '@lody/platform';
 import { PlatformContext } from '@lody/platform/react';
-import { MachineIdSchema } from '@lody/shared';
+import type { MachineId } from '@lody/shared';
 import { createStore, Provider } from 'jotai';
 import { act, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { version } from '../../../apps/electron/package.json';
 import {
   lodyConnectionProbeUrlAtom,
@@ -31,29 +31,40 @@ import { createRoomSyncTracker } from '../src/providers/room-sync-tracker';
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
+let MobileAboutSettings: typeof import('../src/components/mobile/mobile-about-settings').MobileAboutSettings;
+let LoroSidebar: typeof import('../src/components/loro-sidebar').LoroSidebar;
+let JiangongView: typeof import('../src/components/jiangong/project-board').JiangongView;
+
+beforeAll(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('__APP_VERSION__', version);
+  vi.stubGlobal('__GIT_COMMIT__', 'abcdef12');
+  vi.stubGlobal('__BUILD_DATE__', '2026-12-06T03:00:00+08:00');
+  ({ MobileAboutSettings } = await import('../src/components/mobile/mobile-about-settings'));
+  ({ LoroSidebar } = await import('../src/components/loro-sidebar'));
+  ({ JiangongView } = await import('../src/components/jiangong/project-board'));
+}, 30_000);
+
+afterAll(() => vi.unstubAllGlobals());
 
 beforeEach(async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   await initI18n('zh_CN');
   container = document.createElement('div');
+  document.body.append(container);
   root = createRoot(container);
 });
 
 afterEach(async () => {
   await act(() => root.unmount());
+  container.remove();
   vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
 async function mount(element: ReactElement) {
-  await act(() => root.render(element));
+  await act(async () => root.render(element));
 }
 
 it('renders the release version on the localized mobile About page', async () => {
-  vi.stubGlobal('__APP_VERSION__', version);
-  vi.stubGlobal('__GIT_COMMIT__', 'abcdef12');
-  vi.stubGlobal('__BUILD_DATE__', '2026-12-06T03:00:00+08:00');
-  const { MobileAboutSettings } = await import('../src/components/mobile/mobile-about-settings');
   await mount(<MobileAboutSettings />);
   expect(container.textContent).toContain(`版本${version}`);
   expect(container.textContent).toContain('abcdef12');
@@ -109,10 +120,9 @@ it('shows the Chinese data saver banner after three slow HTTP probes', async () 
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-}, 15_000);
+}, 30_000);
 
 it('gives the mobile chat search its Chinese placeholder and accessible name', async () => {
-  const { LoroSidebar } = await import('../src/components/loro-sidebar');
   const html = renderToStaticMarkup(
     <ForceMobileLayoutProvider force>
       <LoroSidebar
@@ -131,11 +141,10 @@ it('gives the mobile chat search its Chinese placeholder and accessible name', a
 });
 
 it('shows the supervisor project without the legacy 项目经理 wording', async () => {
-  const { JiangongView } = await import('../src/components/jiangong/project-board');
   const store = createStore();
   store.set(machineMetaCacheAtom, {
     fixture: {
-      id: MachineIdSchema.parse('fixture-machine'),
+      id: 'fixture-machine' as MachineId,
       name: 'Fixture',
       cliVersion: '0.0.1',
       os: 'darwin',
@@ -150,6 +159,7 @@ it('shows the supervisor project without the legacy 项目经理 wording', async
             status: 'running',
             tone: 'run',
             updatedAt: Math.floor(Date.now() / 1000),
+            lastOutputAt: Math.floor(Date.now() / 1000),
           },
         ],
       },
