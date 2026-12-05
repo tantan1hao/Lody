@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   useEffect,
   useMemo,
@@ -112,6 +113,7 @@ export function OptionSelector<TValue extends string | number = string>({
   showChevron = true,
   autoFocusSearch = true,
 }: OptionSelectorProps<TValue>) {
+  const { t } = useTranslation();
   const [internalOpen, setInternalOpen] = useState(false);
   const isControlled = open !== undefined;
   const isOpen = isControlled ? open : internalOpen;
@@ -344,7 +346,7 @@ export function OptionSelector<TValue extends string | number = string>({
         <Command ref={commandRef} className="bg-transparent" shouldFilter={!virtualize}>
           {searchable && (
             <CommandInput
-              placeholder={searchPlaceholder ?? 'Search...'}
+              placeholder={searchPlaceholder ?? t('common.searchPlaceholder')}
               className="h-8"
               value={query}
               onValueChange={(nextQuery: string) => {
@@ -365,7 +367,7 @@ export function OptionSelector<TValue extends string | number = string>({
                 isDark ? 'text-muted-foreground/80' : 'text-muted-foreground'
               )}
             >
-              {emptyText ?? 'No results found'}
+              {emptyText ?? t('common.noResultsFound')}
             </CommandEmpty>
             <CommandGroup className={virtualize ? 'p-0' : undefined}>
               {virtualize ? (

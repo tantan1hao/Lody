@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -13,6 +14,7 @@ interface SessionCommentAddButtonProps {
  * Positioned in the gutter area, similar to GitHub's review button.
  */
 export function SessionCommentAddButton({ onClick, className }: SessionCommentAddButtonProps) {
+  const { t } = useTranslation();
   return (
     <button
       type="button"
@@ -28,7 +30,7 @@ export function SessionCommentAddButton({ onClick, className }: SessionCommentAd
         'touch-action-manipulation',
         className
       )}
-      aria-label="Add comment"
+      aria-label={t('comments.add')}
     >
       <Plus className="h-3 w-3" />
     </button>

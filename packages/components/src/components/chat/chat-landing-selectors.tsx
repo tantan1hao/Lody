@@ -88,6 +88,7 @@ export function ModeSelector({
   tone,
   disabled = false,
 }: ModeSelectorProps) {
+  const { t } = useTranslation();
   const selectorTagClassName = getSelectorTagClassName(tone);
 
   if (options.length === 0) {
@@ -100,12 +101,12 @@ export function ModeSelector({
       value={value}
       onChange={onChange}
       options={options}
-      placeholder="Mode"
+      placeholder={t('chat.modeSelector.placeholder')}
       disabled={disabled || options.length === 0}
       align="start"
       icon={getModeIcon(value)}
       className={cn(selectorTagClassName, 'max-w-[12rem]')}
-      ariaLabel="Permission mode"
+      ariaLabel={t('chat.modeSelector.permissionMode')}
     />
   );
 }
@@ -128,10 +129,11 @@ export function ModelSelector({
   onChange,
   options,
   tone = 'light',
-  placeholder = 'Model',
-  ariaLabel = 'Model',
+  placeholder,
+  ariaLabel,
   disabled = false,
 }: ModelSelectorProps) {
+  const { t } = useTranslation();
   if (options.length === 0) {
     return null;
   }
@@ -142,10 +144,10 @@ export function ModelSelector({
       value={value}
       onChange={onChange}
       options={options}
-      placeholder={placeholder}
+      placeholder={placeholder ?? t('chat.runConfig.modelLabel')}
       disabled={disabled || options.length === 0}
       align="start"
-      ariaLabel={ariaLabel}
+      ariaLabel={ariaLabel ?? t('chat.runConfig.modelLabel')}
     />
   );
 }

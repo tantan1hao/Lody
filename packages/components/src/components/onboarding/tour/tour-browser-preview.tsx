@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { PreviewVisualComment } from '@lody/shared/preview-comment-types';
@@ -31,6 +32,7 @@ export function TourBrowserPreview({
   annotation: number;
   commentBody: string;
 }): React.JSX.Element {
+  const { t } = useTranslation();
   const previewRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState(EMPTY_VIEWPORT);
   const clicked = annotation > 0.15;
@@ -98,7 +100,7 @@ export function TourBrowserPreview({
                 : 'border-border/70 text-muted-foreground/50'
             )}
           >
-            <span className="text-[11px]">Nothing here yet</span>
+            <span className="text-[11px]">{t('onboarding.tour.browserEmpty')}</span>
           </div>
         </div>
 

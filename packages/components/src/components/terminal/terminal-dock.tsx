@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   TERMINAL_DEFAULT_COLS,
   TERMINAL_DEFAULT_ROWS,
@@ -116,6 +117,7 @@ export function TerminalDock({
   defaultView,
   className,
 }: TerminalDockProps) {
+  const { t } = useTranslation();
   const postHog = usePostHog();
   const [terminals, setTerminals] = useState<TerminalSnapshot[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -508,11 +510,13 @@ export function TerminalDock({
                           )}
                         >
                           <TerminalSquare className="h-3 w-3 shrink-0 opacity-70" />
-                          <span className="min-w-0 truncate">{term.title || 'shell'}</span>
+                          <span className="min-w-0 truncate">
+                            {term.title || t('terminal.shell')}
+                          </span>
                         </button>
                         <button
                           type="button"
-                          aria-label="Close terminal"
+                          aria-label={t('terminal.close')}
                           onClick={() => handleCloseTerminal(term.terminalId)}
                           className="shrink-0 rounded-sm opacity-0 hover:text-foreground group-hover:opacity-100"
                         >
@@ -525,10 +529,10 @@ export function TerminalDock({
               {sessionId ? (
                 <button
                   type="button"
-                  aria-label="New terminal"
+                  aria-label={t('terminal.new')}
                   title={
                     terminalLimitReached
-                      ? `Limit ${TERMINAL_MAX_PER_SESSION} terminals per session`
+                      ? t('terminal.limitPerSession', { count: TERMINAL_MAX_PER_SESSION })
                       : undefined
                   }
                   disabled={!canOpenTerminal || isOpeningTerminal}
@@ -550,7 +554,7 @@ export function TerminalDock({
             {/* Collapse the whole dock back down. */}
             <button
               type="button"
-              aria-label="Hide panel"
+              aria-label={t('terminal.hidePanel')}
               onClick={toggleDock}
               className="flex h-full shrink-0 items-center justify-center px-0.5 hover:text-foreground"
             >
@@ -581,7 +585,7 @@ export function TerminalDock({
                 )}
               >
                 {terminalError ??
-                  (isLoadingTerminals ? 'Loading terminals...' : 'No terminal open')}
+                  (isLoadingTerminals ? t('terminal.loading') : t('terminal.empty'))}
               </div>
             )}
           </div>

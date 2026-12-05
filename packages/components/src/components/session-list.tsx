@@ -1383,7 +1383,7 @@ const SessionGroupSection = memo(function SessionGroupSection({
               'group-hover:opacity-100 group-hover:pointer-events-auto',
               'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring/40'
             )}
-            aria-label="New session"
+            aria-label={t('sessions.newSessionAction')}
             onClick={() => onNew?.(group.repoFullName ?? undefined)}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1465,6 +1465,7 @@ const SortableRepoGroupSection = memo(function SortableRepoGroupSection({
   group: SessionRowGroup & { kind: 'repo'; repoFullName: string };
   canReorderRepos: boolean;
 }) {
+  const { t } = useTranslation();
   const {
     attributes,
     listeners,
@@ -1505,7 +1506,7 @@ const SortableRepoGroupSection = memo(function SortableRepoGroupSection({
         'hover:bg-sidebar-hover hover:text-sidebar-hover-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring/40',
         'cursor-grab active:cursor-grabbing'
       )}
-      aria-label="Reorder repo"
+      aria-label={t('sidebar.reorderRepo')}
       {...attributes}
       {...listeners}
     >

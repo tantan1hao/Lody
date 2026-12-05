@@ -10,7 +10,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SessionMeta } from '@lody/shared';
 import { MobileJiangongScreen } from '../mobile-jiangong-screen';
 import {
-  drawerSearchPlaceholder,
   mobileGreeting,
   mobileJiangongStatus,
   openMobileChatTab,
@@ -52,16 +51,6 @@ describe('mobile greeting by hour', () => {
     expect(mobileGreeting(shanghaiHour(new Date('2026-12-02T11:00:00.000Z'))).title).toBe('晚上好');
     expect(shanghaiHour(new Date('2026-12-01T23:00:00.000Z'))).toBe(7);
     expect(mobileGreeting(shanghaiHour(new Date('2026-12-01T23:00:00.000Z'))).title).toBe('早上好');
-  });
-});
-
-describe('mobile drawer search placeholder', () => {
-  it('shows 搜索会话 on the phone drawer', () => {
-    expect(drawerSearchPlaceholder(true, 'Search chats')).toBe('搜索会话');
-  });
-
-  it('keeps the desktop placeholder', () => {
-    expect(drawerSearchPlaceholder(false, 'Search chats')).toBe('Search chats');
   });
 });
 

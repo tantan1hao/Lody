@@ -648,6 +648,7 @@ function PrivateResourceHelpSheet({
   onOpenChange: (open: boolean) => void;
   labels: MobileHomeScreenLabels;
 }) {
+  const { t } = useTranslation();
   const title = labels.privateHelpTitle ?? 'Private resources are only visible to you';
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
@@ -658,15 +659,14 @@ function PrivateResourceHelpSheet({
           </span>
           <DrawerTitle className="text-base font-semibold text-foreground">{title}</DrawerTitle>
           <DrawerDescription className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
-            {labels.privateHelpDescription ??
-              'Private machines, local projects, and their conversations are hidden from teammates. Share a machine in device settings or a project in project settings.'}
+            {labels.privateHelpDescription ?? t('chat.mobileHome.privateResourceHelp')}
           </DrawerDescription>
           <button
             type="button"
             className="mt-5 min-h-11 w-full max-w-sm rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground active:opacity-80"
             onClick={() => onOpenChange(false)}
           >
-            {labels.privateHelpClose ?? 'Got it'}
+            {labels.privateHelpClose ?? t('common.gotIt')}
           </button>
         </div>
       </DrawerContent>
@@ -1484,7 +1484,7 @@ export function MobileHomeScreen({
     [recentLocalProjects, recentGitHubRepos]
   );
   const searchAriaLabel = labels.searchAriaLabel ?? searchPlaceholder;
-  const clearSearchAriaLabel = labels.clearSearchAriaLabel ?? 'Clear search';
+  const clearSearchAriaLabel = labels.clearSearchAriaLabel ?? t('sidebar.search.clear');
 
   /* Status/pull owns the middle chrome while pulling, refreshing, or
      ambient connection needs attention. Search and status must never
@@ -1766,11 +1766,11 @@ export function MobileHomeScreen({
               >
                 {selectedTab === 'inbox' ? (
                   <InboxTabView
-                    label={labels.inboxTab ?? 'Inbox'}
+                    label={labels.inboxTab ?? t('chat.mobileHome.inbox')}
                     placeholder={labels.inboxPlaceholder}
-                    loadingLabel={labels.inboxLoading ?? 'Loading…'}
-                    dismissAriaLabel={labels.inboxDismissAriaLabel ?? 'Dismiss'}
-                    emptySearchLabel={labels.emptySearch ?? 'No matching results'}
+                    loadingLabel={labels.inboxLoading ?? t('common.loadingEllipsis')}
+                    dismissAriaLabel={labels.inboxDismissAriaLabel ?? t('common.dismiss')}
+                    emptySearchLabel={labels.emptySearch ?? t('common.noMatchingResults')}
                     items={inboxItems ?? []}
                     loading={inboxLoading}
                     query={normalizedQuery}
@@ -1952,6 +1952,7 @@ function InboxTabView({
   onSelect?: (itemId: string) => void;
   onDismiss?: (itemId: string) => void;
 }) {
+  const { t } = useTranslation();
   const visibleItems = useMemo(() => {
     return filterMobileInboxItems(items, query);
   }, [items, query]);
@@ -1959,7 +1960,7 @@ function InboxTabView({
   if (!loading && items.length === 0) {
     return (
       <section aria-label={label} className="flex flex-col">
-        <TabEmptyState label={placeholder ?? 'No new notifications'} />
+        <TabEmptyState label={placeholder ?? t('chat.mobileHome.noNewNotifications')} />
       </section>
     );
   }
@@ -2208,6 +2209,7 @@ function LocalProjectsList({
   onSelect?: (projectId: string) => void;
   onPrivateHelp: () => void;
 }) {
+  const { t } = useTranslation();
   const visible = useMemo(() => {
     if (!query) return projects;
     return projects.filter(
@@ -2254,7 +2256,9 @@ function LocalProjectsList({
               machine={machine}
               fallbackName={machineId}
               privateLabel={labels.privateLabel ?? 'Private'}
-              privateHelpAriaLabel={labels.privateHelpAriaLabel ?? 'Learn about private resources'}
+              privateHelpAriaLabel={
+                labels.privateHelpAriaLabel ?? t('chat.mobileHome.privateResourceLearn')
+              }
               hasPrivateProject={machineProjects.some((project) => project.isPrivate)}
               onPrivateHelp={onPrivateHelp}
             />
@@ -2287,8 +2291,9 @@ function LocalProjectsList({
                         )}
                         <span className="truncate">
                           {project.removalState === 'waiting_for_device'
-                            ? (labels.projectRemovalWaiting ?? 'Waiting for device…')
-                            : (labels.projectRemoving ?? 'Removing…')}
+                            ? (labels.projectRemovalWaiting ??
+                              t('chat.mobileHome.waitingForDevice'))
+                            : (labels.projectRemoving ?? t('chat.mobileHome.removing'))}
                         </span>
                       </span>
                     ) : project.isPrivate ? (
@@ -2425,6 +2430,7 @@ function ChatsFlatView({
   firstGroupTrailing?: ReactNode;
   onPrivateHelp: () => void;
 }) {
+  const { t } = useTranslation();
   const visible = useMemo(() => {
     if (!query) return chats;
     return chats.filter(
@@ -2457,7 +2463,10 @@ function ChatsFlatView({
        active filters means the filters hid everything (vs. a workspace
        with no conversations at all). */
     return (
-      <section aria-label={labels.chatTab ?? 'Chat'} className="flex flex-col">
+      <section
+        aria-label={labels.chatTab ?? t('chat.mobileHome.chatGroup')}
+        className="flex flex-col"
+      >
         {emptyTrailing}
         <TabEmptyState
           label={
@@ -2472,7 +2481,10 @@ function ChatsFlatView({
   }
   if (query && visible.length === 0) {
     return (
-      <section aria-label={labels.chatTab ?? 'Chat'} className="flex flex-col">
+      <section
+        aria-label={labels.chatTab ?? t('chat.mobileHome.chatGroup')}
+        className="flex flex-col"
+      >
         {emptyTrailing}
         <TabEmptyState label={labels.emptySearch ?? '没有匹配的结果'} action={clearFiltersAction} />
       </section>
@@ -2484,7 +2496,10 @@ function ChatsFlatView({
        local-project, github-repo) into one newest-first list. The
        list body is rendered by `MobileChatList` (shared with the
        in-project detail page) so design tweaks land in one place. */
-    <section aria-label={labels.chatTab ?? 'Chat'} className="flex flex-col">
+    <section
+      aria-label={labels.chatTab ?? t('chat.mobileHome.chatGroup')}
+      className="flex flex-col"
+    >
       <MobileChatList
         chats={visible}
         groupBy={groupBy}

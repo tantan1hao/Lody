@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { memo, useEffect, useRef, type ReactNode } from 'react';
 import {
   Activity,
@@ -221,11 +222,13 @@ export const SessionSidePanelTabBar = memo(function SessionSidePanelTabBar({
   onTabSelect,
   onTabClose,
   onPanelOpen = () => undefined,
-  addPanelLabel = 'Add panel',
+  addPanelLabel: addPanelLabelOverride,
   closeTabLabel,
   endSlot,
   className,
 }: SessionSidePanelTabBarProps) {
+  const { t } = useTranslation();
+  const addPanelLabel = addPanelLabelOverride ?? t('sessions.addPanel');
   const activeTabRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

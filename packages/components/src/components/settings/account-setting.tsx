@@ -662,7 +662,7 @@ function CloudAccountSettings({ surface }: { surface: AccountSettingsSurface }) 
   }
 
   if (!activeOrganization) {
-    return <p className="text-sm text-muted-foreground">No organization</p>;
+    return <p className="text-sm text-muted-foreground">{t('settings.account.noOrganization')}</p>;
   }
 
   return (

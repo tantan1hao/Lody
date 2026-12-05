@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Avatar, AvatarFallback, AvatarImage } from '@/ui/avatar';
 import { UserIcon } from 'lucide-react';
 import { useStableAvatarSrc } from '@/hooks/use-stable-avatar-src';
@@ -36,6 +37,7 @@ export function UserAvatar({
   fallbackClassName,
   showIcon = false,
 }: UserAvatarProps) {
+  const { t } = useTranslation();
   const avatarImage = useStableAvatarSrc(user?.image);
 
   // TODO: 为 Lody CLI 添加一个特殊的 fallback
@@ -54,7 +56,7 @@ export function UserAvatar({
 
   return (
     <Avatar className={className}>
-      <AvatarImage src={avatarImage} alt={user?.name || 'User'} />
+      <AvatarImage src={avatarImage} alt={user?.name || t('common.user')} />
       <AvatarFallback className={fallbackClassName}>
         {showIcon || !initials ? <UserIcon className="h-4 w-4" /> : initials}
       </AvatarFallback>
