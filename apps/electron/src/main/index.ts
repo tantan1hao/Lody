@@ -280,11 +280,6 @@ if (hasSingleInstanceLock) {
     appUpdaterService.start()
 
     app.on('activate', () => {
-      const windows = BrowserWindow.getAllWindows()
-      if (windows.length === 0) {
-        openMainWindow({ icon })
-        return
-      }
       openOrFocusMainWindow({ icon })
     })
 

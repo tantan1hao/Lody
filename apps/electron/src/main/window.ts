@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, nativeTheme, shell } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   consumePendingDeepLink,
+  getPendingDeepLink,
   getMainWindow,
   isAppQuitting,
   isWindowsTrayAvailable,
@@ -23,6 +24,7 @@ import {
 } from './window-theme'
 import { formatUnknownError, normalizeExternalHttpUrl } from './utils'
 import { describeDeepLinkForAuthDebug } from './auth-debug'
+import { isDesktopNavigationLink } from './deep-link-url'
 import {
   clearMountWatchdog,
   clearUnresponsiveWatchdog,
@@ -30,7 +32,6 @@ import {
   isInRecovery,
   loadRecoveryPage,
   persistRendererFatalError,
-  requestRendererReload,
   setReloadTarget,
   startMountWatchdog,
   startUnresponsiveWatchdog,
@@ -41,6 +42,7 @@ import {
 type CreateMainWindowOptions = {
   icon: string
   initialPath?: '/' | '/onboarding'
+  activate?: boolean
   onDidFinishLoad?: () => void
 }
 
@@ -48,15 +50,11 @@ const DEEP_LINK_DEBUG_PREFIX = '[electron-auth-debug]'
 
 // How long to wait after did-finish-load for the renderer to call
 // notifyRendererMounted. Boot work like authClient bootstrap, IndexedDB warm
-// up, and Loro Streams catch-up can take a few seconds even on fast machines;
-// we'd rather err on the long side than spuriously open DevTools.
+// up, and Loro Streams catch-up can take a few seconds even on fast machines.
 const MOUNT_WATCHDOG_TIMEOUT_MS = 20_000
 
-// How long Electron's `unresponsive` must persist before we surface a dialog.
-// `unresponsive` fires when the renderer event loop blocks for a few seconds;
-// most of those resolve on their own (GC, jank, sync layout). Only show the
-// dialog after a longer outage so we don't pester the user.
-const UNRESPONSIVE_DIALOG_DELAY_MS = 10_000
+// Allow short renderer stalls before recording a sustained outage.
+const UNRESPONSIVE_LOG_DELAY_MS = 10_000
 
 function logDeepLinkDebug(message: string, meta?: Record<string, unknown>): void {
   if (meta) {
@@ -173,7 +171,7 @@ function isTrustedNavigation(url: string, targets: readonly ReloadTarget[]): boo
 }
 
 function installNavigationGuard(window: BrowserWindow, targets: readonly ReloadTarget[]): void {
-  const preventUntrustedNavigation = (event: { url: string; preventDefault: () => void }): void => {
+  window.webContents.on('will-navigate', (event) => {
     if (isTrustedNavigation(event.url, targets)) return
 
     event.preventDefault()
@@ -182,50 +180,14 @@ function installNavigationGuard(window: BrowserWindow, targets: readonly ReloadT
       void shell.openExternal(externalUrl)
     }
     console.warn('[Electron] Blocked main window navigation', { url: event.url })
-  }
+  })
 
-  window.webContents.on('will-navigate', preventUntrustedNavigation)
-  window.webContents.on('will-redirect', preventUntrustedNavigation)
-}
+  window.webContents.on('will-redirect', (event) => {
+    if (isTrustedNavigation(event.url, targets)) return
 
-async function showUnresponsiveDialog(window: BrowserWindow): Promise<void> {
-  if (window.isDestroyed()) return
-  let response: number
-  try {
-    const result = await dialog.showMessageBox(window, {
-      type: 'warning',
-      buttons: ['Wait', 'Reload window', 'Force quit'],
-      defaultId: 0,
-      cancelId: 0,
-      title: 'Lody is unresponsive',
-      message: 'Lody is not responding.',
-      detail:
-        'You can keep waiting, reload the window (your in-progress edits in this window will be lost), or force-quit the app.'
-    })
-    response = result.response
-  } catch (error) {
-    console.error('[Electron] Failed to show unresponsive dialog', formatUnknownError(error))
-    return
-  }
-  if (response === 1) {
-    requestRendererReload(window)
-    return
-  }
-  if (response === 2) {
-    app.exit(1)
-    return
-  }
-  // User chose "Wait". Electron only fires `unresponsive` on the first stall;
-  // if the window stays stuck after the dialog closes, no follow-up event
-  // re-arms our watchdog. Re-arm here so we ask again after another stall.
-  if (!window.isDestroyed()) {
-    startUnresponsiveWatchdog(window, {
-      timeoutMs: UNRESPONSIVE_DIALOG_DELAY_MS,
-      onTimeout: () => {
-        void showUnresponsiveDialog(window)
-      }
-    })
-  }
+    event.preventDefault()
+    console.warn('[Electron] Blocked main window redirect', { url: event.url })
+  })
 }
 
 function attachMainWindowDiagnostics(window: BrowserWindow, recoveryTarget: ReloadTarget): void {
@@ -243,14 +205,11 @@ function attachMainWindowDiagnostics(window: BrowserWindow, recoveryTarget: Relo
 
   window.on('unresponsive', () => {
     console.error('[Electron] Main window became unresponsive')
-    // The recovery page already shows Reload / Copy buttons of its own; don't
-    // stack a second "unresponsive" dialog on top of it. If recovery itself
-    // hangs the user can close the window from the OS.
     if (isInRecovery(window)) return
     startUnresponsiveWatchdog(window, {
-      timeoutMs: UNRESPONSIVE_DIALOG_DELAY_MS,
+      timeoutMs: UNRESPONSIVE_LOG_DELAY_MS,
       onTimeout: () => {
-        void showUnresponsiveDialog(window)
+        console.error('[Electron] Renderer remains unresponsive')
       }
     })
   })
@@ -363,11 +322,16 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
   setReloadTarget(window, mainTarget)
   attachMainWindowDiagnostics(window, recoveryTarget)
 
-  window.on('ready-to-show', () => {
-    if (shouldMaximizeOnLaunch) {
-      window.maximize()
+  if (shouldMaximizeOnLaunch) {
+    window.once('focus', () => window.maximize())
+  }
+  window.once('ready-to-show', () => {
+    if (window.isDestroyed() || window.isVisible()) return
+    if (options.activate) {
+      window.show()
+    } else {
+      window.showInactive()
     }
-    window.show()
   })
 
   window.webContents.setWindowOpenHandler((details) => {
@@ -391,13 +355,6 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
           MOUNT_WATCHDOG_TIMEOUT_MS,
           'ms — the boot may be stuck.'
         )
-        if (is.dev && !window.isDestroyed()) {
-          try {
-            window.webContents.openDevTools({ mode: 'detach' })
-          } catch (error) {
-            console.warn('[Electron] openDevTools after stuck boot failed', error)
-          }
-        }
       }
     })
   })
@@ -418,6 +375,7 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
 type OpenMainWindowOptions = {
   icon: string
   initialPath?: '/' | '/onboarding'
+  activate?: boolean
 }
 
 export function focusMainWindow(window: BrowserWindow): void {
@@ -432,10 +390,12 @@ export function focusMainWindow(window: BrowserWindow): void {
 }
 
 export function openMainWindow(options: OpenMainWindowOptions): BrowserWindow {
+  const pendingLink = getPendingDeepLink()
   let windowRef: BrowserWindow | null = null
   const window = createMainWindow({
     icon: options.icon,
     initialPath: options.initialPath,
+    activate: options.activate || (pendingLink !== null && isDesktopNavigationLink(pendingLink)),
     onDidFinishLoad: () => {
       const target = windowRef
       const pendingDeepLink = consumePendingDeepLink()
@@ -518,7 +478,7 @@ export function openOrFocusMainWindow(options: OpenMainWindowOptions): BrowserWi
     return mainWindow
   }
 
-  return openMainWindow(options)
+  return openMainWindow({ ...options, activate: true })
 }
 
 const AUX_WINDOW_PATH_MAX_LENGTH = 512

@@ -12,35 +12,20 @@ export type WindowBadge = {
   waiting: number
 }
 
-export type AggregatedBadge = {
-  unread: number
-  waiting: number
-  /** True iff at least one window has any waiting-permission count. */
-  bounce: boolean
-}
-
 const ZERO_BADGE: WindowBadge = { unread: 0, waiting: 0 }
 
-/**
- * Pure aggregator. Sums unread and waiting counts across all windows. We sum
- * (rather than max) so multi-window setups across workspaces accumulate
- * correctly: two windows with 3 unread in workspace A + 2 unread in workspace
- * B should surface "5 things to read" on the dock.
- *
- * `bounce` is purely a signal — the caller decides whether to translate it
- * into a real dock bounce, and only on rising edge.
- */
-export function aggregateBadges(badges: Iterable<WindowBadge>): AggregatedBadge {
+/** Sum unread and waiting counts across all windows. */
+export function aggregateBadges(badges: Iterable<WindowBadge>): WindowBadge {
   let unread = 0
   let waiting = 0
   for (const b of badges) {
     unread += b.unread
     waiting += b.waiting
   }
-  return { unread, waiting, bounce: waiting > 0 }
+  return { unread, waiting }
 }
 
-export function badgeTotalCount(b: AggregatedBadge): number {
+export function badgeTotalCount(b: WindowBadge): number {
   return b.unread + b.waiting
 }
 
@@ -54,7 +39,7 @@ export function parseWindowBadge(raw: unknown): WindowBadge | undefined {
   return { unread, waiting }
 }
 
-type DockApi = Pick<NonNullable<typeof app.dock>, 'setBadge' | 'bounce'>
+type DockApi = Pick<NonNullable<typeof app.dock>, 'setBadge'>
 type AppApi = Pick<typeof app, 'setBadgeCount'>
 type Platform = NodeJS.Platform
 
@@ -67,7 +52,7 @@ type WindowBadgeServiceOptions = {
 
 export class WindowBadgeService {
   private readonly badges = new Map<number, WindowBadge>()
-  private last: AggregatedBadge = { unread: 0, waiting: 0, bounce: false }
+  private last: WindowBadge = ZERO_BADGE
   private readonly platform: Platform
   private readonly getDock: () => DockApi | undefined
   private readonly getApp: () => AppApi
@@ -92,30 +77,28 @@ export class WindowBadgeService {
   /** Force-clear all state and the OS badge. Use on quit. */
   reset(): void {
     this.badges.clear()
-    this.last = { unread: 0, waiting: 0, bounce: false }
-    this.write(this.last, false)
+    this.last = ZERO_BADGE
+    this.write(this.last)
   }
 
   /** Visible for tests. */
-  getAggregated(): AggregatedBadge {
+  getAggregated(): WindowBadge {
     return this.last
   }
 
   private apply(): void {
     const next = aggregateBadges(this.badges.values())
-    const shouldBounce = next.bounce && !this.last.bounce
     this.last = next
-    this.write(next, shouldBounce)
+    this.write(next)
   }
 
-  private write(next: AggregatedBadge, bounce: boolean): void {
+  private write(next: WindowBadge): void {
     const total = badgeTotalCount(next)
     if (this.platform === 'darwin') {
       const dock = this.getDock()
       if (!dock) return
       try {
         dock.setBadge(total > 0 ? String(total) : '')
-        if (bounce) dock.bounce('informational')
       } catch (error) {
         console.warn('[WindowBadgeService] failed to update dock badge', error)
       }
