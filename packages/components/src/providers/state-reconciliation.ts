@@ -11,12 +11,12 @@ export function startStateReconciliation({
   repo,
   canReconcile,
   getSessionHistories,
-  refreshStalePresence,
+  refreshPresence,
 }: {
   repo: LoroRepo;
   canReconcile: () => boolean;
   getSessionHistories: () => ReadonlyMap<string, () => HistorySummary>;
-  refreshStalePresence?: () => void;
+  refreshPresence?: () => void;
 }) {
   const lifetime = new AbortController();
   let inFlight = false;
@@ -60,7 +60,7 @@ export function startStateReconciliation({
     });
 
     try {
-      if (trigger === 'interval') refreshStalePresence?.();
+      refreshPresence?.();
       const report = await repo.sync({
         scope: 'full',
         docIds: [...histories.keys()],
@@ -74,6 +74,9 @@ export function startStateReconciliation({
           : RECONCILE_INTERVAL_MS * 2;
     } catch {
       delay = RECONCILE_INTERVAL_MS * 2;
+      if (!lifetime.signal.aborted) {
+        console.debug('Session state reconciliation incomplete', { trigger });
+      }
     } finally {
       watch.unsubscribe();
       inFlight = false;

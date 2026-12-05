@@ -1583,21 +1583,21 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           ? { connectTimeoutMs: SELF_HOSTED_STREAMS_CONNECT_TIMEOUT_MS }
           : undefined,
       });
-      // Pre-warm the shared RPC response dispatcher (create/join of the
-      // response stream) so the first machine RPC of the session doesn't pay
-      // those round-trips on its critical path. This is RPC-only: it never
-      // attaches a durable StreamsTransportAdapter to the renderer repo.
-      const warmClient = jsonStreamClient;
-      void (async () => {
-        try {
-          await getMachineRpcResponseDispatcher(warmClient).start();
-        } catch (error) {
-          console.warn('Failed to pre-warm machine RPC response dispatcher', {
-            workspaceId,
-            error,
-          });
-        }
-      })();
+      // Self-hosted Web can share one HTTP/1.1 connection pool across every
+      // stream. Keep the response stream lazy so idle RPC cannot block sync.
+      if (electronLocalDataPlane || !isSelfHostedAppPlatform()) {
+        const warmClient = jsonStreamClient;
+        void (async () => {
+          try {
+            await getMachineRpcResponseDispatcher(warmClient).start();
+          } catch (error) {
+            console.warn('Failed to pre-warm machine RPC response dispatcher', {
+              workspaceId,
+              error,
+            });
+          }
+        })();
+      }
     }
     return jsonStreamClient;
   };
@@ -3670,7 +3670,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
    * Create a session store that can read local data immediately (offline-first).
    * Remote sync is deferred until transport is ready (workspaceId is set).
    */
-  const sessionHistories = new Map<string, () => { count: number; lastId: string | undefined }>();
+  const observedSessionHistories = new Map<
+    string,
+    () => { count: number; lastId: string | undefined }
+  >();
   const createSessionStore = async (sessionId: SessionId): Promise<SessionDocStore> => {
     const roomId = getSessionRoomId(sessionId);
 
@@ -3688,10 +3691,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       debug: false,
     });
 
-    sessionHistories.set(roomId, () => {
+    const readHistory = () => {
       const { history } = mirror.getState();
       return { count: history.length, lastId: history.at(-1)?.id };
-    });
+    };
     const syncTracker = createTrackedRoomSyncTracker(roomId);
     // Track subscription for cleanup
     let roomSub: Awaited<ReturnType<typeof persistedDoc.joinRoom>> | null = null;
@@ -3790,6 +3793,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         return () => {};
       }
       syncLeaseCount += 1;
+      observedSessionHistories.set(roomId, readHistory);
       startSync();
       let released = false;
       return () => {
@@ -3801,6 +3805,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         if (syncLeaseCount > 0 || disposed) {
           return;
         }
+        observedSessionHistories.delete(roomId);
         clearSyncReleaseTimer();
         syncReleaseTimer = setTimeout(stopSyncNow, SESSION_ROOM_SYNC_RELEASE_DELAY_MS);
       };
@@ -3827,7 +3832,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       subscribe: (listener) => mirror.subscribe(listener),
       dispose: () => {
         disposed = true;
-        sessionHistories.delete(roomId);
+        observedSessionHistories.delete(roomId);
         stopSyncNow();
         syncTracker.dispose();
         mirror.dispose();
@@ -4553,11 +4558,8 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   stateReconciliation = startStateReconciliation({
     repo,
     canReconcile: () => transportAttached && !disposePromise && isBrowserOnline(),
-    getSessionHistories: () =>
-      new Map([...sessionHistories].filter(([roomId]) => roomSyncRegistry.isJoined(roomId))),
-    refreshStalePresence: () => {
-      if (presenceTransport.shouldRestartOnExternalWake()) triggerReconnect('visibility-wake');
-    },
+    getSessionHistories: () => new Map(observedSessionHistories),
+    refreshPresence: () => presenceTransport.refreshSnapshot(),
   });
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
