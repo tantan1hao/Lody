@@ -14,9 +14,10 @@ import { createStore, Provider } from 'jotai';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import zhCN from '../../../locales/zh_CN.json';
 import { currentWorkspaceSlugAtom } from '../src/atoms';
+import { lodyControlConnectionStateAtom, workspaceMetaReadyAtom } from '../src/atoms/control-connection';
 import { machineMetaCacheAtom } from '../src/atoms/doc-meta';
 import { MobileHomeDashboard } from '../src/components/mobile/mobile-home-dashboard';
 import { buildHomeGlance, MobileHomeFeed } from '../src/components/mobile/mobile-home-glance';
@@ -468,7 +469,12 @@ describe('production home opens the supervisor route', () => {
   });
   const authClient = createLodyAuthClient();
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('loads the production home and the real router, then each glance row opens jiangong', async () => {
+    vi.setSystemTime(NOW);
     const history = createMemoryHistory({ initialEntries: ['/local'] });
     const rootRoute = createRootRoute();
     const workspaceRoute = createRoute({
@@ -486,6 +492,8 @@ describe('production home opens the supervisor route', () => {
     });
     const store = createStore();
     store.set(currentWorkspaceSlugAtom, 'local');
+    store.set(lodyControlConnectionStateAtom, 'online');
+    store.set(workspaceMetaReadyAtom, true);
     store.set(machineMetaCacheAtom, {
       mac: {
         id: 'mac',
@@ -533,19 +541,22 @@ describe('production home opens the supervisor route', () => {
         </PlatformContext.Provider>
       </Provider>
     );
-    await view.render();
-    expect(view.host.querySelectorAll('[data-home-glance-row]')).toHaveLength(3);
-    for (const id of ['decide', 'run', 'miss'] as const) {
-      await act(async () => {
-        await router.navigate({ to: '/$workspaceName', params: { workspaceName: 'local' } });
-      });
-      expect(router.state.location.pathname).toBe('/local');
-      await act(async () => {
-        view.host.querySelector<HTMLButtonElement>(`[data-home-glance-row="${id}"]`)!.click();
-      });
-      expect(router.state.location.pathname).toBe('/local/jiangong');
-      expect(router.state.location.search).toEqual({ glance: id });
+    try {
+      await view.render();
+      expect(view.host.querySelectorAll('[data-home-glance-row]')).toHaveLength(3);
+      for (const id of ['decide', 'run', 'miss'] as const) {
+        await act(async () => {
+          await router.navigate({ to: '/$workspaceName', params: { workspaceName: 'local' } });
+        });
+        expect(router.state.location.pathname).toBe('/local');
+        await act(async () => {
+          view.host.querySelector<HTMLButtonElement>(`[data-home-glance-row="${id}"]`)!.click();
+        });
+        expect(router.state.location.pathname).toBe('/local/jiangong');
+        expect(router.state.location.search).toEqual({ glance: id });
+      }
+    } finally {
+      await view.unmount();
     }
-    await view.unmount();
   });
 });

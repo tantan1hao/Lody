@@ -379,22 +379,20 @@ describe('resolveBuiltinACPSetting', () => {
 
   it('prefers cursor-agent when present, else ~/.local/bin/agent', async () => {
     const home = await mkdtemp(join(tmpdir(), 'lody-cursor-cli-'));
-    const pathDir = join(home, 'bin');
+    const pathDir = join(home, 'custom-path');
     const officialDir = join(home, '.local', 'bin');
+    const missingPath = join(home, 'missing');
+    const missingEnv = { PATH: missingPath, Path: missingPath };
     await mkdir(pathDir, { recursive: true });
     await mkdir(officialDir, { recursive: true });
     await writeFile(join(pathDir, 'cursor-agent'), '');
     await writeFile(join(officialDir, 'agent'), '');
     try {
-      expect(
-        resolveCursorAcpCommand({ PATH: pathDir, Path: pathDir }, home)
-      ).toBe(join(pathDir, 'cursor-agent'));
-      expect(resolveCursorAcpCommand({ PATH: '/missing', Path: '/missing' }, home)).toBe(
-        join(officialDir, 'agent')
+      expect(resolveCursorAcpCommand({ PATH: pathDir, Path: pathDir }, home)).toBe(
+        join(pathDir, 'cursor-agent')
       );
-      expect(resolveCursorAcpCommand({ PATH: '/missing', Path: '/missing' }, join(home, 'empty'))).toBe(
-        'cursor-agent'
-      );
+      expect(resolveCursorAcpCommand(missingEnv, home)).toBe(join(officialDir, 'agent'));
+      expect(resolveCursorAcpCommand(missingEnv, join(home, 'empty'))).toBe('cursor-agent');
     } finally {
       await rm(home, { recursive: true, force: true });
     }

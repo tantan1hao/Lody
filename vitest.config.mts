@@ -6,6 +6,7 @@ export default defineConfig({
   resolve: { alias: { '@': new URL('./packages/components/src', import.meta.url).pathname } },
   test: {
     ...components.test,
+    projects: undefined,
     include: [
       'src/mobile/**/*.test.tsx',
       'packages/components/src/components/mobile/**/*.test.tsx',

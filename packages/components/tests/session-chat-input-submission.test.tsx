@@ -255,9 +255,11 @@ describe('SessionChatInputArea submission feedback', () => {
     });
 
     expect(container.querySelector('textarea')?.value).toBe('preserved draft');
+    const sendButton = container.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
+    expect(sendButton?.disabled).toBe(false);
 
     await act(async () => {
-      container?.querySelector('button')?.click();
+      sendButton?.click();
       await Promise.resolve();
     });
 
@@ -346,9 +348,11 @@ describe('SessionChatInputArea submission feedback', () => {
     expect(document.activeElement).toBe(textarea);
 
     acceptance = deferredBoolean();
+    const sendButton = container.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
+    expect(sendButton?.disabled).toBe(false);
 
     await act(async () => {
-      container?.querySelector('button')?.click();
+      sendButton?.click();
       await Promise.resolve();
     });
 

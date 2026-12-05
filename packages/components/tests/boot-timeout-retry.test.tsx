@@ -3,8 +3,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -18,11 +19,23 @@ let navigations = 0;
 let assetRequests = 0;
 const pending = new Set<ServerResponse>();
 const web = new URL('../../../apps/web-oss/', import.meta.url);
-let dist: string;
+const buildTimeoutMs = 300_000;
+let ownedDist: string | undefined;
 
 beforeAll(async () => {
-  dist = await mkdtemp(join(tmpdir(), 'lody-boot-test-'));
-  await promisify(execFile)('pnpm', ['exec', 'vite', 'build', '--outDir', dist], { cwd: web });
+  const prebuiltDist = process.env.LODY_BOOT_TEST_DIST;
+  const dist = prebuiltDist
+    ? resolve(prebuiltDist)
+    : (ownedDist = await mkdtemp(join(tmpdir(), 'lody-boot-test-')));
+  if (ownedDist) {
+    const vitePackage = createRequire(web).resolve('vite/package.json');
+    const vite = join(dirname(vitePackage), 'bin', 'vite.js');
+    await promisify(execFile)(
+      process.execPath,
+      [vite, 'build', '--outDir', dist, '--logLevel', 'warn'],
+      { cwd: web, timeout: buildTimeoutMs },
+    );
+  }
   const html = await readFile(join(dist, 'index.html'), 'utf8');
   const appPath = html.match(/\bimport\("(?<path>\/assets\/[^"]+\.js)"\)/)?.groups?.path;
   if (!appPath) throw new Error('Missing application module in production HTML');
@@ -84,15 +97,15 @@ beforeAll(async () => {
   if (typeof address !== 'object' || !address) throw new Error('Missing test server address');
   origin = `http://127.0.0.1:${address.port}`;
   browser = await chromium.launch(
-    existsSync(chromium.executablePath()) ? {} : { channel: 'chrome' },
+    { headless: true, channel: existsSync(chromium.executablePath()) ? undefined : 'chrome' },
   );
-}, 240_000);
+}, buildTimeoutMs + 60_000);
 
 afterAll(async () => {
   await browser?.close();
   server?.closeAllConnections();
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (dist) await rm(dist, { recursive: true, force: true });
+  if (ownedDist) await rm(ownedDist, { recursive: true, force: true });
 });
 
 beforeEach(async () => {
@@ -111,6 +124,7 @@ afterEach(async () => {
 
 async function openWithPendingScript() {
   asset = 'pending';
+  await page.clock.pauseAt(Date.now() + 60_000);
   await page.goto(origin, { waitUntil: 'commit' });
   await expect.poll(() => assetRequests).toBe(1);
   await page.clock.fastForward(20_000);
@@ -121,7 +135,7 @@ async function appMounted() {
   expect(await page.getByRole('button', { name: '重试' }).count()).toBe(0);
 }
 
-describe('Web OSS startup', { timeout: 12_000 }, () => {
+describe.sequential('Web OSS startup', { timeout: 12_000 }, () => {
   it('shows the pending script and elapsed time after twenty seconds', async () => {
     await openWithPendingScript();
     expect(await page.getByRole('alert').innerText({ timeout: 1500 })).toMatch(/脚本还没下完.*已等 20 秒/s);
@@ -137,6 +151,7 @@ describe('Web OSS startup', { timeout: 12_000 }, () => {
 
   it('reloads the document after timeout and opens the app on success', async () => {
     await openWithPendingScript();
+    await page.clock.resume();
     asset = 'ready';
     await page.getByRole('button', { name: '重试' }).click({ timeout: 1500 });
     await appMounted();

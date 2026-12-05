@@ -253,9 +253,8 @@ export function isCodexResetWatchExpired(
 }
 
 /**
- * The forecast tracks OpenAI's own Codex subscription limits, so it is shown on
- * exactly the providers whose subscription usage Lody already reports: a
- * built-in Codex provider with no custom key or third-party brand behind it.
+ * The forecast tracks OpenAI's own Codex subscription limits and applies to
+ * built-in Codex providers without a custom environment or third-party brand.
  */
 export function canShowCodexResetForecast({
   cliType,
@@ -266,7 +265,12 @@ export function canShowCodexResetForecast({
   agentType: string;
   config?: Pick<AgentConfigMeta, 'brandId' | 'env'> | null;
 }): boolean {
-  return agentType === 'codex' && canShowSubscriptionRateLimits({ cliType, agentType, config });
+  return (
+    cliType === 'builtin' &&
+    agentType === 'codex' &&
+    (!config || Object.keys(config.env).length === 0) &&
+    canShowSubscriptionRateLimits({ cliType, agentType, config })
+  );
 }
 
 export type CodexResetStatusFetchResult = {

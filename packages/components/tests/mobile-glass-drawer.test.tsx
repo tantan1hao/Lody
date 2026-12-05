@@ -653,8 +653,7 @@ describe('mobile glass drawer', () => {
           }
         }
       }
-    },
-    30_000
+    }
   );
 
   it('turns glass off when power save, support, or transparency preferences disallow it', () => {

@@ -242,6 +242,7 @@ vi.mock('../src/providers/workspace-presence-transport', () => ({
       };
     });
     needsReconnect = vi.fn(() => false);
+    refreshSnapshot = vi.fn();
     shouldRestartOnExternalWake = mocks.presenceShouldRestartOnExternalWake;
   },
 }));

@@ -312,9 +312,9 @@ still requires HTTPS.
   panel — and a lapsed TTL revalidates with `If-None-Match`, so the usual outcome is
   a 304. `data` survives a revalidation, which is what gives stale-while-revalidate
   for free — never blank it on refresh. Gate every entry point on
-  `canShowCodexResetForecast` (built-in Codex with no custom key/brand, matching
-  `canShowSubscriptionRateLimits`); a disabled entry makes no request at all. The
-  provider row always shows the entry; the usage-popover row appears only while a
+  `canShowCodexResetForecast` (built-in Codex without custom environment or brand,
+  and eligible under `canShowSubscriptionRateLimits`). A disabled entry makes no request.
+  The provider row always shows the entry; the usage-popover row appears only while a
   watch is live. There is deliberately NO always-visible composer band: it would
   have to load in the background to know whether to render. That popover row must
   NOT own the dialog — opening a Radix Dialog from inside a Popover dismisses the

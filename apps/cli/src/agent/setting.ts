@@ -202,7 +202,7 @@ export function resolveCursorAcpCommand(
   env: NodeJS.ProcessEnv = process.env,
   homeDir = homedir()
 ): string {
-  const withDefaults = withDefaultAcpPathEntries(env, CURSOR_REGISTRY_AGENT_ID);
+  const withDefaults = withDefaultAcpPathEntries(env, CURSOR_REGISTRY_AGENT_ID, homeDir);
   const pathKey = getPathEnvKey(withDefaults);
   const legacy = lookPath(CURSOR_LEGACY_CLI, withDefaults[pathKey] ?? '');
   if (legacy) {
@@ -636,9 +636,10 @@ export function getDefaultAcpPathEntries(homeDir = homedir(), agentType?: string
 
 export function withDefaultAcpPathEntries(
   env: NodeJS.ProcessEnv,
-  agentType?: string
+  agentType?: string,
+  homeDir = homedir()
 ): NodeJS.ProcessEnv {
-  const defaultEntries = getDefaultAcpPathEntries(homedir(), agentType);
+  const defaultEntries = getDefaultAcpPathEntries(homeDir, agentType);
   if (defaultEntries.length === 0) {
     return env;
   }

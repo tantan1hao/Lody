@@ -128,6 +128,7 @@ function missingRunFileOptions() {
 describe('command runtime helpers', () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     await Promise.all(
       servers.splice(0).map(
         (server) =>
@@ -359,6 +360,7 @@ describe('command runtime helpers', () => {
   });
 
   it('rejects when workspace metadata writes are not confirmed synced', async () => {
+    vi.stubEnv('LODY_PLATFORM', 'self-hosted');
     const manager = {
       waitUntilMetaSynced: vi.fn(async () => false),
     };
@@ -372,6 +374,7 @@ describe('command runtime helpers', () => {
   });
 
   it('passes when workspace metadata writes are confirmed synced', async () => {
+    vi.stubEnv('LODY_PLATFORM', 'self-hosted');
     const manager = {
       waitUntilMetaSynced: vi.fn(async () => true),
     };
@@ -382,6 +385,7 @@ describe('command runtime helpers', () => {
   });
 
   it('adds an explicit offline hint when read metadata sync fails', async () => {
+    vi.stubEnv('LODY_PLATFORM', 'self-hosted');
     const syncError = new Error('sync failed');
     const manager = {
       syncMetaOrThrow: vi.fn(async () => {
