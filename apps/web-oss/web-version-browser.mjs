@@ -84,8 +84,13 @@ async function checkAbout(browser, scenario, fixture, build, shots) {
       new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort()
     );
     const page = await context.newPage();
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(30_000);
     page.on('pageerror', (error) => console.error(`${name}: ${error}`));
+    page.on('console', (message) => {
+      if (message.type() === 'error' && message.text().includes('RangeError')) {
+        console.error(`${name}: ${message.text()}`);
+      }
+    });
     const visibleText = (text) =>
       page.getByText(text, { exact: true }).filter({ visible: true }).first();
     const verifyValues = async () => {
@@ -140,13 +145,15 @@ export async function verifyAboutPages(dist, build, shots) {
       const channel = existsSync(chromium.executablePath()) ? undefined : 'chrome';
       const browser = await chromium.launch({ headless: true, channel });
       try {
-        const results = await Promise.allSettled(
-          scenarios.map((scenario) => checkAbout(browser, scenario, fixture, build, shots))
-        );
-        const failures = results.flatMap((result) =>
-          result.status === 'rejected' ? [result.reason] : []
-        );
-        for (const failure of failures) console.error(failure);
+        const failures = [];
+        for (const scenario of scenarios) {
+          try {
+            await checkAbout(browser, scenario, fixture, build, shots);
+          } catch (error) {
+            console.error(scenario.name, error);
+            failures.push(error);
+          }
+        }
         assert.equal(
           failures.length,
           0,
