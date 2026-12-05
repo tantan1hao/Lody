@@ -13,11 +13,13 @@ export function startStateReconciliation({
   canReconcile,
   getSessionHistories,
   refreshPresence,
+  withReconnectConnection,
 }: {
   repo: LoroRepo;
   canReconcile: () => boolean;
   getSessionHistories: () => ReadonlyMap<string, () => HistorySummary>;
   refreshPresence?: () => void;
+  withReconnectConnection?: (sync: () => Promise<void>) => Promise<void>;
 }) {
   const lifetime = new AbortController();
   let inFlight = false;
@@ -60,12 +62,11 @@ export function startStateReconciliation({
       }
     });
 
-    try {
-      refreshPresence?.();
+    const incomplete: Array<{ scope: 'meta' | 'doc'; reason: string }> = [];
+    const sync = async () => {
       const docIds = [...histories.keys()];
       const lanes =
         trigger === 'reconnect' ? (['doc', 'meta'] as const) : (['meta', 'doc'] as const);
-      const incomplete: Array<{ scope: 'meta' | 'doc'; reason: string }> = [];
       for (const scope of lanes) {
         if (lifetime.signal.aborted) break;
         if (scope === 'doc' && docIds.length === 0) continue;
@@ -91,6 +92,15 @@ export function startStateReconciliation({
                 : 'sync-error',
           });
         }
+      }
+    };
+
+    try {
+      if (trigger === 'reconnect' && withReconnectConnection) {
+        await withReconnectConnection(sync);
+      } else {
+        refreshPresence?.();
+        await sync();
       }
       delay =
         incomplete.length === 0 && Date.now() - startedAt < 3_000
@@ -136,7 +146,7 @@ export function startStateReconciliation({
   schedule();
 
   return {
-    afterReconnect: () => void reconcile('reconnect'),
+    afterReconnect: () => reconcile('reconnect'),
     dispose: () => {
       lifetime.abort();
       clearTimeout(timer);

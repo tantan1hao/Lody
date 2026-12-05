@@ -2700,8 +2700,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   let archivePresencePause: Promise<void> | undefined;
   let pendingArchiveConfirmations = 0;
   let disposingRuntime = false;
+  let presencePausedForReconciliation = false;
+
   const startPresenceTransport = () => {
-    if (pendingArchiveConfirmations > 0 || disposingRuntime) return;
+    if (pendingArchiveConfirmations > 0 || disposingRuntime || presencePausedForReconciliation) return;
     if (!streamsTokenProvider) {
       console.warn(
         'createWorkspaceRuntime: cannot start presence transport without token provider',
@@ -4569,6 +4571,23 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     canReconcile: () => transportAttached && !disposePromise && isBrowserOnline(),
     getSessionHistories: () => new Map(observedSessionHistories),
     refreshPresence: () => presenceTransport.refreshSnapshot(),
+    withReconnectConnection: isSelfHostedAppPlatform()
+      ? async (sync) => {
+          // Same-origin SSE can occupy every HTTP/1.1 connection, including
+          // sockets left open across a network change. Free slots for the
+          // finite replay reads before reconnecting ephemeral streams.
+          presencePausedForReconciliation = true;
+          try {
+            await Promise.all([presenceTransport.stop(), machineMonitorTransport.stop()]);
+            await sync();
+          } finally {
+            presencePausedForReconciliation = false;
+            if (!disposePromise && transportAttached && streamsTokenProvider && isBrowserOnline()) {
+              startPresenceTransport();
+            }
+          }
+        }
+      : undefined,
   });
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
