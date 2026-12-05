@@ -316,7 +316,7 @@ function OpenComment({
           {onCollapse ? (
             <button
               type="button"
-              aria-label={t('comments.collapseAction')}
+              aria-label={t('comments.collapseAction', 'Collapse comment')}
               className="-mr-1 -mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-popover-foreground"
               onClick={(event) => {
                 event.stopPropagation();
@@ -390,6 +390,7 @@ type CollapsedCommentProps = {
 
 function CollapsedComment({ comment, viewport, resolvedAnchor, onOpen }: CollapsedCommentProps) {
   const { t } = useTranslation();
+  const author = comment.authorName ?? t('comments.reviewer', 'reviewer');
   const pin = getPinPosition(comment, viewport, resolvedAnchor);
   // Decide which corner the peek expands from so it stays inside the viewport.
   // We anchor the transform-origin to the corner closest to the dot, which
@@ -419,7 +420,8 @@ function CollapsedComment({ comment, viewport, resolvedAnchor, onOpen }: Collaps
       <button
         type="button"
         aria-label={t('comments.collapsedBy', {
-          author: comment.authorName ?? t('comments.reviewer'),
+          author,
+          defaultValue: `Collapsed comment by ${author}`,
         })}
         className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer p-2 outline-hidden"
         onClick={(event) => {

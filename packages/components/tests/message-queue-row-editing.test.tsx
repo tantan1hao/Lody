@@ -187,12 +187,19 @@ describe('queued message editing commits', () => {
   });
 
   it('shows 立即发送 on the queue head even when no assistant turn is in flight', async () => {
+    await initI18n('zh_CN');
     const view = await renderQueue({ showSteerAction: true });
     const sendNow = [...view.querySelectorAll('button')].find((button) =>
       button.textContent?.includes('立即发送')
     );
     expect(sendNow).toBeTruthy();
     expect(sendNow?.getAttribute('aria-label')).toBe('立即发送');
+
+    await act(async () => {
+      await initI18n('en');
+    });
+    expect(sendNow?.textContent).toContain('Send now');
+    expect(sendNow?.getAttribute('aria-label')).toBe('Send now');
   });
 
   it('reverts instead of writing when the text is unchanged', async () => {
