@@ -2640,12 +2640,13 @@ export function JiangongView() {
               groups={allGroups}
               attention={attention}
               additionalAttention={needsYouBrainTasks.length}
+              freshLedger={staleDays ? null : brainLane}
               now={now}
               onProject={setSelectedProject}
               onAttention={() => setNeedsYouOnly(true)}
               onSession={openSession}
             />
-            {brainLane}
+            {staleDays ? brainLane : null}
           </div>
           {!isMobile ? archiveDrawer : null}
         </div>

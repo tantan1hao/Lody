@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WfHoldInfo } from '@lody/shared';
@@ -57,6 +58,7 @@ export function JiangongBoardSummary({
   groups,
   attention,
   additionalAttention,
+  freshLedger,
   now,
   onProject,
   onAttention,
@@ -65,6 +67,7 @@ export function JiangongBoardSummary({
   groups: SummaryProject[];
   attention: ReadonlySet<string>;
   additionalAttention: number;
+  freshLedger?: ReactNode;
   now: Date;
   onProject: (project: string) => void;
   onAttention: () => void;
@@ -221,6 +224,7 @@ export function JiangongBoardSummary({
           );
         })}
       </div>
+      {freshLedger}
       <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/70 bg-card">
         {rows.map((row) => (
           <li

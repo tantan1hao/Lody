@@ -128,6 +128,16 @@ function button(label: string, within: ParentNode = container) {
   return found!;
 }
 
+function attentionOverview(count: number) {
+  const overview = container.querySelector('[data-jg-overview]');
+  expect(overview).not.toBeNull();
+  const control = Array.from(overview!.querySelectorAll('button')).find(
+    (item) => item.querySelector('span')?.textContent === '要你处理'
+  );
+  expect(control?.querySelector('strong')?.textContent).toBe(String(count));
+  return control!;
+}
+
 async function click(target: HTMLElement) {
   await act(async () => target.click());
 }
@@ -180,16 +190,15 @@ for (const view of ['desktop', 'mobile'] as const) {
 
   it(`counts only unresolved attention when the ledger is stale (${view})`, async () => {
     await render(view);
-    expect(container.textContent).toMatch(/1 要你看/);
-    expect(container.textContent).not.toMatch(/[2-9] 要你看/);
+    attentionOverview(1);
     await click(button('主脑台账 4 天没更新'));
-    expect(container.textContent).toMatch(/1 要你看/);
+    attentionOverview(1);
   });
 
   it(`filters to fresh brain decisions and unresolved WF cards after archiving (${view})`, async () => {
     await render(view, true);
     await click(button('归档已结束'));
-    await click(button('2 要你看'));
+    await click(attentionOverview(2));
     expect(container.textContent).toContain('主脑待定事项');
     expect(container.textContent).not.toContain('主脑旧完成事项');
     expect(row('unresolved')).not.toBeNull();
