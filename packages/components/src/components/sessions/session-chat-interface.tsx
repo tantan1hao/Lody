@@ -151,6 +151,7 @@ import { currentWorkspaceSlugAtom } from '@/atoms';
 import { taskIndexRowsAtom } from '@/atoms/tasks';
 import { tasksFeatureEnabledAtom } from '@/atoms/settings';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
+import { failedSessionSendsAtom, getRpcDeliveredTurnKey } from '@/atoms/session-dispatch-delivery';
 import { browserOnlineAtom } from '@/atoms/control-connection';
 import {
   docMetaCacheReadyAtom,
@@ -183,7 +184,7 @@ import SessionChatStream, {
   type MessageFileDiffEntriesByTurn,
   type SessionChatStreamHandle,
 } from '../ai-gui';
-import { MessageSendStatusContext } from '../ai-gui/message-send-status-context';
+import { MessageSendStatusProvider } from '../ai-gui/message-send-status-context';
 import { format, formatDistanceToNow } from 'date-fns';
 import type { Locale } from 'date-fns';
 import { enUS, zhCN } from 'date-fns/locale';
@@ -2273,6 +2274,7 @@ export const SessionChatInterface = memo(
       markSessionRead,
       requestSessionCancel,
       requestSessionDispatch,
+      retrySessionDispatch,
       requestSessionSteer,
       resolvePendingSessionSteer,
       touchSessionActivity,
@@ -2330,6 +2332,16 @@ export const SessionChatInterface = memo(
     });
 
     const [sendingMessageIds, setSendingMessageIds] = useState<ReadonlySet<string>>(new Set());
+    const failedSessionSends = useAtomValue(failedSessionSendsAtom);
+    const setFailedSessionSends = useSetAtom(failedSessionSendsAtom);
+    const retryFailedSend = useCallback(
+      async (userTurnId: string) => {
+        if (session.machineId && !session.isArchived) {
+          await retrySessionDispatch(session.id, userTurnId, session.machineId);
+        }
+      },
+      [retrySessionDispatch, session.id, session.isArchived, session.machineId]
+    );
     const [dismissedProposedPlanDecisionKeys, setDismissedProposedPlanDecisionKeys] = useState<
       ReadonlySet<string>
     >(new Set());
@@ -2755,10 +2767,12 @@ export const SessionChatInterface = memo(
     // "Starting…" showing forever, reading as a stuck-busy agent. Anchoring on
     // the durable timestamp (not mount time) makes a stalled turn report its
     // full age immediately after a reload instead of restarting the clock.
-    const pendingDispatchAtMs = useMemo(
-      () => resolveUnstartedTrailingDispatchAtMs(sessionHistory),
-      [sessionHistory]
-    );
+    const pendingDispatchAtMs = useMemo(() => {
+      const trailing = sessionHistory.at(-1);
+      return trailing && failedSessionSends[getRpcDeliveredTurnKey(session.id, trailing.id)]
+        ? null
+        : resolveUnstartedTrailingDispatchAtMs(sessionHistory);
+    }, [failedSessionSends, session.id, sessionHistory]);
     const [dispatchNowMs, setDispatchNowMs] = useState(() => getServerNow());
     useEffect(() => {
       if (pendingDispatchAtMs == null) return undefined;
@@ -3838,11 +3852,26 @@ export const SessionChatInterface = memo(
           if (userTurnId) {
             trackMessageSend(userTurnId);
           }
-          if (options?.requestDispatch && userTurnId) {
+          if (
+            options?.requestDispatch &&
+            userTurnId &&
+            (!browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline')
+          ) {
+            const key = getRpcDeliveredTurnKey(session.id, userTurnId);
+            setFailedSessionSends((previous) => ({ ...previous, [key]: 'offline' }));
+            directDispatchInFlightRef.current = false;
+            setInputActionState('ready');
+          } else if (options?.requestDispatch && userTurnId) {
+            const key = getRpcDeliveredTurnKey(session.id, userTurnId);
             void requestSessionDispatch(session.id, userTurnId, {
               inputConfig,
               machineId: session.machineId,
+              delivery: 'track',
             }).catch((err: unknown) => {
+              setFailedSessionSends((previous) => ({
+                ...previous,
+                [key]: previous[key] ?? 'rejected',
+              }));
               console.error('Failed to request session dispatch', err);
               captureSessionEvent('session/message_dispatch_failed', {
                 route: 'direct_dispatch',
@@ -3886,11 +3915,13 @@ export const SessionChatInterface = memo(
       },
       [
         addSessionHistory,
+        browserOnline,
         captureSessionEvent,
         configOptionValues,
         currentUser?.id,
         guardNewBillableTurn,
         guideHistoryEntry,
+        isMachineRemoved,
         knownIssuePrItems,
         mcpSelection.selectedIds,
         repoFullName,
@@ -3903,6 +3934,8 @@ export const SessionChatInterface = memo(
         session.cliType,
         session.id,
         session.machineId,
+        sessionMachineOnlineStatus,
+        setFailedSessionSends,
         session.userId,
         session.sessionKind,
         trackMessageSend,
@@ -6225,7 +6258,7 @@ export const SessionChatInterface = memo(
                       )}
                     >
                       {/* Key forces remount on session change, preventing scroll state bleed between sessions */}
-                      <MessageSendStatusContext.Provider value={sendingMessageIds}>
+                      <MessageSendStatusProvider sendingIds={sendingMessageIds} retry={retryFailedSend}>
                         <SessionChatStream
                           key={session.id}
                           ref={chatStreamRef}
@@ -6274,7 +6307,7 @@ export const SessionChatInterface = memo(
                           suppressStickyAutoScrollRef={suppressStickyAutoScrollRef}
                           outlineOverlayRoot={outlineOverlayRoot}
                         />
-                      </MessageSendStatusContext.Provider>
+                      </MessageSendStatusProvider>
                     </ErrorBoundary>
                     </div>
                     <WfNativeSessionLiveList entries={nativeLiveEntries} />
