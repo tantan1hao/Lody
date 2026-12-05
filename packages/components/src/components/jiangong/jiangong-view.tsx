@@ -1,3 +1,4 @@
+import { resolveWfOwnerCard } from './talk-to-owner';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useRouter } from '@tanstack/react-router';
@@ -292,7 +293,7 @@ function collectCardItems(sessions: SessionMeta[], board: WfCardMeta[] = [], arc
   const boardOnly = new Set<string>();
   for (const session of sessions) {
     if (session.isArchived) continue;
-    const wf = readWf(session);
+    const wf = readWf(session) ?? resolveWfOwnerCard(session, board);
     if (!wf) continue;
     const list = byCard.get(wf.card) ?? [];
     list.push({ session, wf });
@@ -308,7 +309,7 @@ function collectCardItems(sessions: SessionMeta[], board: WfCardMeta[] = [], arc
   // 已归档的会话（比如自动收起的写手）：卡还在看板上时一起挂上，好看清整条路
   const extra = new Map<string, WfSession[]>();
   for (const session of archived) {
-    const wf = readWf(session);
+    const wf = readWf(session) ?? resolveWfOwnerCard(session, board);
     if (!wf || !byCard.has(wf.card) || boardOnly.has(wf.card)) continue;
     if (byCard.get(wf.card)!.some((x) => x.session.id === session.id)) continue;
     const l = extra.get(wf.card) ?? [];

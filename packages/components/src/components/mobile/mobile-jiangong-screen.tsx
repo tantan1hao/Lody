@@ -1,3 +1,4 @@
+import { TalkToOwnerButton } from '../jiangong/talk-to-owner';
 import { useState, type ReactNode } from 'react';
 import { latestWfCards } from './latest-wf-cards';
 
@@ -320,7 +321,7 @@ function JiangongCardFace({
   const when = ageLabel(card, nowMs);
   const queued = card.status.includes('排队');
   return (
-    <article className="mobile-glass-card w-full min-w-0 rounded-2xl border">
+    <article className="mobile-glass-card flex w-full min-w-0 items-center rounded-2xl border">
       <button
         type="button"
         data-session-id={card.sessionId ?? undefined}
@@ -357,6 +358,7 @@ function JiangongCardFace({
           {queued ? <span className="text-sm text-muted-foreground">等空位</span> : null}
         </span>
       </button>
+      <TalkToOwnerButton sessionId={card.sessionId} onOpen={onOpen} />
     </article>
   );
 }
