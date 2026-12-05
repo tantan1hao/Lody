@@ -18,25 +18,7 @@ import { getDownloadPageUrl, getWebsiteUrl } from '@/lib/lody-urls';
 import { developerModeEnabledAtom } from '@/atoms/settings';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { MobileAboutSettings } from '@/components/mobile/mobile-about-settings';
-
-const BUILD_DATE = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : 'development';
-const GIT_COMMIT = typeof __GIT_COMMIT__ !== 'undefined' ? __GIT_COMMIT__ : 'unknown';
-// Build-time linked client version, injected by the web build. Used when there
-// is no Electron updater state (i.e. on the web) so the About panel still shows
-// a version number.
-const APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : null;
-
-function formatBuildDate(isoDate: string): string {
-  if (isoDate === 'development') {
-    return isoDate;
-  }
-  try {
-    return new Date(isoDate).toLocaleString();
-  } catch {
-    return isoDate;
-  }
-}
+import { APP_VERSION, GIT_COMMIT, formatAboutBuildDate } from '@/components/settings/about-build-info';
 
 function UpdateStatusText({
   phase,
@@ -154,7 +136,7 @@ export function AboutSettingsComponent() {
         )}
         <CompactRow label={t('settings.about.buildDate')}>
           <span className="text-sm text-muted-foreground font-mono">
-            {formatBuildDate(BUILD_DATE)}
+            {formatAboutBuildDate(i18n.resolvedLanguage)}
           </span>
         </CompactRow>
         <CompactRow label={t('settings.about.commitHash')}>

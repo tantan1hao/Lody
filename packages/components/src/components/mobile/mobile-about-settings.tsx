@@ -24,28 +24,11 @@ import {
   MobileSettingsSection,
 } from '@/components/mobile/mobile-settings-row';
 
+import { APP_VERSION, GIT_COMMIT, formatAboutBuildDate } from '@/components/settings/about-build-info';
+
 function readNativeAppVersion(): string | null {
   const version = readNativeAppInfo().version;
   return typeof version === 'string' && version.trim().length > 0 ? version : null;
-}
-
-// Build-time linked client version injected by the web build (undefined in the
-// native mobile build, where Capacitor's version takes precedence). Lets the
-// narrow-web About panel — which renders this mobile layout — show a version.
-const APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : null;
-const BUILD_DATE = typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : 'development';
-const GIT_COMMIT = typeof __GIT_COMMIT__ !== 'undefined' ? __GIT_COMMIT__ : 'unknown';
-
-function formatBuildDate(isoDate: string): string {
-  if (isoDate === 'development') {
-    return isoDate;
-  }
-  try {
-    return new Date(isoDate).toLocaleString();
-  } catch {
-    return isoDate;
-  }
 }
 
 function UpdateStatusText({
@@ -191,13 +174,11 @@ export function MobileAboutSettings() {
           ) : null}
           <MobileSettingsRow label={t('settings.about.buildDate')}>
             <span className="font-mono text-[0.85rem] text-muted-foreground">
-              {formatBuildDate(BUILD_DATE)}
+              {formatAboutBuildDate(i18n.resolvedLanguage)}
             </span>
           </MobileSettingsRow>
           {/* The reveal target is the commit row, not the version row: the
-             version row only renders when a version is known (absent on narrow
-             web), which would leave the gesture unreachable exactly where the
-             desktop panel is also unavailable. */}
+             version row only renders when a version is known. */}
           <MobileSettingsRow
             label={t('settings.about.commitHash')}
             onClick={() => setRevealTaps((count) => count + 1)}
