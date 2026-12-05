@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Fragment, type ReactNode } from 'react';
 import { Check, Plus, Users } from 'lucide-react';
 
@@ -51,11 +52,12 @@ export function MobileWorkspaceSwitcherSheet({
   onInviteMembers,
   labels = {},
 }: MobileWorkspaceSwitcherSheetProps) {
+  const { t } = useTranslation();
   const title = labels.title ?? '工作空间';
   const description = labels.description;
-  const workspacesHeading = labels.workspacesHeading ?? 'Workspaces';
-  const createWorkspaceLabel = labels.createWorkspace ?? 'Create Workspace';
-  const inviteMembersLabel = labels.inviteMembers ?? 'Invite members';
+  const workspacesHeading = labels.workspacesHeading ?? t('sidebar.workspacesLabel');
+  const createWorkspaceLabel = labels.createWorkspace ?? t('sidebar.createWorkspaceAction');
+  const inviteMembersLabel = labels.inviteMembers ?? t('sidebar.inviteMembersAction');
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange} repositionInputs={false}>
@@ -145,18 +147,14 @@ export function MobileWorkspaceSwitcherSheet({
 
           {/* Trap a hidden close target for keyboard / accessibility — the
              sheet's primary dismissal is the backdrop tap on vaul. */}
-          <DrawerClose className="sr-only">Close</DrawerClose>
+          <DrawerClose className="sr-only">{t('common.close')}</DrawerClose>
         </div>
       </DrawerContent>
     </Drawer>
   );
 }
 
-function WorkspaceLeadingAvatar({
-  workspace,
-}: {
-  workspace: MobileWorkspaceSwitcherWorkspace;
-}) {
+function WorkspaceLeadingAvatar({ workspace }: { workspace: MobileWorkspaceSwitcherWorkspace }) {
   /* No selection ring on the avatar — letter tiles use hashed hues
      (green/blue/…) and a primary ring clashes hard. Active state is
      shown by the trailing check + row background instead. */

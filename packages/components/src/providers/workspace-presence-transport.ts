@@ -63,9 +63,16 @@ export class WorkspacePresenceTransport extends EphemeralRoomTransport<
   protected readonly warnPrefix = 'createWorkspaceRuntime';
   protected readonly roomLabel = 'presence room';
   private lastSnapshotAtMs: number | null = null;
+  private refreshingSnapshot = false;
   private readonly viewingInstanceId = createViewingInstanceId();
   private viewing: { sessionId: SessionId; userId: string; since: number } | null = null;
   private viewingHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  refreshSnapshot(): void {
+    if (this.getSyncState() !== 'synced' || this.refreshingSnapshot) return;
+    this.refreshingSnapshot = true;
+    this.restartFromLastStart();
+  }
 
   shouldRestartOnExternalWake(nowMs: number = Date.now()): boolean {
     const syncState = this.getSyncState();
@@ -129,7 +136,9 @@ export class WorkspacePresenceTransport extends EphemeralRoomTransport<
 
   protected onStoreChange(store: PresenceStoreLike): void {
     this.lastSnapshotAtMs = Date.now();
-    this.options.onSnapshot?.(parseLodyPresenceStates(store.getAllStates()));
+    if (!this.refreshingSnapshot) {
+      this.options.onSnapshot?.(parseLodyPresenceStates(store.getAllStates()));
+    }
   }
 
   protected override onRoomStarted(store: PresenceStoreLike): void {
@@ -143,6 +152,7 @@ export class WorkspacePresenceTransport extends EphemeralRoomTransport<
   protected override onJoined(store: PresenceStoreLike): void {
     // Local writes may have raced the join; re-assert once the room is live.
     this.writeViewingEntry();
+    this.refreshingSnapshot = false;
     super.onJoined(store);
   }
 
@@ -156,6 +166,7 @@ export class WorkspacePresenceTransport extends EphemeralRoomTransport<
   }
 
   protected override onBeforeStop(): void {
+    this.refreshingSnapshot = false;
     this.lastSnapshotAtMs = null;
     this.options.onSnapshot?.({});
   }

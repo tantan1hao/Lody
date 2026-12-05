@@ -28,6 +28,7 @@ import {
   workspaceMetaReadyAtom,
   runtimeInitializingAtom,
   browserOnlineAtom,
+  lodyConnectionProbeUrlAtom,
 } from '@/atoms/control-connection';
 import { API_BASE_URL } from '@/lib';
 import { getCachedWorkspaceId } from '@/lib/local-storage-cache';
@@ -49,6 +50,7 @@ import { jotaiStore } from '@/lib/utils';
 import { sessionMetaAtomFamily } from '@/atoms/doc-meta';
 import { isElectronRenderer } from '@/lib/electron';
 import { isNativeAppShell } from '@/lib/native-platform';
+import { getSelfHostedConfigUrl } from '@lody/platform';
 import { usePlatform } from '@lody/platform/react';
 import { useVisibleMachineMetas } from '@/hooks/use-visible-machine-metas';
 
@@ -94,6 +96,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   const setWorkspaceMetaReady = useSetAtom(workspaceMetaReadyAtom);
   const setRuntimeInitializing = useSetAtom(runtimeInitializingAtom);
   const setBrowserOnline = useSetAtom(browserOnlineAtom);
+  const setProbeUrl = useSetAtom(lodyConnectionProbeUrlAtom);
   useAtomValue(docMetaSubscriptionAtom);
   useAtomValue(localProbeEffectAtom);
   const clearDocMetaCache = useSetAtom(clearDocMetaCacheAtom);
@@ -425,7 +428,19 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     runtime.setLocalMachineId((localProbeResult?.machineId ?? null) as MachineId | null);
   }, [localProbeAttempted, localProbeResult?.machineId, runtime]);
 
-  // Listen for browser online/offline events and update the browserOnlineAtom
+  const streamsOrigin = platform.sync.selfHostedStreams?.baseUrl;
+  const hasCloudSync = platform.capabilities.has('cloudSync');
+  useEffect(() => {
+    setProbeUrl(
+      streamsOrigin
+        ? getSelfHostedConfigUrl(streamsOrigin)
+        : hasCloudSync && API_BASE_URL
+          ? `${API_BASE_URL}/api/time`
+          : null
+    );
+    return () => setProbeUrl(null);
+  }, [hasCloudSync, setProbeUrl, streamsOrigin]);
+
   useEffect(() => {
     setSessionImageOfficialFetchEnabled(platform.capabilities.has('officialAttachments'));
     return () => {
@@ -482,6 +497,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     };
   }, [runtime]);
 
+  // Listen for browser online/offline events and update the browserOnlineAtom.
   useEffect(() => {
     const handleOnline = () => setBrowserOnline(true);
     const handleOffline = () => setBrowserOnline(false);

@@ -1614,8 +1614,14 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const liveSessionStatuses = useLiveSessionStatuses(liveSessionStatusSessions);
 
   const handleArchiveSession = useCallback(
-    (sessionId: string) => {
-      void archiveSession(sessionId as SessionId);
+    async (sessionId: string) => {
+      try {
+        await archiveSession(sessionId as SessionId);
+      } catch (error) {
+        console.error('Failed to archive conversation', error);
+        toast.error(t('sessions.archiveFailed'));
+        return;
+      }
       if (!workspaceSlug) return;
       if (selectedSessionId !== sessionId) return;
       void router.navigate({
@@ -1623,7 +1629,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         params: { workspaceName: workspaceSlug },
       });
     },
-    [archiveSession, router, selectedSessionId, workspaceSlug]
+    [archiveSession, router, selectedSessionId, t, workspaceSlug]
   );
 
   const handleTogglePinSession = useCallback(
@@ -2779,14 +2785,6 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       connectionOffline: t('chat.mobileHome.connectionBanner.offline', 'Offline'),
       workspaceSyncing: t('sidebar.workspace.syncing', 'Syncing workspace…'),
       filter: filterLabels,
-      searchPlaceholder: t('sidebar.search.placeholder', 'Search chats'),
-      searchAriaLabel: t('sidebar.search.ariaLabel', 'Search chats'),
-      clearSearchAriaLabel: t('sidebar.search.clear', 'Clear search'),
-      searchEmptyTitle: t('sidebar.search.emptyTitle', 'No matching chats'),
-      searchEmptyDescription: t(
-        'sidebar.search.emptyDescription',
-        'Try a title, project, machine, or agent name.'
-      ),
     };
   }, [t, filterLabels]);
 
@@ -3296,6 +3294,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
           ...item,
           title: row.title,
           sectionLabel: label,
+          workflowOwnerSessionId: row.ownerSessionId,
           workflowStatus: key === 'running'
             ? t('sidebar.workflow.round', '第 {{round}} 轮 · {{review}}', {
                 round: row.round,
@@ -3494,6 +3493,14 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         }
         showNewGroup={agentRolesAvailable}
         onSettingsClicked={handleSettingsClicked}
+        onAboutClicked={
+          !isElectron && workspaceSlug
+            ? () => {
+                closeMobileDrawer();
+                openSettings('about');
+              }
+            : undefined
+        }
         onInviteClicked={handleInviteClicked}
         onLinkRepoClicked={handleLinkRepoClicked}
       />

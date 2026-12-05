@@ -12,6 +12,7 @@ import { LanguageProvider } from '../i18n';
 import { Toaster } from '@/ui/sonner';
 import { NotFound } from '@/components/not-found';
 import { TooltipProvider } from '@/ui';
+import { SlowNetworkBanner } from '../components/slow-network-banner';
 import { RuntimeProvider } from '../providers/runtime-provider';
 import { markStartupNavigationForEagerSync } from '../providers/startup-network-idle';
 import { trackDeferredPostHogPageView } from '../lib/deferred-posthog';
@@ -219,6 +220,7 @@ function RootApp() {
               <>
                 <Toaster />
                 <RuntimeProvider>
+                  <SlowNetworkBanner />
                   {/* Location-driven effects and the Outlet boundary subscribe to
                       router state in these two small components, so a navigation
                       no longer re-renders the whole provider stack above. */}

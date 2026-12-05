@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { toIntlLocale } from './intl-locale';
 import { canShowSubscriptionRateLimits } from './session-usage';
 import type { AgentConfigCliType, AgentConfigMeta } from '@lody/shared';
 
@@ -146,8 +147,7 @@ export function formatCodexResetExpiry(
   locale?: string,
   timeZone?: string
 ): string {
-  // i18next uses `zh_CN` in some compositions, while Intl requires `zh-CN`.
-  const intlLocale = locale?.replace(/_/g, '-') || undefined;
+  const intlLocale = toIntlLocale(locale);
 
   const calendarDay = (value: number): number => {
     const parts = new Intl.DateTimeFormat('en-US-u-ca-gregory-nu-latn', {

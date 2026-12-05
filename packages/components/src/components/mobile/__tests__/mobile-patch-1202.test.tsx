@@ -7,10 +7,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { SessionMeta } from '@lody/shared';
+import { SessionIdSchema, type SessionMeta } from '@lody/shared';
 import { MobileJiangongScreen } from '../mobile-jiangong-screen';
 import {
-  drawerSearchPlaceholder,
   mobileGreeting,
   mobileJiangongStatus,
   openMobileChatTab,
@@ -55,24 +54,14 @@ describe('mobile greeting by hour', () => {
   });
 });
 
-describe('mobile drawer search placeholder', () => {
-  it('shows 搜索会话 on the phone drawer', () => {
-    expect(drawerSearchPlaceholder(true, 'Search chats')).toBe('搜索会话');
-  });
-
-  it('keeps the desktop placeholder', () => {
-    expect(drawerSearchPlaceholder(false, 'Search chats')).toBe('Search chats');
-  });
-});
-
 describe('mobile chat tab opens the pinned 主脑 session', () => {
   it('opens 主脑 instead of the conversation list', () => {
     const openSession = vi.fn();
     const showList = vi.fn();
     openMobileChatTab({
       sessions: [
-        session({ id: 'pin', isPinned: true, lastMessageAt: 99 }),
-        session({ id: 'brain', title: '主脑', lastMessageAt: 5 }),
+        session({ id: SessionIdSchema.parse('pin'), isPinned: true, lastMessageAt: 99 }),
+        session({ id: SessionIdSchema.parse('brain'), title: '主脑', lastMessageAt: 5 }),
       ],
       savedSessionId: null,
       openSession,
@@ -86,8 +75,8 @@ describe('mobile chat tab opens the pinned 主脑 session', () => {
     const openSession = vi.fn();
     openMobileChatTab({
       sessions: [
-        session({ id: 'saved', title: '别的标题', lastMessageAt: 1 }),
-        session({ id: 'named', title: '主脑', lastMessageAt: 9 }),
+        session({ id: SessionIdSchema.parse('saved'), title: '别的标题', lastMessageAt: 1 }),
+        session({ id: SessionIdSchema.parse('named'), title: '主脑', lastMessageAt: 9 }),
       ],
       savedSessionId: 'saved',
       openSession,
@@ -100,7 +89,7 @@ describe('mobile chat tab opens the pinned 主脑 session', () => {
     const openSession = vi.fn();
     const showList = vi.fn();
     openMobileChatTab({
-      sessions: [session({ id: 'plain' })],
+      sessions: [session({ id: SessionIdSchema.parse('plain') })],
       savedSessionId: null,
       openSession,
       showList,

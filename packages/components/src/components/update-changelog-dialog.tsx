@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/ui';
+import { toIntlLocale } from '@/lib/intl-locale';
 import { MarkdownRenderer } from '@/components/ai-gui/markdown-renderer';
 
 /**
@@ -20,7 +21,7 @@ function formatReleaseDate(isoDate: string, language: string | undefined): strin
   const parsed = new Date(isoDate);
   if (Number.isNaN(parsed.getTime())) return null;
   try {
-    return new Intl.DateTimeFormat(language === 'zh_CN' ? 'zh-CN' : 'en-US', {
+    return new Intl.DateTimeFormat(toIntlLocale(language) ?? 'en-US', {
       dateStyle: 'medium',
       timeZone: 'UTC',
     }).format(parsed);

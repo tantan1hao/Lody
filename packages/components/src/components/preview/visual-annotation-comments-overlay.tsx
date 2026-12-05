@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { CSSProperties } from 'react';
 import { Check, SendHorizontal, X } from 'lucide-react';
 
@@ -242,6 +243,7 @@ function OpenComment({
   onToggleResolved,
   onSendToChat,
 }: OpenCommentProps) {
+  const { t } = useTranslation();
   const layout = getOpenLayout(comment, viewport, index, resolvedAnchor);
   const isDraft = comment.status === 'completed';
 
@@ -249,7 +251,9 @@ function OpenComment({
     <>
       <button
         type="button"
-        aria-label={`Visual comment by ${comment.authorName ?? 'reviewer'}`}
+        aria-label={t('comments.visualBy', {
+          author: comment.authorName ?? t('comments.reviewer'),
+        })}
         className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer p-1.5 outline-hidden"
         style={{ left: layout.pinX, top: layout.pinY, zIndex: isActive ? 80 : 40 + index }}
         onClick={(event) => {
@@ -293,15 +297,15 @@ function OpenComment({
           </span>
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-xs font-semibold leading-4 text-popover-foreground">
-              <span className="truncate">{comment.authorName ?? 'Reviewer'}</span>
+              <span className="truncate">{comment.authorName ?? t('comments.reviewer')}</span>
               {isDraft ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
-                  Draft
+                  {t('comments.draft')}
                 </span>
               ) : null}
               {isSubmitted ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Sent
+                  {t('common.sent')}
                 </span>
               ) : null}
             </p>
@@ -312,7 +316,7 @@ function OpenComment({
           {onCollapse ? (
             <button
               type="button"
-              aria-label="Collapse comment"
+              aria-label={t('comments.collapseAction', 'Collapse comment')}
               className="-mr-1 -mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-popover-foreground"
               onClick={(event) => {
                 event.stopPropagation();
@@ -350,7 +354,7 @@ function OpenComment({
                 ) : (
                   <SendHorizontal className="h-3 w-3 -scale-x-100" />
                 )}
-                {isSubmitted ? 'Sent' : isStaged ? 'Added' : 'Send'}
+                {isSubmitted ? t('common.sent') : isStaged ? t('comments.added') : t('common.send')}
               </button>
             ) : (
               <span />
@@ -365,7 +369,7 @@ function OpenComment({
                 }}
               >
                 <Check className="h-3 w-3" />
-                Resolve
+                {t('comments.resolve')}
               </button>
             ) : (
               <span />
@@ -385,6 +389,8 @@ type CollapsedCommentProps = {
 };
 
 function CollapsedComment({ comment, viewport, resolvedAnchor, onOpen }: CollapsedCommentProps) {
+  const { t } = useTranslation();
+  const author = comment.authorName ?? t('comments.reviewer', 'reviewer');
   const pin = getPinPosition(comment, viewport, resolvedAnchor);
   // Decide which corner the peek expands from so it stays inside the viewport.
   // We anchor the transform-origin to the corner closest to the dot, which
@@ -413,7 +419,10 @@ function CollapsedComment({ comment, viewport, resolvedAnchor, onOpen }: Collaps
     >
       <button
         type="button"
-        aria-label={`Collapsed comment by ${comment.authorName ?? 'reviewer'}`}
+        aria-label={t('comments.collapsedBy', {
+          author,
+          defaultValue: `Collapsed comment by ${author}`,
+        })}
         className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer p-2 outline-hidden"
         onClick={(event) => {
           event.stopPropagation();
@@ -454,7 +463,7 @@ function CollapsedComment({ comment, viewport, resolvedAnchor, onOpen }: Collaps
             </span>
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-1.5 text-[11px] font-semibold leading-4 text-popover-foreground">
-                <span className="truncate">{comment.authorName ?? 'Reviewer'}</span>
+                <span className="truncate">{comment.authorName ?? t('comments.reviewer')}</span>
               </p>
               <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-popover-foreground/75">
                 {comment.body}

@@ -70,7 +70,12 @@ export function ProviderRow({ config, machine, onEdit, onDelete, onRefresh }: Pr
   // Codex-only: the third-party reset forecast for OpenAI's own usage limits.
   const showResetForecast = canShowCodexResetForecast({ cliType, agentType, config });
 
-  const typeBadge = cliType === 'builtin' ? null : cliType === 'custom' ? 'Custom' : 'Registry';
+  const typeBadge =
+    cliType === 'builtin'
+      ? null
+      : cliType === 'custom'
+        ? t('settings.provider.custom')
+        : t('settings.provider.registry');
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);

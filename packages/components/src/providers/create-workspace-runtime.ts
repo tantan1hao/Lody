@@ -95,6 +95,7 @@ import {
 } from '@/atoms/runtime';
 import type { LodyControlConnectionState } from '@/atoms/control-connection';
 import { createManagedStoreCache } from './store-ref-tracker';
+import { startStateReconciliation } from './state-reconciliation';
 import { waitForRoomToSync } from './room-sync';
 import {
   createLocalReconnectLoop,
@@ -566,6 +567,8 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   });
   const machineMonitorTransport = new WorkspaceMachineMonitorTransport({
     workspaceId,
+    // Keep a connection available for short Streams reads and writes on Web OSS.
+    onDemand: !electronLocalDataPlane && isSelfHostedAppPlatform(),
     onWarning: (message, context) => console.warn(message, context),
   });
   const targetMachineMonitor = new TargetRoutedMachineMonitor(
@@ -587,6 +590,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   let reconnectingStatusVisible = false;
   let localReconnectLoop: LocalReconnectLoop | null = null;
   let cloudReconnectLoop: LocalReconnectLoop | null = null;
+  let stateReconciliation: ReturnType<typeof startStateReconciliation> | undefined;
   let reconnectBackstopTimer: ReturnType<typeof setInterval> | null = null;
   let releaseIdleDocumentStoresBeforeReconnect: () => Promise<void> = async () => {};
   // Background eager-sync coordinator. Assigned once all of its port
@@ -1581,21 +1585,21 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           ? { connectTimeoutMs: SELF_HOSTED_STREAMS_CONNECT_TIMEOUT_MS }
           : undefined,
       });
-      // Pre-warm the shared RPC response dispatcher (create/join of the
-      // response stream) so the first machine RPC of the session doesn't pay
-      // those round-trips on its critical path. This is RPC-only: it never
-      // attaches a durable StreamsTransportAdapter to the renderer repo.
-      const warmClient = jsonStreamClient;
-      void (async () => {
-        try {
-          await getMachineRpcResponseDispatcher(warmClient).start();
-        } catch (error) {
-          console.warn('Failed to pre-warm machine RPC response dispatcher', {
-            workspaceId,
-            error,
-          });
-        }
-      })();
+      // Self-hosted Web can share one HTTP/1.1 connection pool across every
+      // stream. Keep the response stream lazy so idle RPC cannot block sync.
+      if (electronLocalDataPlane || !isSelfHostedAppPlatform()) {
+        const warmClient = jsonStreamClient;
+        void (async () => {
+          try {
+            await getMachineRpcResponseDispatcher(warmClient).start();
+          } catch (error) {
+            console.warn('Failed to pre-warm machine RPC response dispatcher', {
+              workspaceId,
+              error,
+            });
+          }
+        })();
+      }
     }
     return jsonStreamClient;
   };
@@ -2693,7 +2697,13 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     emitControlConnectionState();
   };
 
+  let archivePresencePause: Promise<void> | undefined;
+  let pendingArchiveConfirmations = 0;
+  let disposingRuntime = false;
+  let presencePausedForReconciliation = false;
+
   const startPresenceTransport = () => {
+    if (pendingArchiveConfirmations > 0 || disposingRuntime || presencePausedForReconciliation) return;
     if (!streamsTokenProvider) {
       console.warn(
         'createWorkspaceRuntime: cannot start presence transport without token provider',
@@ -3481,6 +3491,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           startPresenceTransport();
         }
       }
+      stateReconciliation?.afterReconnect();
       console.info('createWorkspaceRuntime: reconnect attempt completed', {
         workspaceId,
         reason,
@@ -3576,6 +3587,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
             startPresenceTransport();
           }
         }
+        stateReconciliation?.afterReconnect();
       },
       onStateChange: () => {},
       onError: (error) => {
@@ -3666,6 +3678,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
    * Create a session store that can read local data immediately (offline-first).
    * Remote sync is deferred until transport is ready (workspaceId is set).
    */
+  const observedSessionHistories = new Map<
+    string,
+    () => { count: number; lastId: string | undefined }
+  >();
   const createSessionStore = async (sessionId: SessionId): Promise<SessionDocStore> => {
     const roomId = getSessionRoomId(sessionId);
 
@@ -3683,6 +3699,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       debug: false,
     });
 
+    const readHistory = () => {
+      const { history } = mirror.getState();
+      return { count: history.length, lastId: history.at(-1)?.id };
+    };
     const syncTracker = createTrackedRoomSyncTracker(roomId);
     // Track subscription for cleanup
     let roomSub: Awaited<ReturnType<typeof persistedDoc.joinRoom>> | null = null;
@@ -3741,6 +3761,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
             // Give the caller one task to populate the new doc before bootstrapping
             // the remote room. This avoids racing brand-new session creation.
             initialDelayMs: 0,
+            onFailure: syncTracker.recordFailure,
             isCancelled: () => disposed || syncLeaseCount <= 0,
             firstSynced: (sub) => readinessBindingForDocRoom(sub, roomId).firstSyncedWithRemote,
             onSubscription: (joinedSub) => {
@@ -3765,7 +3786,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           resolveFirstSynced?.();
           resolveFirstSynced = null;
         } catch (error) {
-          syncTracker.markFirstSyncFailed();
+          if (!disposed && syncLeaseCount > 0) syncTracker.markFirstSyncFailed(error);
           throw error;
         }
       });
@@ -3781,6 +3802,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         return () => {};
       }
       syncLeaseCount += 1;
+      observedSessionHistories.set(roomId, readHistory);
       startSync();
       let released = false;
       return () => {
@@ -3792,6 +3814,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         if (syncLeaseCount > 0 || disposed) {
           return;
         }
+        observedSessionHistories.delete(roomId);
         clearSyncReleaseTimer();
         syncReleaseTimer = setTimeout(stopSyncNow, SESSION_ROOM_SYNC_RELEASE_DELAY_MS);
       };
@@ -3805,6 +3828,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       doc: persistedDoc.doc as LoroDoc,
       firstSynced,
       acquireSync,
+      getSyncRecovery: syncTracker.getSyncRecovery,
       getSyncState: () =>
         syncLeaseCount > 0 || roomSub || syncJoinPromise ? syncTracker.getSyncState() : 'idle',
       subscribeSyncState: (listener) =>
@@ -3818,6 +3842,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       subscribe: (listener) => mirror.subscribe(listener),
       dispose: () => {
         disposed = true;
+        observedSessionHistories.delete(roomId);
         stopSyncNow();
         syncTracker.dispose();
         mirror.dispose();
@@ -4369,6 +4394,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   };
 
   const dispose = async () => {
+    disposingRuntime = true;
     if (disposePromise) {
       return disposePromise;
     }
@@ -4390,6 +4416,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         clearInterval(reconnectBackstopTimer);
         reconnectBackstopTimer = null;
       }
+      stateReconciliation?.dispose();
       untrackPresenceSync();
       unsubscribeStartupAcpCapabilitiesPresence();
       unsubscribePresenceSyncState?.();
@@ -4539,6 +4566,29 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     emitControlConnectionState();
   };
   document.addEventListener('visibilitychange', handleVisibilityChange);
+  stateReconciliation = startStateReconciliation({
+    repo,
+    canReconcile: () => transportAttached && !disposePromise && isBrowserOnline(),
+    getSessionHistories: () => new Map(observedSessionHistories),
+    refreshPresence: () => presenceTransport.refreshSnapshot(),
+    withReconnectConnection: isSelfHostedAppPlatform()
+      ? async (sync) => {
+          // Same-origin SSE can occupy every HTTP/1.1 connection, including
+          // sockets left open across a network change. Free slots for the
+          // finite replay reads before reconnecting ephemeral streams.
+          presencePausedForReconciliation = true;
+          try {
+            await Promise.all([presenceTransport.stop(), machineMonitorTransport.stop()]);
+            await sync();
+          } finally {
+            presencePausedForReconciliation = false;
+            if (!disposePromise && transportAttached && streamsTokenProvider && isBrowserOnline()) {
+              startPresenceTransport();
+            }
+          }
+        }
+      : undefined,
+  });
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
   // Level-triggered backstop: even if every event edge above is missed (a
@@ -4559,6 +4609,20 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     repo,
     codeCollabFileIndexCache,
     writer: workspaceWriter,
+    ...(syncMode === 'cloud' &&
+      deps.selfHostedStreams && {
+        pausePresenceForArchive: async () => {
+          pendingArchiveConfirmations += 1;
+          // Free a same-origin HTTP/1.1 connection for the durable metadata write.
+          await (archivePresencePause ??= presenceTransport.stop());
+          return () => {
+            pendingArchiveConfirmations -= 1;
+            if (pendingArchiveConfirmations > 0) return;
+            archivePresencePause = undefined;
+            if (authToken && cloudTransportAttached) startPresenceTransport();
+          };
+        },
+      }),
     prepareSessionTarget: (sessionId, machineId) =>
       targetRouter.prepareSessionTarget(sessionId, machineId),
     resolveMachineTargetPlane: (machineId, options) =>

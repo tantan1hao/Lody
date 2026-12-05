@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -50,7 +51,10 @@ function MobileReactIcon({ icon: Icon, className }: { icon: IconType; className?
   /* Fill the sized wrapper — not size="1em" (inherits the tab label's 0.72rem). */
   return (
     <span
-      className={cn('inline-flex shrink-0 items-center justify-center [&_svg]:h-full [&_svg]:w-full', className)}
+      className={cn(
+        'inline-flex shrink-0 items-center justify-center [&_svg]:h-full [&_svg]:w-full',
+        className
+      )}
       aria-hidden="true"
     >
       <Icon />
@@ -294,17 +298,29 @@ function StatusIndicator({
   isWaitingPermission?: boolean;
   hasUnreadMessages?: boolean;
 }): ReactNode {
+  const { t } = useTranslation();
   if (isWaitingPermission) {
     return (
-      <Hand className="h-4 w-4 shrink-0 text-status-warning" aria-label="waiting permission" />
+      <Hand
+        className="h-4 w-4 shrink-0 text-status-warning"
+        aria-label={t('sessions.statusWaitingPermission')}
+      />
     );
   }
   if (isWorking) {
-    return <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-label="running" />;
+    return (
+      <Loader2
+        className="h-4 w-4 shrink-0 animate-spin text-primary"
+        aria-label={t('sessions.statusRunning')}
+      />
+    );
   }
   if (hasUnreadMessages) {
     return (
-      <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-primary" aria-label="unread" />
+      <span
+        className="inline-block h-2 w-2 shrink-0 rounded-full bg-primary"
+        aria-label={t('sessions.statusUnread')}
+      />
     );
   }
   return null;
@@ -483,6 +499,7 @@ export function ConversationRow({
      grouping) do not need a simultaneous API change. */
   secondaryField?: 'branch' | 'project';
 }) {
+  const { t } = useTranslation();
   void _secondaryField;
   const treeChild = treeSlot?.kind === 'child' ? treeSlot : null;
   /* One node, one meaning. An active row shows its status and drops both the
@@ -545,9 +562,7 @@ export function ConversationRow({
         'mobile-project-conversation-row relative flex min-h-11 w-full items-center gap-2.5 border-0 px-4 py-2.5 text-left shadow-none outline-none transition-colors',
         /* Solid canvas (not transparent) so nothing under the row can
            read as a divider hairline between list items. */
-        selected && !selectionMode
-          ? 'bg-muted/50'
-          : 'bg-background active:bg-muted/40',
+        selected && !selectionMode ? 'bg-muted/50' : 'bg-background active:bg-muted/40',
         selectionMode && isSelected && 'bg-primary/10'
       )}
     >
@@ -583,7 +598,11 @@ export function ConversationRow({
         {conversation.isPinned ? (
           /* h-4 matches ~15px title optically (glyph fills less than
              the box, so h-3 read as much smaller than the type). */
-          <Pin aria-label="pinned" className="h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={2} />
+          <Pin
+            aria-label={t('sessions.statusPinned')}
+            className="h-4 w-4 shrink-0 text-muted-foreground"
+            strokeWidth={2}
+          />
         ) : null}
         <span
           className={cn(
@@ -606,7 +625,7 @@ export function ConversationRow({
       {conversation.isWorktree ? (
         <WorktreeIcon
           className="h-3.5 w-3.5 shrink-0 text-muted-foreground/55"
-          aria-label="Worktree"
+          aria-label={t('sessions.worktreeLabel')}
         />
       ) : null}
       {showPr ? <SessionPrIcon prStatus={prStatus} prCiState={conversation.prCiState} /> : null}
@@ -857,9 +876,7 @@ export function MobileProjectScreen({
                    the archived surface keeps a heading so the mode is
                    obvious. */
                 flatHeading={
-                  showArchived
-                    ? (labels.archivedConversationsHeading ?? '归档对话')
-                    : undefined
+                  showArchived ? (labels.archivedConversationsHeading ?? '归档对话') : undefined
                 }
                 firstGroupTrailing={
                   hasFilterPills ? (
@@ -1003,6 +1020,7 @@ function ProjectChatTopBar({
   showArchived: boolean;
   onShowArchivedToggle?: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <header
       className={cn(
@@ -1010,7 +1028,7 @@ function ProjectChatTopBar({
         'pt-safe-2 pb-2 ps-safe-3 pe-safe-3'
       )}
     >
-      <HeaderChip onClick={onBack} ariaLabel={labels.backAriaLabel ?? 'Back'}>
+      <HeaderChip onClick={onBack} ariaLabel={labels.backAriaLabel ?? t('common.back')}>
         <ChevronLeft className="h-5 w-5" aria-hidden="true" />
       </HeaderChip>
       <span className="sr-only">{displayName}</span>
@@ -1045,6 +1063,7 @@ function ProjectPlainTopBar({
   labels: MobileProjectScreenLabels;
   onBack: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <header
       className={cn(
@@ -1056,7 +1075,7 @@ function ProjectPlainTopBar({
         'pt-safe-2 pb-2 ps-safe-3 pe-safe-3'
       )}
     >
-      <HeaderChip onClick={onBack} ariaLabel={labels.backAriaLabel ?? 'Back'}>
+      <HeaderChip onClick={onBack} ariaLabel={labels.backAriaLabel ?? t('common.back')}>
         <ChevronLeft className="h-5 w-5" aria-hidden="true" />
       </HeaderChip>
       <ProjectHeaderIdentity project={project} displayName={displayName} />
@@ -1198,6 +1217,7 @@ function ProjectSearchInput({
   onChange: (next: string) => void;
   labels: MobileProjectScreenLabels;
 }) {
+  const { t } = useTranslation();
   return (
     <label
       className={cn(
@@ -1224,7 +1244,7 @@ function ProjectSearchInput({
         <button
           type="button"
           onClick={() => onChange('')}
-          aria-label={labels.clearSearchAriaLabel ?? 'Clear search'}
+          aria-label={labels.clearSearchAriaLabel ?? t('sidebar.search.clear')}
           className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted/60 hover:text-foreground"
         >
           <X className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />

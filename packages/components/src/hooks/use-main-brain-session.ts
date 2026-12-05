@@ -24,6 +24,9 @@ import { useWorkspaceRouteTargetSlug } from '../providers/workspace-route-target
 // Shared busy guard across sidebar & session header so concurrent clicks cannot
 // create duplicate main brain sessions.
 const mainBrainBusyAtom = atom(false);
+export const pendingMainBrainMessageAtom = atom<{ sessionId: SessionId; text: string } | null>(
+  null
+);
 
 export const resolvedMainBrainSessionAtom = atom((get) => {
   const cache = get(sessionMetaCacheAtom);
@@ -135,16 +138,17 @@ export function useMainBrainSession() {
         to: '/$workspaceName/sessions/$sessionId',
         params: { workspaceName: workspaceSlug, sessionId: mainBrainSession.id },
       });
-      return;
+      return mainBrainSession.id;
     }
 
-    if (isBusy) return;
+    if (isBusy) return null;
     setIsBusy(true);
     try {
-      await createFreshMainBrainSession();
+      return await createFreshMainBrainSession();
     } catch (error) {
       console.error('[main-brain] Failed to open main brain session:', error);
       toast.error(error instanceof Error ? error.message : '打开主脑会话失败');
+      return null;
     } finally {
       setIsBusy(false);
     }

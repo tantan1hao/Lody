@@ -133,7 +133,7 @@ const WorkspaceItemRow: React.FC<WorkspaceItemRowProps> = ({
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" className="h-6 w-6 p-0">
                 <MoreHorizontal className="h-4 w-4" />
-                <span className="sr-only">More options</span>
+                <span className="sr-only">{t('common.moreOptions')}</span>
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">

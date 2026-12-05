@@ -148,7 +148,7 @@ describe('SidebarUpdatedSessionList opened-by rendering', () => {
 
   function render(
     items: SidebarUpdatedItem[],
-    options: { collapsed?: Record<string, boolean>; selectedItemId?: string } = {}
+    options: { collapsed?: Record<string, boolean>; selectedItemId?: string; isMobile?: boolean } = {}
   ) {
     const store = createStore();
     store.set(sidebarCollapsedOpenedBySessionsAtom, options.collapsed ?? {});
@@ -166,6 +166,7 @@ describe('SidebarUpdatedSessionList opened-by rendering', () => {
             items,
             now: new Date('2026-04-22T12:00:00.000Z'),
             selectedItemId: options.selectedItemId ?? null,
+            isMobile: options.isMobile,
             onSelectItem,
           })
         )
@@ -174,6 +175,37 @@ describe('SidebarUpdatedSessionList opened-by rendering', () => {
 
     return { onSelectItem };
   }
+
+  it.each([false, true])('opens the workflow owner and report independently (mobile: %s)', (isMobile) => {
+    const { onSelectItem } = render(
+      [
+        makeItem({ id: 'running', workflowStatus: '验收中', workflowOwnerSessionId: 'active-review' }),
+        makeItem({
+          id: 'delivered',
+          workflowOwnerSessionId: 'delivered',
+          workflowReport: { sessionId: 'completed-review', label: '验收报告' },
+        }),
+      ],
+      { isMobile }
+    );
+    const running = container?.querySelector('[data-sidebar-updated-id="running"]');
+    const delivered = container?.querySelector('[data-sidebar-updated-id="delivered"]');
+    const runningOwner = running?.querySelector<HTMLButtonElement>('button');
+    const deliveredOwner = delivered?.querySelector<HTMLButtonElement>('button');
+    const report = delivered?.querySelector<HTMLAnchorElement>('a');
+
+    expect(runningOwner?.textContent).toBe('找负责人');
+    expect(deliveredOwner?.textContent).toBe('找负责人');
+    expect(report?.textContent).toBe('验收报告');
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    expect(runningOwner?.dispatchEvent(enter)).toBe(true);
+    expect(onSelectItem).not.toHaveBeenCalled();
+
+    runningOwner?.click();
+    deliveredOwner?.click();
+    report?.click();
+    expect(onSelectItem.mock.calls).toEqual([['active-review'], ['delivered'], ['completed-review']]);
+  });
 
   function depthOf(id: string): string | null | undefined {
     const row = container?.querySelector(`[data-sidebar-updated-id="${id}"]`);

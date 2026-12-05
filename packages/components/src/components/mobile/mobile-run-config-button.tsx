@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useMemo, type ReactNode } from 'react';
 import { ListChecks, Zap } from 'lucide-react';
 import { classifyPermissionModeFace } from '@lody/shared';
@@ -145,6 +146,7 @@ export function MobileRunConfigButton({
   ariaLabel = 'Run configuration',
   ...faceProps
 }: MobileRunConfigButtonProps) {
+  const { t } = useTranslation();
   const { modelLabel, thinkingLabel, modeId, planOn, fastOn } = useRunConfigFace(faceProps);
   const hasToggle = planOn || fastOn;
   // The indicator hides itself for default/unknown modes; mirror that here so
@@ -177,7 +179,7 @@ export function MobileRunConfigButton({
           </span>
         ) : null}
         <span className="min-w-0 truncate text-left [direction:rtl]">
-          <span dir="ltr">{modelLabel ?? 'Model'}</span>
+          <span dir="ltr">{modelLabel ?? t('chat.runConfig.modelLabel')}</span>
         </span>
       </span>
       {thinkingLabel ? (

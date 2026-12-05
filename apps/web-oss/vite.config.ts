@@ -1,6 +1,4 @@
-import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
@@ -20,20 +18,21 @@ import {
   rendererBundleAliasPlugin,
   rendererBundleAliases,
 } from '../../packages/components/vite-renderer-bundle-aliases';
+import { defineBuildInfo, getBuildInfo } from '../../packages/components/vite-build-info';
 
-function getGitCommitHash(): string {
-  try {
-    return execSync('git rev-parse HEAD').toString().trim().slice(0, 8);
-  } catch {
-    return 'unknown';
-  }
-}
+const buildInfo = getBuildInfo();
 
-function getAppVersion(): string {
-  const manifest = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as {
-    version?: string;
+function webBuildMetadata(): Plugin {
+  return {
+    name: 'lody-web-build-metadata',
+    transformIndexHtml() {
+      return [
+        { tag: 'meta', attrs: { name: 'lody-version', content: buildInfo.version } },
+        { tag: 'meta', attrs: { name: 'lody-commit', content: buildInfo.commit } },
+        { tag: 'meta', attrs: { name: 'lody-build-time', content: buildInfo.builtAt } },
+      ];
+    },
   };
-  return manifest.version ?? '0.0.0';
 }
 
 function webBootAssets(): Plugin {
@@ -79,9 +78,7 @@ export default defineConfig({
     'import.meta.env.VITE_LODY_PLATFORM': JSON.stringify('self-hosted'),
     'import.meta.env.VITE_PREVIEW_PUBLIC_BASE_DOMAIN': JSON.stringify('local.invalid'),
     'import.meta.env.VITE_CONVEX_SITE_URL': JSON.stringify('https://self-hosted.invalid'),
-    __BUILD_DATE__: JSON.stringify(new Date().toISOString()),
-    __GIT_COMMIT__: JSON.stringify(getGitCommitHash()),
-    __APP_VERSION__: JSON.stringify(getAppVersion()),
+    ...defineBuildInfo(buildInfo),
   },
   resolve: {
     dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'convex'],
@@ -133,6 +130,7 @@ export default defineConfig({
     emojibaseAssetsPlugin(),
     rendererBundleAliasPlugin(),
     mermaidLazyBoundaryGuardPlugin(),
+    webBuildMetadata(),
     webBootAssets(),
   ],
 });

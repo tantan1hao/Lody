@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { MousePointer2, X } from 'lucide-react';
 import type { VisualAnnotationReferencePayload } from '@lody/shared';
@@ -29,6 +30,7 @@ export function VisualAnnotationReferenceChip({
   revealRemoveOnClick = false,
   className,
 }: VisualAnnotationReferenceChipProps) {
+  const { t } = useTranslation();
   const { reference } = item;
   const preview = truncateCommentBody(reference.body, 40);
   const target = reference.anchor.target;
@@ -72,7 +74,7 @@ export function VisualAnnotationReferenceChip({
                 ? 'pointer-events-auto opacity-100'
                 : 'pointer-events-none opacity-0 group-hover/chip:pointer-events-auto group-hover/chip:opacity-100'
             )}
-            aria-label="Remove visual annotation reference"
+            aria-label={t('chat.removeVisualAnnotationReference')}
           >
             <X className="h-3 w-3" />
           </button>

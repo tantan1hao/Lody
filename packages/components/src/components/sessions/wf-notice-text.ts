@@ -65,7 +65,7 @@ export function buildWfChatSend(wf: WfCardMeta, blocks: readonly SessionInputBlo
     .flatMap((b) => (b.type === 'text' ? [b.text] : []))
     .join('\n')
     .trim();
-  if (!text) return { ok: false, error: '这是 wf 的卡，只能把文字交给工人；图片和文件请发给项目经理' };
+  if (!text) return { ok: false, error: '这是 wf 的卡，只能把文字交给工人；图片和文件请发给主脑' };
   const route = wfChatRoute(wf);
   return {
     ok: true,

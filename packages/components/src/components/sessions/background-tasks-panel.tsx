@@ -204,6 +204,7 @@ export function BackgroundTasksView({
   );
 
   if (selected) {
+    const ownerSessionId = selected.sessionId;
     return (
       <BackgroundTaskDetail
         key={`${sessionId}:${selected.id}`}
@@ -221,6 +222,9 @@ export function BackgroundTasksView({
         nowMs={nowMs}
         onBack={() => setSelection(undefined)}
         onJump={() => jump(selected.historyId)}
+        onFindOwner={
+          ownerSessionId && onOpenSession ? () => onOpenSession(ownerSessionId) : undefined
+        }
         className={className}
       />
     );
@@ -591,6 +595,7 @@ function BackgroundTaskDetail({
   nowMs,
   onBack,
   onJump,
+  onFindOwner,
   className,
 }: {
   task: BackgroundTask;
@@ -604,9 +609,10 @@ function BackgroundTaskDetail({
   nowMs: number;
   onBack: () => void;
   onJump: () => void;
+  onFindOwner?: () => void;
   className?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [capabilities, setCapabilities] = useState<BackgroundTaskControlResponse>();
   const [pending, setPending] = useState<'stop' | 'send'>();
   const inFlight = useRef(false);
@@ -773,6 +779,22 @@ function BackgroundTaskDetail({
       </div>
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-3 p-3">
+          {onFindOwner ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="self-start"
+              onClick={onFindOwner}
+            >
+              {t(
+                'sessions.backgroundTasks.findOwner',
+                (i18n?.resolvedLanguage ?? i18n?.language)?.startsWith('zh')
+                  ? '找负责人'
+                  : 'Find owner'
+              )}
+            </Button>
+          ) : null}
           <div className="grid grid-cols-2 gap-3">
             <DetailField label={t('sessions.backgroundTasks.field.status', 'Status')}>
               {statusLabel(task.status)}

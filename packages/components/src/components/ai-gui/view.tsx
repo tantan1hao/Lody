@@ -195,6 +195,7 @@ import {
 import { stripRecommended } from '@/components/shared/acp-selector-options';
 import { DiffViewer } from '@/ui/diff-viewer/diff-viewer';
 import { Skeleton } from '@/ui/skeleton';
+import { dataSaverAtom } from '@/atoms/control-connection';
 import { getSessionImageBlobUrl, getSessionImageDataUrl } from '@/lib/session-image-cache';
 import { SessionFileCard, SessionFileCardList } from './session-file-card';
 import {
@@ -1823,7 +1824,7 @@ export const SessionChatStreamView = forwardRef<
             >
               {emptyState ?? (
                 <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                  No messages yet
+                  {t('sessions.noMessagesYet')}
                 </div>
               )}
             </ContainerQueryProvider>
@@ -2066,6 +2067,7 @@ const RoomSpeechView = ({
   item: Extract<MessageContent, { type: 'room_speech' }>;
   entryId: string;
 }) => {
+  const { t } = useTranslation();
   const { selectRoomWidget } = useContext(SessionChatActionContext);
   return (
     <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
@@ -2076,11 +2078,13 @@ const RoomSpeechView = ({
         </span>
         {item.warningTone ? (
           <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-400">
-            full access
+            {t('sessions.fullAccessBadge')}
           </span>
         ) : null}
       </div>
-      {item.replyTo ? <div className="mb-1 text-[11px] text-muted-foreground">Reply</div> : null}
+      {item.replyTo ? (
+        <div className="mb-1 text-[11px] text-muted-foreground">{t('sessions.reply')}</div>
+      ) : null}
       <div className="whitespace-pre-wrap text-sm">{item.text}</div>
       {item.images && item.images.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-2">
@@ -2114,7 +2118,9 @@ const RoomSpeechView = ({
         </div>
       ) : null}
       {item.secretRequest ? (
-        <div className="mt-2 text-xs text-muted-foreground">Secret: {item.secretRequest.label}</div>
+        <div className="mt-2 text-xs text-muted-foreground">
+          {t('sessions.secretPrefix')} {item.secretRequest.label}
+        </div>
       ) : null}
     </div>
   );
@@ -2132,6 +2138,7 @@ const SystemMessageRowView = ({
   sessionId: SessionId;
   onNavigateSession?: (target: SessionNavigationTarget) => void;
 }) => {
+  const { t } = useTranslation();
   const tasksEnabled = useAtomValue(tasksFeatureEnabledAtom);
   const systemItems = message.items.flatMap((item, itemIndex) =>
     shouldRenderSystemRowItem(item, tasksEnabled) ? [{ item, itemIndex }] : []
@@ -2167,7 +2174,7 @@ const SystemMessageRowView = ({
             className="rounded-lg border border-border/60 px-3 py-2 text-sm"
           >
             <div className="mb-1 text-xs text-muted-foreground">
-              {item.direction === 'outbound' ? 'Sent' : item.speakerName}
+              {item.direction === 'outbound' ? t('common.sent') : item.speakerName}
             </div>
             {item.text}
           </div>
@@ -3043,7 +3050,7 @@ const UserMessageRowView = ({
               {!isMobile ? t('sessions.messageStatus.pendingApply', 'Steering') : null}
             </span>
           ) : (
-            <span title={isDelivered ? 'Delivered' : 'Sending'}>
+            <span title={isDelivered ? t('sessions.delivered') : t('sessions.sending')}>
               {isDelivered ? (
                 <CheckCircle2 className="h-3.5 w-3.5 text-primary" strokeWidth={2} />
               ) : (
@@ -3207,12 +3214,14 @@ const UserMessageRowView = ({
                     onClick={() => {
                       void handleCopy();
                     }}
-                    aria-label="Copy message"
+                    aria-label={t('sessions.copyMessage')}
                   >
                     {didCopy ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{didCopy ? 'Copied' : 'Copy message'}</TooltipContent>
+                <TooltipContent>
+                  {didCopy ? t('common.copied') : t('sessions.copyMessage')}
+                </TooltipContent>
               </Tooltip>
             </TooltipProvider>
             {addCommentReference ? (
@@ -4329,9 +4338,10 @@ const UserChatBubble = ({
   conversationFontSize: ConversationFontSize;
   variant?: 'full' | 'attachments';
 }) => {
+  const { t } = useTranslation();
   if (!message.items.length) {
     return variant === 'attachments' ? null : (
-      <span className="text-xs text-muted-foreground">No Message</span>
+      <span className="text-xs text-muted-foreground">{t('sessions.noMessage')}</span>
     );
   }
 
@@ -4605,6 +4615,7 @@ function useImageBlobUrls(
 ) {
   const workspaceId = useAtomValue(currentWorkspaceIdAtom) as WorkspaceId | null;
   const authToken = useAtomValue(authTokenAtom);
+  const dataSaver = useAtomValue(dataSaverAtom);
   const [blobUrls, setBlobUrls] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
@@ -4616,7 +4627,7 @@ function useImageBlobUrls(
   }, [open]);
 
   useEffect(() => {
-    if (!open || activeIndex === -1 || !workspaceId) {
+    if (!open || activeIndex === -1 || !workspaceId || dataSaver) {
       return undefined;
     }
 
@@ -4657,7 +4668,7 @@ function useImageBlobUrls(
     return () => {
       active = false;
     };
-  }, [activeIndex, authToken, entries, open, workspaceId]);
+  }, [activeIndex, authToken, dataSaver, entries, open, workspaceId]);
 
   return blobUrls;
 }
@@ -4735,6 +4746,7 @@ const UserImageBlock = ({
   const previewPortalAnchorRef = useRef<HTMLDivElement>(null);
   const workspaceId = useAtomValue(currentWorkspaceIdAtom) as WorkspaceId | null;
   const authToken = useAtomValue(authTokenAtom);
+  const dataSaver = useAtomValue(dataSaverAtom);
   const [thumbnailBlobUrl, setThumbnailBlobUrl] = useState<string | null>(null);
   const [thumbnailLoadingError, setThumbnailLoadingError] = useState<string | null>(null);
   const [isThumbnailLoading, setIsThumbnailLoading] = useState(true);
@@ -4754,6 +4766,7 @@ const UserImageBlock = ({
   const imageLoadFailedLabel = t('sessions.imageLoadFailed', 'Failed to load image');
 
   useEffect(() => {
+    if (dataSaver) return undefined;
     let active = true;
 
     setLocalActiveImageKey(null);
@@ -4804,6 +4817,7 @@ const UserImageBlock = ({
     };
   }, [
     authToken,
+    dataSaver,
     entry.imageId,
     entry.sessionId,
     imageLoadFailedLabel,
@@ -5335,6 +5349,7 @@ const UserPlainTextBlock = ({
   fontSize: ConversationFontSize;
   searchBlockId?: string;
 }) => {
+  const { t } = useTranslation();
   const renderSlice = useMemo(() => getUserTextRenderSlice(text, spans), [spans, text]);
   const isLong = renderSlice.isTruncated;
   const [isExpanded, setIsExpanded] = useState(false);
@@ -5394,7 +5409,7 @@ const UserPlainTextBlock = ({
               className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
               onClick={() => setIsExpanded((prev) => !prev)}
             >
-              {isExpanded ? 'Show less' : 'Show more'}
+              {isExpanded ? t('sessions.showLess') : t('sessions.showMore')}
             </Button>
           </div>
         ) : null}
@@ -5495,6 +5510,7 @@ const ThoughtCard = ({
   searchBlockId?: string;
   isStreaming?: boolean;
 }) => {
+  const { t } = useTranslation();
   const searchState = useSessionSearchBlockPrefix(searchBlockId ?? '');
   return (
     <CollapsibleCard
@@ -5510,7 +5526,7 @@ const ThoughtCard = ({
         <Fragment>
           <Sparkles className="h-3.5 w-3.5 flex-none shrink-0 text-muted-foreground" />
           <span className="text-[13px] font-semibold leading-tight text-muted-foreground">
-            Agent thinking
+            {t('sessions.agentThinking')}
           </span>
         </Fragment>
       }
@@ -5533,19 +5549,22 @@ const PlanBlock = ({
 }: {
   entries: PlanEntryItem[];
   fontSize: ConversationFontSize;
-}) => (
-  <div className="space-y-2 rounded-lg border border-border/70 bg-background/80 p-2.5">
-    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-      <ListChecks className="h-4 w-4" />
-      Plan
+}) => {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-2 rounded-lg border border-border/70 bg-background/80 p-2.5">
+      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <ListChecks className="h-4 w-4" />
+        {t('chat.runConfig.planLabel', 'Plan')}
+      </div>
+      <div className="space-y-1.5">
+        {entries.map((entry, index) => (
+          <PlanEntryRow key={`${entry.content}-${index}`} entry={entry} fontSize={fontSize} />
+        ))}
+      </div>
     </div>
-    <div className="space-y-1.5">
-      {entries.map((entry, index) => (
-        <PlanEntryRow key={`${entry.content}-${index}`} entry={entry} fontSize={fontSize} />
-      ))}
-    </div>
-  </div>
-);
+  );
+};
 
 export const ProposedPlanBlock = ({
   plan,
@@ -5560,6 +5579,7 @@ export const ProposedPlanBlock = ({
   onFilePathClick?: (filePath: string) => void;
   fontSize?: ConversationFontSize;
 }) => {
+  const { t } = useTranslation();
   const searchBlockId = getProposedPlanSearchBlockId(messageId, itemIndex);
   const statusLabel =
     plan.status === 'delta'
@@ -5590,7 +5610,7 @@ export const ProposedPlanBlock = ({
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           <FileText className="h-4 w-4 text-primary/80" />
-          <span>Proposed Plan</span>
+          <span>{t('sessions.proposedPlan')}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span
@@ -5614,12 +5634,14 @@ export const ProposedPlanBlock = ({
                   onClick={() => {
                     void handleCopy();
                   }}
-                  aria-label="Copy plan"
+                  aria-label={t('sessions.copyPlan')}
                 >
                   {didCopy ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{didCopy ? 'Copied' : 'Copy plan'}</TooltipContent>
+              <TooltipContent>
+                {didCopy ? t('common.copied') : t('sessions.copyPlan')}
+              </TooltipContent>
             </Tooltip>
           </TooltipProvider>
         </div>
@@ -6083,7 +6105,7 @@ const ToolCallCard = memo(function ToolCallCard({
         <Fragment>
           {hasOutput && isRecord(toolCall.rawOutput) ? (
             <StructuredObject
-              label="Output"
+              label={t('terminal.output')}
               value={toolCall.rawOutput}
               dense
               unbounded={inlineOutput}
@@ -6092,7 +6114,7 @@ const ToolCallCard = memo(function ToolCallCard({
           ) : hasOutput ? (
             <div className="space-y-1">
               <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Output
+                {t('terminal.output')}
               </div>
               <pre
                 className={cn(
@@ -6163,6 +6185,7 @@ const ToolCallContentRenderer = ({
   onFilePathClick?: (filePath: string) => void;
   fontSize: ConversationFontSize;
 }) => {
+  const { t } = useTranslation();
   if (block.type === 'diff') {
     return <DiffBlockRenderer block={block} />;
   }
@@ -6174,7 +6197,7 @@ const ToolCallContentRenderer = ({
         style={conversationTextFontSizeStyle(fontSize)}
       >
         <Terminal className="h-4 w-4" />
-        Terminal output is streaming in your CLI
+        {t('terminal.outputStreamingInCli')}
       </div>
     );
   }
@@ -6257,6 +6280,7 @@ const StandardToolContentBlock = ({
   onFilePathClick?: (filePath: string) => void;
   fontSize: ConversationFontSize;
 }) => {
+  const { t } = useTranslation();
   switch (content.type) {
     case 'text':
       return (
@@ -6269,10 +6293,16 @@ const StandardToolContentBlock = ({
       if (!src) return null;
       return (
         <div className="space-y-2">
-          <div className="text-xs font-medium text-muted-foreground">Image</div>
+          <div className="text-xs font-medium text-muted-foreground">
+            {t('sessions.content.image')}
+          </div>
           <img
             src={src}
-            alt={content.annotations?.audience ? 'Shared image' : 'Generated image'}
+            alt={
+              content.annotations?.audience
+                ? t('sessions.content.sharedImage')
+                : t('sessions.content.generatedImage')
+            }
             className="max-h-80 w-full rounded-lg object-contain"
           />
         </div>
@@ -6283,7 +6313,9 @@ const StandardToolContentBlock = ({
       if (!src) return null;
       return (
         <div className="space-y-2">
-          <div className="text-xs font-medium text-muted-foreground">Audio</div>
+          <div className="text-xs font-medium text-muted-foreground">
+            {t('sessions.content.audio')}
+          </div>
           <audio controls className="w-full">
             <source src={src} />
           </audio>
@@ -6330,7 +6362,9 @@ const StandardToolContentBlock = ({
       if (!href) return null;
       return (
         <div className="space-y-2">
-          <div className="text-xs font-medium text-muted-foreground">Resource</div>
+          <div className="text-xs font-medium text-muted-foreground">
+            {t('sessions.content.resource')}
+          </div>
           <a
             href={href}
             target="_blank"
@@ -6338,7 +6372,7 @@ const StandardToolContentBlock = ({
             className="text-primary"
             style={conversationTextFontSizeStyle(fontSize)}
           >
-            Download blob
+            {t('sessions.content.downloadBlob')}
           </a>
         </div>
       );

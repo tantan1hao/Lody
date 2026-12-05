@@ -3,7 +3,11 @@
 import { useState } from 'react';
 import { Quote, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { isFileCommentReference, truncateCommentBody, type CommentReferencePayload } from '@lody/shared';
+import {
+  isFileCommentReference,
+  truncateCommentBody,
+  type CommentReferencePayload,
+} from '@lody/shared';
 import { cn } from '@/lib/utils';
 import { FileIcon } from '@/components/icons/file-icons';
 
@@ -87,7 +91,7 @@ export function CommentReferenceChip({
                 ? 'pointer-events-auto opacity-100'
                 : 'pointer-events-none opacity-0 group-hover/chip:pointer-events-auto group-hover/chip:opacity-100'
             )}
-            aria-label="Remove comment reference"
+            aria-label={t('chat.removeCommentReference')}
           >
             <X className="h-3 w-3" />
           </button>

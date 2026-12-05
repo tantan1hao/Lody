@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslation } from 'react-i18next';
 import React, { useLayoutEffect, useRef } from 'react';
 import { Fade } from '@/ui/blur-fade/blur-fade';
 import { cn } from '@/lib/utils';
@@ -53,6 +54,7 @@ const CollapsibleCardHeader: React.FC<CollapsibleCardHeaderProps> = ({
   position,
   ...props
 }) => {
+  const { t } = useTranslation();
   const headerPosition = position ?? (sticky ? 'sticky' : 'absolute');
 
   return (
@@ -71,7 +73,7 @@ const CollapsibleCardHeader: React.FC<CollapsibleCardHeaderProps> = ({
           variant="ghost"
           size="icon"
           className="h-6 w-6 hover:bg-transparent"
-          aria-label="Toggle section"
+          aria-label={t('common.toggleSection')}
         >
           <ChevronDown
             className="h-4 w-4 transition-transform duration-200 [[data-state=closed]_&]:-rotate-90"

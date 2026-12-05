@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createInstance } from 'i18next';
+import { Provider, createStore } from 'jotai';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -14,6 +17,11 @@ import {
   type SessionId,
 } from '@lody/shared';
 import { readBackgroundTaskOutput } from '../../../apps/cli/src/lib/background-task-output';
+import {
+  lodyConnectionProbeUrlAtom,
+  lodyControlConnectionStateAtom,
+} from '../src/atoms/control-connection';
+import { SlowNetworkBanner } from '../src/components/slow-network-banner';
 import { BackgroundTasksView } from '../src/components/sessions/background-tasks-panel';
 
 const sessionId = 'fixture-session' as SessionId;
@@ -85,7 +93,22 @@ function button(label: string) {
   return element;
 }
 
-async function openTask(fixture: ReturnType<typeof toolResult>) {
+function terminalOutput() {
+  return container.querySelector('[data-task-output]')?.textContent;
+}
+
+async function advancePoll(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await pending;
+  });
+}
+
+async function openTask(
+  fixture: ReturnType<typeof toolResult>,
+  store = createStore(),
+  beforeOpen?: () => Promise<void>
+) {
   const guidance: string[] = [];
   const requestTaskControl: Request = (input) => {
     pending = (async () => {
@@ -118,14 +141,18 @@ async function openTask(fixture: ReturnType<typeof toolResult>) {
   await act(() =>
     root.render(
       <I18nextProvider i18n={i18n}>
-        <BackgroundTasksView
-          history={fixture.history}
-          sessionId={sessionId}
-          requestTaskControl={requestTaskControl}
-        />
+        <Provider store={store}>
+          {store.get(lodyConnectionProbeUrlAtom) && <SlowNetworkBanner />}
+          <BackgroundTasksView
+            history={fixture.history}
+            sessionId={sessionId}
+            requestTaskControl={requestTaskControl}
+          />
+        </Provider>
       </I18nextProvider>
     )
   );
+  await beforeOpen?.();
   await act(async () => {
     button(fixture.row).click();
   });
@@ -138,22 +165,62 @@ async function openTask(fixture: ReturnType<typeof toolResult>) {
 it('renders the Bash output tail and appends changes on the two-second poll', async () => {
   const fixture = toolResult('shell');
   await writeFile(fixture.path, `old prefix\n${'x'.repeat(64 * 1024)}\nfixture started\n`);
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   await openTask(fixture);
-  const output = () => container.querySelector('[data-task-output]')?.textContent;
   expect(container.textContent).toContain('Terminal output');
-  expect(output()).toContain('fixture started');
-  expect(output()).not.toContain('old prefix');
+  expect(terminalOutput()).toContain('fixture started');
+  expect(terminalOutput()).not.toContain('old prefix');
   await appendFile(fixture.path, 'fixture advanced\n');
-  await act(() => vi.advanceTimersByTimeAsync(1999));
-  expect(output()).not.toContain('fixture advanced');
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1);
-    await pending;
-  });
-  expect(output()).toContain('fixture started');
-  expect(output()).toContain('fixture advanced');
+  await advancePoll(1_999);
+  expect(terminalOutput()).not.toContain('fixture advanced');
+  await advancePoll(1);
+  expect(terminalOutput()).toContain('fixture started');
+  expect(terminalOutput()).toContain('fixture advanced');
 });
+
+it('keeps the current Bash output until the ten-second data saver poll', async () => {
+  const fixture = toolResult('shell');
+  await writeFile(fixture.path, 'fixture started\n');
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing local HTTP port');
+
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const store = createStore();
+    store.set(lodyControlConnectionStateAtom, 'online');
+    store.set(lodyConnectionProbeUrlAtom, `http://127.0.0.1:${address.port}/probe`);
+    let request = once(server, 'request');
+    await openTask(fixture, store, async () => {
+      for (let sample = 0; sample < 3; sample++) {
+        const [, response] = await request;
+        request = once(server, 'request');
+        await act(async () => {
+          vi.advanceTimersByTime(2_000);
+          response.end('ok');
+          await request;
+        });
+      }
+      expect(container.textContent).toContain('Slow network · Data saver on');
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    });
+    expect(terminalOutput()).toContain('fixture started');
+    await appendFile(fixture.path, 'fixture advanced on slow network\n');
+
+    await advancePoll(2_000);
+    expect(terminalOutput()).not.toContain('fixture advanced on slow network');
+    await advancePoll(7_999);
+    expect(terminalOutput()).not.toContain('fixture advanced on slow network');
+    await advancePoll(1);
+    expect(terminalOutput()).toContain('fixture advanced on slow network');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 15_000);
 
 it('renders the last ten JSONL tool calls with their arguments and result summaries', async () => {
   const fixture = toolResult('agent');

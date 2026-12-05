@@ -155,14 +155,15 @@ const renderPlanModeToggle = (
   {
     values,
     onChange,
+    displayLabel,
   }: {
     values?: Record<string, AcpConfigOptionValue>;
     onChange?: (configId: string, value: AcpConfigOptionValue) => void;
+    displayLabel: string;
   }
 ) => {
   const value = resolvePlanModeSelectorEnabled(selector, values?.[selector.configId]);
   const disabled = !onChange;
-  const displayLabel = 'Plan';
 
   return (
     <Tooltip key={selector.configId} delayDuration={300}>
@@ -220,6 +221,7 @@ export function AcpFooterSelectorGroup({
   onConfigOptionChange,
   contentClassName,
 }: AcpFooterSelectorGroupProps) {
+  const { t } = useTranslation();
   const { modelSelectors, thoughtLevelSelectors, booleanSelectors, otherSelectors } =
     orderAcpConfigOptionSelectors(configOptionSelectors);
 
@@ -232,13 +234,13 @@ export function AcpFooterSelectorGroup({
           value={selectedModelId}
           onChange={(value) => onModelChange?.(value)}
           options={modelOptions}
-          placeholder="Model"
+          placeholder={t('chat.runConfig.modelLabel')}
           disabled={!onModelChange || modelOptions.length === 0}
           align="start"
           showDescription
-          ariaLabel="Model"
+          ariaLabel={t('chat.runConfig.modelLabel')}
           contentClassName={contentClassName}
-          triggerTitle="Model"
+          triggerTitle={t('chat.runConfig.modelLabel')}
         />
       ) : modelSelectors[0]?.type === 'select' ? (
         renderConfigSelector(modelSelectors[0], {
@@ -323,6 +325,7 @@ export function AcpBottomBarModeSelector({
     <>
       {planModeSelectors.map((selector) =>
         renderPlanModeToggle(selector, {
+          displayLabel: t('chat.runConfig.planLabel'),
           values: configOptionValues,
           onChange: onConfigOptionChange,
         })
@@ -345,15 +348,15 @@ export function AcpBottomBarModeSelector({
           value={selectedModeId}
           onChange={(value) => onModeChange?.(value)}
           options={modeOptions}
-          placeholder="Mode"
+          placeholder={t('chat.modeSelector.placeholder')}
           disabled={!onModeChange || modeOptions.length === 0}
           align="start"
           showDescription
           icon={getModeIcon(selectedModeId ?? null)}
           className={getSelectorTagClassName(tone)}
-          ariaLabel="Permission mode"
+          ariaLabel={t('chat.modeSelector.permissionMode')}
           contentClassName={contentClassName}
-          triggerTitle="Permission mode"
+          triggerTitle={t('chat.modeSelector.permissionMode')}
         />
       ) : permissionSelector?.type === 'select' ? (
         renderConfigSelector(permissionSelector, {

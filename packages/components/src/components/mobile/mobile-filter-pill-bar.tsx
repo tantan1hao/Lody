@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, ChevronDown, Filter } from 'lucide-react';
@@ -97,18 +98,16 @@ export type MobileFilterPillBarProps = {
 const PANEL_TRANSITION = { duration: 0.18, ease: [0.32, 0.72, 0, 1] as const };
 
 export function MobileFilterPillBar({ pills, className }: MobileFilterPillBarProps) {
+  const { t } = useTranslation();
   const [openPillId, setOpenPillId] = useState<string | null>(null);
-  const activePill = openPillId
-    ? (pills.find((pill) => pill.id === openPillId) ?? null)
-    : null;
+  const activePill = openPillId ? (pills.find((pill) => pill.id === openPillId) ?? null) : null;
 
   /* Inline accordion only renders for single / multi pills. Aggregate
      pills open their own drawer (rendered below). Splitting the
      branches here keeps the AnimatePresence height animation
      focused on the in-flow accordion case where it actually
      applies. */
-  const inlineActivePill =
-    activePill && activePill.kind !== 'aggregate' ? activePill : null;
+  const inlineActivePill = activePill && activePill.kind !== 'aggregate' ? activePill : null;
   const aggregatePills = pills.filter(
     (pill): pill is AggregateFilterPill => pill.kind === 'aggregate'
   );
@@ -117,7 +116,7 @@ export function MobileFilterPillBar({ pills, className }: MobileFilterPillBarPro
     <div className={cn('mobile-filter-pill-bar relative', className)}>
       <div
         role="toolbar"
-        aria-label="filters"
+        aria-label={t('sidebar.filters')}
         className="hide-scrollbar flex shrink-0 items-center gap-2 overflow-x-auto px-3 pt-2 pb-1.5"
       >
         {pills.map((pill) => (
@@ -125,9 +124,7 @@ export function MobileFilterPillBar({ pills, className }: MobileFilterPillBarPro
             key={pill.id}
             pill={pill}
             isOpen={openPillId === pill.id}
-            onToggle={() =>
-              setOpenPillId((current) => (current === pill.id ? null : pill.id))
-            }
+            onToggle={() => setOpenPillId((current) => (current === pill.id ? null : pill.id))}
           />
         ))}
       </div>
@@ -203,10 +200,7 @@ function FilterPillButton({
         <span className="whitespace-nowrap">{pill.label}</span>
         <span
           aria-hidden="true"
-          className={cn(
-            'h-3.5 w-px',
-            isOpen || hasActiveFilter ? 'bg-primary/30' : 'bg-border/70'
-          )}
+          className={cn('h-3.5 w-px', isOpen || hasActiveFilter ? 'bg-primary/30' : 'bg-border/70')}
         />
         <Filter className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
         {hasActiveFilter ? (
@@ -245,10 +239,7 @@ function FilterPillButton({
     >
       <span className="whitespace-nowrap">{label}</span>
       <ChevronDown
-        className={cn(
-          'h-3 w-3 shrink-0 transition-transform',
-          isOpen ? 'rotate-180' : 'rotate-0'
-        )}
+        className={cn('h-3 w-3 shrink-0 transition-transform', isOpen ? 'rotate-180' : 'rotate-0')}
         strokeWidth={2}
         aria-hidden="true"
       />

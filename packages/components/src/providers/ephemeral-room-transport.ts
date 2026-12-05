@@ -127,6 +127,10 @@ export abstract class EphemeralRoomTransport<
 
   abstract shouldRestartOnExternalWake(nowMs?: number): boolean;
 
+  protected restartFromLastStart(): void {
+    if (this.lastStartArgs) this.start(this.lastStartArgs);
+  }
+
   start(args: EphemeralRoomStartArgs): void {
     void this.teardownResources(`failed to close previous ${this.roomLabel}`);
     this.lastStartArgs = args;

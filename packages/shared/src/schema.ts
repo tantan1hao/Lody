@@ -834,7 +834,7 @@ export type WfCardMeta = {
   reviewFixes?: number;
   /** 实施卡最新对应的独立验收卡号 */
   verdictCard?: string;
-  /** 回传没送到项目经理 */
+  /** 结果没送到 cc */
   cbFail?: boolean;
   callback?: string;
   /** 提炼的一句话阻断/未过关键结论（暗红高亮用） */

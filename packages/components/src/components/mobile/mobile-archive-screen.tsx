@@ -94,7 +94,7 @@ export function MobileArchiveScreen({
                 onClick={onOpenMobileDrawer}
               >
                 <PanelLeft className="h-4 w-4" />
-                <span className="sr-only">Open sidebar</span>
+                <span className="sr-only">{t('sidebar.open')}</span>
               </Button>
               <div className="flex items-center gap-2">
                 <Archive className="h-4 w-4 text-muted-foreground" />

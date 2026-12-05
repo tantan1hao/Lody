@@ -2258,9 +2258,15 @@ const SessionDetail = ({
   // Archive the parent session from the header menu (desktop)
   const handleArchiveCurrentSession = useCallback(async () => {
     if (!activeSession) return;
-    await archiveSession(activeSession.id);
+    try {
+      await archiveSession(activeSession.id);
+    } catch (error) {
+      console.error('Failed to archive conversation', error);
+      toast.error(t('sessions.archiveFailed'));
+      return;
+    }
     handleBackToList();
-  }, [activeSession, archiveSession, handleBackToList]);
+  }, [activeSession, archiveSession, handleBackToList, t]);
 
   // Archive the active tab (mobile more menu) — archives child if child is active, parent otherwise
   const handleArchiveActiveTab = useCallback(async () => {
@@ -2274,16 +2280,14 @@ const SessionDetail = ({
       await handleTabClose(activeTabSessionId);
     } else {
       // Archiving the parent
-      await archiveSession(activeSession.id);
-      handleBackToList();
+      await handleArchiveCurrentSession();
     }
   }, [
     activeDraftTab,
     activeSession,
     activeTabSessionId,
-    archiveSession,
     closeDraftTab,
-    handleBackToList,
+    handleArchiveCurrentSession,
     handleTabClose,
     sessionId,
   ]);
@@ -3486,7 +3490,7 @@ const SessionDetail = ({
     [t, takePendingFork]
   );
   const handleNavigateSession = useCallback(
-    (target: SessionNavigationTarget) => {
+    (target: SessionNavigationTarget, options?: { selectConversation: true }) => {
       const location = getSessionNavigationLocation(target);
       if (location.sessionId === sessionId) {
         handleSessionTabSelect(target.tabSessionId ?? target.sessionId);
@@ -3497,21 +3501,43 @@ const SessionDetail = ({
       void router.navigate({
         to: '/$workspaceName/sessions/$sessionId',
         params: { workspaceName: workspaceSlug, sessionId: location.sessionId },
-        search: { tab: location.tab },
+        search: {
+          // An explicit conversation deep link skips persisted tabs and viewers.
+          tab:
+            location.tab ??
+            (options?.selectConversation ? `session:${location.sessionId}` : undefined),
+        },
       });
     },
     [handleSessionTabSelect, router, sessionId, workspaceSlug]
   );
   const handleOpenBackgroundTaskSession = useCallback(
-    (childSessionId: string) => {
-      if (childSessions.some((child) => child.id === childSessionId)) {
-        handleSessionTabSelect(childSessionId);
-        if (isMobile) setMobileBackgroundTasksOpen(false);
+    (ownerSessionId: string) => {
+      if (isMobile) setMobileBackgroundTasksOpen(false);
+      if (childSessions.some((child) => child.id === ownerSessionId)) {
+        handleSessionTabSelect(ownerSessionId);
         return;
       }
-      handleNavigateSession({ sessionId: childSessionId as SessionId });
+      const sideSession =
+        !isMobile && visibleSideSessions.find((side) => side.id === ownerSessionId);
+      if (sideSession) {
+        selectSidePanelTab(getSideSessionPanelTabId(sideSession.id));
+        setIsSidebarOpen(true);
+        return;
+      }
+      handleNavigateSession(
+        { sessionId: ownerSessionId as SessionId },
+        { selectConversation: true }
+      );
     },
-    [childSessions, handleNavigateSession, handleSessionTabSelect, isMobile]
+    [
+      childSessions,
+      handleNavigateSession,
+      handleSessionTabSelect,
+      isMobile,
+      selectSidePanelTab,
+      visibleSideSessions,
+    ]
   );
 
   // When a viewer tab is selected, activate the viewer surface for the current session.
