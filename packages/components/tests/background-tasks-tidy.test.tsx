@@ -8,8 +8,11 @@ import { initI18n } from '../src/i18n';
 import { BackgroundTasksView } from '../src/components/sessions/background-tasks-panel';
 import type { BackgroundTaskHistoryEntry } from '../src/lib/background-tasks';
 
-const NOW = Date.UTC(2026, 11, 5, 12);
-const HOUR = 3_600_000;
+const NOW = Date.UTC(2026, 11, 4, 16, 20); // 2026-12-05 00:20 in Shanghai
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const SHANGHAI_MIDNIGHT = Date.UTC(2026, 11, 4, 16);
 const sessionId = 'background-tasks-tidy-test' as SessionId;
 
 function task(
@@ -92,11 +95,12 @@ function click(label: string | RegExp) {
   act(() => button?.click());
 }
 
-it('pins old failures above running tasks and moves recently finished rows into collapsed history as they age', () => {
+it('pins old failures above running tasks and shows completions from the last hour across midnight', () => {
   render([
     task('Still running', 2 * HOUR, { status: 'in_progress' }),
-    task('One hour boundary', HOUR),
-    task('Old completed task', HOUR + 1000),
+    task('Finished before Shanghai midnight', 30 * MINUTE),
+    task('Finished exactly one hour ago', HOUR),
+    task('Finished more than an hour ago', HOUR + 1),
     task('Needs attention', 48 * HOUR, { status: 'failed' }),
     task('Missing completion timestamp', 2 * HOUR, { omitEnd: true }),
   ]);
@@ -105,13 +109,22 @@ it('pins old failures above running tasks and moves recently finished rows into 
   expect(
     container.querySelector('button .text-status-danger')?.closest('button')?.textContent
   ).toContain('Needs attention');
-  expect(text).toContain('One hour boundary');
+  expect(text).toContain('Finished in the last hour (2)');
+  expect(text).toContain('Finished before Shanghai midnight');
+  expect(text).toContain('Finished exactly one hour ago');
   expect(text).toContain('History (2)');
-  expect(text).not.toContain('Old completed task');
+  expect(text).not.toContain('Finished more than an hour ago');
   expect(text).not.toContain('Missing completion timestamp');
+});
+
+it('moves a task into history when the hour elapses even without a running task', () => {
+  render([task('Finished nearly one hour ago', HOUR - 1000)]);
+  expect(container.textContent).toContain('Finished in the last hour (1)');
   act(() => vi.advanceTimersByTime(1000));
-  expect(container.textContent).not.toContain('One hour boundary');
-  expect(container.textContent).toContain('History (3)');
+  expect(container.textContent).toContain('Finished nearly one hour ago');
+  act(() => vi.advanceTimersByTime(1));
+  expect(container.textContent).not.toContain('Finished nearly one hour ago');
+  expect(container.textContent).toContain('History (1)');
 });
 
 it('only hides known short successful read-only Bash commands and prefers the tool description', () => {
@@ -137,19 +150,18 @@ it('only hides known short successful read-only Bash commands and prefers the to
 });
 
 it('expands 696 history tasks by day and keeps older rows unmounted until requested', () => {
+  const pastUtcMidnight = Date.UTC(2026, 11, 4, 0, 6);
   render(
-    Array.from({ length: 696 }, (_, index) =>
-      task(
-        `Archive row #${String(index).padStart(3, '0')}`,
-        (index < 695 ? 24 : 48) * HOUR + index * 1000
-      )
-    )
+    Array.from({ length: 696 }, (_, index) => {
+      const end = index < 695 ? pastUtcMidnight - index * 1000 : SHANGHAI_MIDNIGHT - DAY - 1000;
+      return task(`Archive row #${String(index).padStart(3, '0')}`, NOW - end);
+    })
   );
   expect(container.textContent).toContain('History (696)');
   expect(container.textContent).not.toContain('Archive row');
   click('History (696)');
   expect(container.textContent).not.toContain('Archive row');
-  click(/\(695\)/);
+  click('Dec 4, 2026 (695)');
   expect(container.textContent).toContain('Archive row #000');
   expect(container.textContent).not.toContain('Archive row #694');
   expect(container.textContent).not.toContain('Archive row #695');
@@ -159,6 +171,6 @@ it('expands 696 history tasks by day and keeps older rows unmounted until reques
   expect(container.textContent).toContain('Archive row #025');
   expect(container.textContent).not.toContain('Archive row #000');
   expect(container.textContent).not.toContain('Archive row #694');
-  click(/\(1\)/);
+  click('Dec 3, 2026 (1)');
   expect(container.textContent).toContain('Archive row #695');
 });

@@ -54,6 +54,11 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ui/collap
 import { ScrollArea } from '@/ui/scroll-area';
 
 const RECENT_MS = 60 * 60 * 1000;
+const SHANGHAI_TIME_ZONE = 'Asia/Shanghai';
+const shanghaiDayKey = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SHANGHAI_TIME_ZONE,
+  dateStyle: 'short',
+});
 const PAGE_SIZE = 25;
 
 /**
@@ -130,7 +135,7 @@ export function BackgroundTasksView({
     [history, sessionId, stoppedTimes]
   );
   const [selection, setSelection] = useState<{ sessionId: SessionId; taskId: string }>();
-  const nowMs = useNow(tasks);
+  const { nowMs, windowMs } = useTaskClocks(tasks);
 
   useEffect(() => setSelection(undefined), [sessionId]);
 
@@ -150,18 +155,26 @@ export function BackgroundTasksView({
     requestTaskControl,
     isDetailVisible
   );
-  const failed: BackgroundTask[] = [];
-  const running: BackgroundTask[] = [];
-  const recent: BackgroundTask[] = [];
-  const historyTasks: BackgroundTask[] = [];
-  const quickQueries: BackgroundTask[] = [];
-  for (const task of tasks) {
-    if (task.status === 'failed') failed.push(task);
-    else if (task.status === 'running') running.push(task);
-    else if (task.isQuickQuery) quickQueries.push(task);
-    else if (task.endedAtMs !== undefined && task.endedAtMs >= nowMs - RECENT_MS) recent.push(task);
-    else historyTasks.push(task);
-  }
+  const { failed, running, recent, historyTasks, quickQueries } = useMemo(() => {
+    const failed: BackgroundTask[] = [];
+    const running: BackgroundTask[] = [];
+    const recent: BackgroundTask[] = [];
+    const historyTasks: BackgroundTask[] = [];
+    const quickQueries: BackgroundTask[] = [];
+    for (const task of tasks) {
+      if (task.status === 'failed') failed.push(task);
+      else if (task.status === 'running') running.push(task);
+      else if (task.isQuickQuery) quickQueries.push(task);
+      else if (
+        task.endedAtMs !== undefined &&
+        task.endedAtMs >= windowMs - RECENT_MS &&
+        task.endedAtMs <= windowMs
+      )
+        recent.push(task);
+      else historyTasks.push(task);
+    }
+    return { failed, running, recent, historyTasks, quickQueries };
+  }, [tasks, windowMs]);
 
   const jump = (historyId: string) => {
     requestScrollToHistory({ sessionId, historyId });
@@ -279,28 +292,45 @@ export function BackgroundTasksView({
   );
 }
 
-function useNow(tasks: readonly BackgroundTask[]): number {
-  const [now, setNow] = useState(() => Date.now());
+function useTaskClocks(tasks: readonly BackgroundTask[]) {
+  const [clocks, setClocks] = useState(() => {
+    const nowMs = Date.now();
+    return { nowMs, windowMs: nowMs };
+  });
   useEffect(() => {
     const hasRunning = tasks.some((task) => task.status === 'running');
     let timer: number | undefined;
+    let nextWindowChange = -Infinity;
     function tick() {
       const current = Date.now();
-      setNow(current);
-      let nextTick = hasRunning ? current + 1000 : Infinity;
-      for (const task of tasks) {
-        if (task.status === 'failed' || task.isQuickQuery || task.endedAtMs === undefined) continue;
-        const expires = task.endedAtMs + RECENT_MS + 1;
-        if (expires > current) nextTick = Math.min(nextTick, expires);
+      const windowChanged = current >= nextWindowChange;
+      if (windowChanged) {
+        nextWindowChange = Infinity;
+        for (const task of tasks) {
+          const end = task.endedAtMs;
+          if (
+            end === undefined ||
+            task.status === 'failed' ||
+            task.status === 'running' ||
+            task.isQuickQuery
+          )
+            continue;
+          const transition = end > current ? Math.ceil(end) : Math.floor(end + RECENT_MS) + 1;
+          if (transition > current) nextWindowChange = Math.min(nextWindowChange, transition);
+        }
       }
-      if (Number.isFinite(nextTick)) {
-        timer = window.setTimeout(tick, Math.min(nextTick - current, RECENT_MS));
-      }
+      setClocks((previous) => ({
+        nowMs: current,
+        windowMs: windowChanged ? current : previous.windowMs,
+      }));
+      const next = hasRunning ? Math.min(nextWindowChange, current + 1000) : nextWindowChange;
+      if (Number.isFinite(next))
+        timer = window.setTimeout(tick, Math.min(next - current, RECENT_MS));
     }
     tick();
     return () => window.clearTimeout(timer);
   }, [tasks]);
-  return now;
+  return clocks;
 }
 
 function TaskGroup({ title, children }: { title: string; children: ReactNode }) {
@@ -337,20 +367,26 @@ function TaskHistory({
   locale: string;
 }) {
   const { t } = useTranslation();
-  const days = new Map<string, { key: string; date?: Date; tasks: BackgroundTask[] }>();
-  for (const task of tasks) {
-    const timestamp = task.endedAtMs ?? task.startedAtMs;
-    const candidate = timestamp === undefined ? undefined : new Date(timestamp);
-    const date = candidate && Number.isFinite(candidate.getTime()) ? candidate : undefined;
-    const key = date?.toDateString() ?? '';
-    const day = days.get(key) ?? { key, date, tasks: [] };
-    day.tasks.push(task);
-    days.set(key, day);
-  }
-  const format = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
+  const days = useMemo(() => {
+    const groups = new Map<string, { key: string; date?: Date; tasks: BackgroundTask[] }>();
+    for (const task of tasks) {
+      const timestamp = task.endedAtMs ?? task.startedAtMs;
+      const candidate = timestamp === undefined ? undefined : new Date(timestamp);
+      const date = candidate && Number.isFinite(candidate.getTime()) ? candidate : undefined;
+      const key = date ? shanghaiDayKey.format(date) : '';
+      const day = groups.get(key) ?? { key, date, tasks: [] };
+      day.tasks.push(task);
+      groups.set(key, day);
+    }
+    return [...groups.values()];
+  }, [tasks]);
+  const format = useMemo(
+    () => new Intl.DateTimeFormat(locale, { timeZone: SHANGHAI_TIME_ZONE, dateStyle: 'medium' }),
+    [locale]
+  );
   return (
     <PagedItems
-      items={[...days.values()]}
+      items={days}
       renderItem={(day) => (
         <TaskDisclosure
           key={day.key}
@@ -451,11 +487,13 @@ function useStatusLabel() {
   };
 }
 
-function formatClock(ms: number | undefined): string {
+function formatClock(ms: number | undefined, nowMs: number): string {
   if (ms === undefined) return '—';
   const date = new Date(ms);
-  const sameDay = new Date().toDateString() === date.toDateString();
+  if (!Number.isFinite(date.getTime())) return '—';
+  const sameDay = shanghaiDayKey.format(nowMs) === shanghaiDayKey.format(date);
   return date.toLocaleString(undefined, {
+    timeZone: SHANGHAI_TIME_ZONE,
     ...(sameDay ? {} : { month: '2-digit', day: '2-digit' }),
     hour: '2-digit',
     minute: '2-digit',
@@ -505,7 +543,7 @@ function TaskRow({
           <span className={cn(task.status === 'failed' && 'text-status-danger')}>
             {statusLabel(task.status)}
           </span>
-          <span>{formatClock(task.startedAtMs)}</span>
+          <span>{formatClock(task.startedAtMs, nowMs)}</span>
           <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
         </div>
       </button>
@@ -747,10 +785,10 @@ function BackgroundTaskDetail({
               {task.actor ? <span className="text-muted-foreground"> · {task.actor}</span> : null}
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.started', 'Started')}>
-              <span className="tabular-nums">{formatClock(task.startedAtMs)}</span>
+              <span className="tabular-nums">{formatClock(task.startedAtMs, nowMs)}</span>
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.ended', 'Ended')}>
-              <span className="tabular-nums">{formatClock(task.endedAtMs)}</span>
+              <span className="tabular-nums">{formatClock(task.endedAtMs, nowMs)}</span>
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.duration', 'Duration')}>
               <span className="tabular-nums">
