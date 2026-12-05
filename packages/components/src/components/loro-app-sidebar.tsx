@@ -3296,6 +3296,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
           ...item,
           title: row.title,
           sectionLabel: label,
+          workflowOwnerSessionId: row.ownerSessionId,
           workflowStatus: key === 'running'
             ? t('sidebar.workflow.round', '第 {{round}} 轮 · {{review}}', {
                 round: row.round,

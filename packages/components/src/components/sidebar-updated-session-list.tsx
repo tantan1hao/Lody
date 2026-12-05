@@ -1,4 +1,5 @@
 import { SidebarSessionWindow } from './sidebar-session-window';
+import { TalkToOwnerButton } from './jiangong/talk-to-owner';
 import {
   memo,
   useCallback,
@@ -175,6 +176,7 @@ export type SidebarUpdatedItem = {
   sharing?: SessionSharingState;
   workflowStatus?: string;
   workflowReport?: { sessionId: string; label: string };
+  workflowOwnerSessionId?: string | null;
 };
 
 /**
@@ -1010,6 +1012,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
           ? undefined
           : (event) => {
               if (!onSelect) return;
+              if (event.target !== event.currentTarget) return;
               if (event.key !== 'Enter' && event.key !== ' ') return;
               event.preventDefault();
               onSelect(item.id);
@@ -1052,7 +1055,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
           />
         ) : null}
         <div
-          className={cn('min-w-0 flex-1 flex items-center truncate text-sm')}
+          className={cn('min-w-0 flex-1 truncate text-sm', !item.workflowStatus && 'flex items-center')}
           // Double-click to rename is scoped to the title only, so double-clicking
           // elsewhere on the row (e.g. the two-step Archive confirm button) cannot
           // accidentally trigger a rename.
@@ -1064,12 +1067,12 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
           }}
         >
           {titleNode}
+          {item.workflowStatus ? (
+            <span className="block truncate text-[11px] text-sidebar-foreground-muted">
+              {item.workflowStatus}
+            </span>
+          ) : null}
         </div>
-        {item.workflowStatus ? (
-          <span className="shrink-0 whitespace-nowrap text-[11px] text-sidebar-foreground-muted">
-            {item.workflowStatus}
-          </span>
-        ) : null}
         {workflowReport ? (
           <a
             href={reportHref}
@@ -1093,6 +1096,13 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
           >
             {workflowReport.label}
           </a>
+        ) : null}
+        {item.workflowOwnerSessionId !== undefined && onSelect ? (
+          <TalkToOwnerButton
+            sessionId={item.workflowOwnerSessionId}
+            onOpen={onSelect}
+            className={cn('relative z-20', !isMobile && 'min-h-7 px-1.5')}
+          />
         ) : null}
         {/* Keep PR at the right edge, with All Changes totals immediately before it. */}
         <SidebarRowEndSlot

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { WfHoldInfo } from '@lody/shared';
 import { cn } from '@/lib/utils';
 import { hm, type CardItem } from './jiangong-view';
+import { findWfOwnerSession, TalkToOwnerButton } from './talk-to-owner';
 
 const STALLED_SECONDS = 30 * 60;
 const blockedStatuses = new Set([
@@ -140,7 +141,15 @@ export function JiangongBoardSummary({
               ? wf?.doing || title
               : title;
     const receipt = delivered.find((card) => httpLink(card.main.wf.previewHtml)) ?? delivered[0];
+    const receiptCardId = receipt?.main.wf.of ?? receipt?.card;
+    const receiptCards = receipt
+      ? group.flat.filter(
+          (card) => card.card === receiptCardId || card.main.wf.of === receiptCardId
+        )
+      : [];
     return {
+      ownerSession: findWfOwnerSession(group.flat),
+      receiptOwnerSession: findWfOwnerSession(receiptCards),
       project: group.project,
       latest: Math.max(group.latest, group.hold?.at ?? 0),
       status,
@@ -262,16 +271,20 @@ export function JiangongBoardSummary({
                 className="col-start-4 row-span-2 row-start-1 size-4 text-muted-foreground sm:col-start-5 sm:row-span-1"
               />
             </button>
+            <TalkToOwnerButton sessionId={row.ownerSession} onOpen={onSession} />
             {row.link ? (
-              <a
-                href={row.link}
-                target="_blank"
-                rel="noreferrer"
-                className="flex min-h-11 shrink-0 items-center gap-1 px-2 text-xs text-primary hover:underline"
-              >
-                {t('jiangong.summary.artifact', '交付物')}
-                <ExternalLink aria-hidden className="hidden size-3 sm:block" />
-              </a>
+              <div className="flex shrink-0 flex-col items-stretch border-l border-border/60 sm:flex-row">
+                <a
+                  href={row.link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-8 shrink-0 items-center justify-center gap-1 px-2 text-xs text-primary hover:underline sm:min-h-11"
+                >
+                  {t('jiangong.summary.artifact', '交付物')}
+                  <ExternalLink aria-hidden className="hidden size-3 sm:block" />
+                </a>
+                <TalkToOwnerButton sessionId={row.receiptOwnerSession} onOpen={onSession} />
+              </div>
             ) : row.receiptSession ? (
               <button
                 type="button"
