@@ -95,6 +95,7 @@ import {
 } from '@/atoms/runtime';
 import type { LodyControlConnectionState } from '@/atoms/control-connection';
 import { createManagedStoreCache } from './store-ref-tracker';
+import { startStateReconciliation } from './state-reconciliation';
 import { waitForRoomToSync } from './room-sync';
 import {
   createLocalReconnectLoop,
@@ -587,6 +588,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   let reconnectingStatusVisible = false;
   let localReconnectLoop: LocalReconnectLoop | null = null;
   let cloudReconnectLoop: LocalReconnectLoop | null = null;
+  let stateReconciliation: ReturnType<typeof startStateReconciliation> | undefined;
   let reconnectBackstopTimer: ReturnType<typeof setInterval> | null = null;
   let releaseIdleDocumentStoresBeforeReconnect: () => Promise<void> = async () => {};
   // Background eager-sync coordinator. Assigned once all of its port
@@ -3481,6 +3483,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           startPresenceTransport();
         }
       }
+      stateReconciliation?.afterReconnect();
       console.info('createWorkspaceRuntime: reconnect attempt completed', {
         workspaceId,
         reason,
@@ -3576,6 +3579,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
             startPresenceTransport();
           }
         }
+        stateReconciliation?.afterReconnect();
       },
       onStateChange: () => {},
       onError: (error) => {
@@ -3666,6 +3670,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
    * Create a session store that can read local data immediately (offline-first).
    * Remote sync is deferred until transport is ready (workspaceId is set).
    */
+  const sessionHistories = new Map<string, () => { count: number; lastId: string | undefined }>();
   const createSessionStore = async (sessionId: SessionId): Promise<SessionDocStore> => {
     const roomId = getSessionRoomId(sessionId);
 
@@ -3683,6 +3688,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       debug: false,
     });
 
+    sessionHistories.set(roomId, () => {
+      const { history } = mirror.getState();
+      return { count: history.length, lastId: history.at(-1)?.id };
+    });
     const syncTracker = createTrackedRoomSyncTracker(roomId);
     // Track subscription for cleanup
     let roomSub: Awaited<ReturnType<typeof persistedDoc.joinRoom>> | null = null;
@@ -3818,6 +3827,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       subscribe: (listener) => mirror.subscribe(listener),
       dispose: () => {
         disposed = true;
+        sessionHistories.delete(roomId);
         stopSyncNow();
         syncTracker.dispose();
         mirror.dispose();
@@ -4390,6 +4400,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         clearInterval(reconnectBackstopTimer);
         reconnectBackstopTimer = null;
       }
+      stateReconciliation?.dispose();
       untrackPresenceSync();
       unsubscribeStartupAcpCapabilitiesPresence();
       unsubscribePresenceSyncState?.();
@@ -4539,6 +4550,15 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     emitControlConnectionState();
   };
   document.addEventListener('visibilitychange', handleVisibilityChange);
+  stateReconciliation = startStateReconciliation({
+    repo,
+    canReconcile: () => transportAttached && !disposePromise && isBrowserOnline(),
+    getSessionHistories: () =>
+      new Map([...sessionHistories].filter(([roomId]) => roomSyncRegistry.isJoined(roomId))),
+    refreshStalePresence: () => {
+      if (presenceTransport.shouldRestartOnExternalWake()) triggerReconnect('visibility-wake');
+    },
+  });
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
   // Level-triggered backstop: even if every event edge above is missed (a
