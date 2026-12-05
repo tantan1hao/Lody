@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
 import {
   getMachineRoomId,
   getSessionRoomId,
@@ -20,8 +20,12 @@ type LocalBoardFile = {
   wfBoard?: {
     cards?: unknown;
     holds?: unknown;
+    ccRulings?: Record<string, string | null>;
+    seedSessions?: boolean;
   };
 };
+
+export const localFullCcRulingsAtom = atom<Readonly<Record<string, string | null>>>({});
 
 /**
  * Local phone acceptance serves the board next to the web app. A missing file
@@ -65,21 +69,51 @@ function applyLocalFullBoard(
     };
   });
   setSessions((prev) => {
-    if (hasVisibleMainBrain(prev)) return prev;
-    return {
-      ...prev,
-      [getSessionRoomId(LOCAL_FULL_MAIN_BRAIN_ID)]: {
-        id: LOCAL_FULL_MAIN_BRAIN_ID,
-        title: '主脑',
-        userId: userId ?? LOCAL_FULL_USER_ID,
+    const owner = userId ?? LOCAL_FULL_USER_ID;
+    let next = prev;
+    if (!hasVisibleMainBrain(prev)) {
+      next = {
+        ...prev,
+        [getSessionRoomId(LOCAL_FULL_MAIN_BRAIN_ID)]: {
+          id: LOCAL_FULL_MAIN_BRAIN_ID,
+          title: '主脑',
+          userId: owner,
+          machineId: LOCAL_FULL_MACHINE_ID,
+          cliType: 'builtin',
+          agentType: 'claude',
+          isArchived: false,
+          createdAt: new Date().toISOString(),
+          lastMessageAt: Date.now(),
+        } as SessionMeta,
+      };
+    }
+    if (!wfBoard.seedSessions || !Array.isArray(wfBoard.cards)) return next;
+    for (const entry of wfBoard.cards) {
+      if (!entry || typeof entry !== 'object') continue;
+      const card = entry as { card?: unknown; title?: unknown };
+      if (typeof card.card !== 'string' || !card.card) continue;
+      const id = `local-card-${card.card}` as SessionId;
+      const roomId = getSessionRoomId(id);
+      if (next[roomId]) continue;
+      if (next === prev) next = { ...prev };
+      const updatedAt =
+        typeof (entry as { updatedAt?: unknown }).updatedAt === 'number'
+          ? (entry as { updatedAt: number }).updatedAt
+          : Math.floor(Date.now() / 1000);
+      next[roomId] = {
+        id,
+        title: typeof card.title === 'string' && card.title ? card.title : card.card,
+        userId: owner,
         machineId: LOCAL_FULL_MACHINE_ID,
         cliType: 'builtin',
         agentType: 'claude',
         isArchived: false,
-        createdAt: new Date().toISOString(),
-        lastMessageAt: Date.now(),
-      } as SessionMeta,
-    };
+        createdAt: new Date(updatedAt * 1000).toISOString(),
+        lastMessageAt: updatedAt * 1000,
+        wf: entry,
+      } as SessionMeta;
+    }
+    return next;
   });
 }
 
@@ -89,8 +123,16 @@ export function useLocalFullBoard(): void {
   const machines = useAtomValue(machineMetaCacheAtom);
   const sessions = useAtomValue(sessionMetaCacheAtom);
   const userId = useAtomValue(userAtom)?.id ?? null;
+  const setRulings = useSetAtom(localFullCcRulingsAtom);
   const boardReady = machineHasBoard(machines);
   const brainReady = hasVisibleMainBrain(sessions);
+  const seedsReady = boardSeedsReady(sessions, loadedBoard);
+
+  const publish = (board: LocalWfBoard) => {
+    const rulings = board.ccRulings;
+    if (rulings && typeof rulings === 'object' && !Array.isArray(rulings)) setRulings(rulings);
+    applyLocalFullBoard(board, userId, setMachines, setSessions);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -102,16 +144,26 @@ export function useLocalFullBoard(): void {
       .then((body) => {
         if (cancelled || !body?.wfBoard || typeof body.wfBoard !== 'object') return;
         loadedBoard = body.wfBoard;
-        applyLocalFullBoard(body.wfBoard, userId, setMachines, setSessions);
+        publish(body.wfBoard);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [setMachines, setSessions, userId]);
+  }, [setMachines, setRulings, setSessions, userId]);
 
   useEffect(() => {
-    if ((boardReady && brainReady) || !loadedBoard) return;
-    applyLocalFullBoard(loadedBoard, userId, setMachines, setSessions);
-  }, [boardReady, brainReady, setMachines, setSessions, userId]);
+    if ((boardReady && brainReady && seedsReady) || !loadedBoard) return;
+    publish(loadedBoard);
+  }, [boardReady, brainReady, seedsReady, setMachines, setRulings, setSessions, userId]);
+}
+
+function boardSeedsReady(sessions: Record<string, SessionMeta>, board: LocalWfBoard | null): boolean {
+  if (!board?.seedSessions || !Array.isArray(board.cards)) return true;
+  return board.cards.every((entry) => {
+    if (!entry || typeof entry !== 'object') return true;
+    const card = (entry as { card?: unknown }).card;
+    if (typeof card !== 'string' || !card) return true;
+    return Boolean(sessions[getSessionRoomId(`local-card-${card}` as SessionId)]);
+  });
 }
