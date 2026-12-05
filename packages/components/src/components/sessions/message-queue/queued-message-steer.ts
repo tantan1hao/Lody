@@ -10,6 +10,13 @@ import {
 import type { WorkspaceRuntime } from '@/atoms/runtime';
 import { resyncMachineFlockRows } from '@/hooks/use-machine-flock-rows';
 
+export const STEER_DELIVERY_TIMEOUT_MS = 120_000;
+
+export function isSteerDeliveryExpired(timestamp: string): boolean {
+  const sentAt = Date.parse(timestamp);
+  return !Number.isFinite(sentAt) || Date.now() - sentAt >= STEER_DELIVERY_TIMEOUT_MS;
+}
+
 export function shouldRequestNativeQueueSteer(
   authority: AcpCapabilityAuthority,
   capability: Pick<AcpCapabilityCacheEntry, 'acknowledgedSteer'> | undefined

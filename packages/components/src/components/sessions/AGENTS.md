@@ -525,10 +525,12 @@ Session conversation page chain:
   optimistic UI. Message SUBMISSION ROUTING has one deliberate conservative
   exception to presence-only display state: an unfinished assistant transcript is
   an ordering barrier when presence is momentarily absent. `session-message-submit-route.ts`
-  must queue in that state (even when the preference is guide; steering requires
-  positive live prompt activity), because queue promotion is safe for both a live
-  turn and a stale transcript while direct dispatch can create a second accepted
-  turn. This barrier affects routing only; it must not relight Working UI or enable
+  must defer in that state, because direct dispatch can create a second accepted
+  turn. Queue mode defers in the message queue. Guide mode persists a
+  `pending_apply` user entry and shows its delivery state above the composer.
+  The notice expires 120 seconds after submission. Manual recovery uses the same
+  user turn ID so the daemon can deduplicate a late acknowledgment.
+  This barrier affects routing only; it must not relight Working UI or enable
   Stop. That pre-start label is additionally suppressed whenever the
   status chip has an active connection/machine problem (`statusStripState !=
 null`: browser offline, machine removed or offline) — the chip owns that story,

@@ -77,6 +77,7 @@ import {
   refreshQueueSteerCapability,
   shouldRequestNativeQueueSteer,
 } from './message-queue';
+import { isSteerDeliveryExpired } from './message-queue/queued-message-steer';
 import {
   interruptThenSendQueuedMessage,
   queueHeadSendNowVisible,
@@ -2272,6 +2273,7 @@ export const SessionChatInterface = memo(
       requestSessionCancel,
       requestSessionDispatch,
       requestSessionSteer,
+      resolvePendingSessionSteer,
       touchSessionActivity,
       transferSessionOwner,
     } = useSessionActions();
@@ -2615,6 +2617,21 @@ export const SessionChatInterface = memo(
       () => (sessionDoc?.history as SessionHistory[] | undefined) ?? [],
       [sessionDoc?.history]
     );
+    const streamSessionDoc = useMemo(() => {
+      if (
+        !sessionDoc?.history?.some(
+          (entry) => entry.role === 'user' && entry.status === 'pending_apply'
+        )
+      ) {
+        return sessionDoc;
+      }
+      return {
+        ...sessionDoc,
+        history: sessionDoc.history.filter(
+          (entry) => entry.role !== 'user' || entry.status !== 'pending_apply'
+        ),
+      };
+    }, [sessionDoc]);
     const nativeLiveHistoryText = useMemo(() => {
       try {
         return JSON.stringify(sessionHistory);
@@ -3676,15 +3693,16 @@ export const SessionChatInterface = memo(
           return false;
         }
         try {
-          await updateHistoryEntry(userTurnId, (entry) => ({
-            ...entry,
-            status: 'processing',
-            read: true,
-            inputConfig: {
-              ...entry.inputConfig,
-              _lodyDeliveryKind: 'steer',
-            },
-          }));
+          await updateHistoryEntry(userTurnId, (entry) =>
+            entry.status === 'pending_apply'
+              ? {
+                  ...entry,
+                  status: 'processing',
+                  read: true,
+                  inputConfig: { ...entry.inputConfig, _lodyDeliveryKind: 'steer' },
+                }
+              : entry
+          );
         } catch (error) {
           console.warn('Guide was applied before local history status updated', error);
         }
@@ -3700,6 +3718,52 @@ export const SessionChatInterface = memo(
       ]
     );
 
+    const deferredGuides = useRef(new Set<string>());
+    const [deferredGuideRevision, notifyDeferredGuide] = useState(0);
+    useEffect(() => {
+      if (isArchivedSession || isExternalHistoryRefreshing) return;
+      for (const entry of sessionHistory) {
+        if (!deferredGuides.current.has(entry.id)) continue;
+        if (entry.status !== 'pending_apply' || isSteerDeliveryExpired(entry.timestamp)) {
+          deferredGuides.current.delete(entry.id);
+          continue;
+        }
+        if (isGuidePromptBusy && (!guideTargetTurnId || !canRequestQueueSteer)) continue;
+        if (!isGuidePromptBusy && guideTargetTurnId) continue;
+        deferredGuides.current.delete(entry.id);
+        const delivery =
+          isGuidePromptBusy && guideTargetTurnId
+            ? guideHistoryEntry(entry.id, guideTargetTurnId)
+            : resolvePendingSessionSteer(session.id, entry.id, 'queue');
+        void delivery.catch((error: unknown) =>
+          console.warn('Deferred steer delivery failed', error)
+        );
+      }
+    }, [
+      canRequestQueueSteer,
+      deferredGuideRevision,
+      guideHistoryEntry,
+      guideTargetTurnId,
+      isArchivedSession,
+      isExternalHistoryRefreshing,
+      isGuidePromptBusy,
+      resolvePendingSessionSteer,
+      session.id,
+      sessionHistory,
+    ]);
+
+    const handlePendingSteer = useCallback(
+      async (id: string, outcome: 'queue' | 'cancel') => {
+        deferredGuides.current.delete(id);
+        try {
+          await resolvePendingSessionSteer(session.id, id, outcome);
+        } catch (error) {
+          toast.error(t('sessions.sendError'), { description: getErrorMessage(error) });
+        }
+      },
+      [resolvePendingSessionSteer, session.id, t]
+    );
+
     const enqueueInputBlocks = useCallback(
       async (
         inputBlocks: SessionInputBlock[],
@@ -3707,7 +3771,7 @@ export const SessionChatInterface = memo(
           createHistory?: boolean;
           existingUserTurnId?: string;
           requestDispatch?: boolean;
-          guideExpectedTurnId?: string;
+          guide?: { expectedTurnId?: string };
           modeIdOverride?: string | null;
           modelIdOverride?: string | null;
           configOptionValuesOverride?: Record<string, AcpConfigOptionValue>;
@@ -3744,7 +3808,7 @@ export const SessionChatInterface = memo(
               inputBlocks,
               timestamp: new Date().toISOString(),
               inputConfig,
-              status: options?.guideExpectedTurnId ? 'pending_apply' : 'pending',
+              status: options?.guide ? 'pending_apply' : 'pending',
               ...(session.sessionKind === 'room' ? { clientNonce: crypto.randomUUID() } : {}),
             });
             if (!pendingHistoryEntry) {
@@ -3790,8 +3854,11 @@ export const SessionChatInterface = memo(
               setInputActionState('ready');
               toast.error(t('sessions.sendError'), { description: getErrorMessage(err) });
             });
-          } else if (options?.guideExpectedTurnId && userTurnId) {
-            void guideHistoryEntry(userTurnId, options.guideExpectedTurnId)
+          } else if (options?.guide && userTurnId && !options.guide.expectedTurnId) {
+            deferredGuides.current.add(userTurnId);
+            notifyDeferredGuide((previous) => previous + 1);
+          } else if (options?.guide?.expectedTurnId && userTurnId) {
+            void guideHistoryEntry(userTurnId, options.guide.expectedTurnId)
               .then((applied) => {
                 captureSessionEvent('session/message_guide_result', {
                   user_turn_id: userTurnId,
@@ -4095,39 +4162,16 @@ export const SessionChatInterface = memo(
           model_id: turnModelId ?? null,
           config_option_count: Object.keys(turnConfigOptionValues).length,
         });
-        if (submitRoute.type === 'queue' || submitRoute.type === 'await_assistant_turn') {
-          const accepted = await queueInputBlocks(normalized, {
-            modeIdOverride: turnModeId,
-            modelIdOverride: turnModelId,
-            configOptionValuesOverride: turnConfigOptionValues,
-          });
-          const announcement = guideQueueAnnouncement(submitRoute, queuedMessageBehavior);
-          if (
-            accepted &&
+        const deferredGuide =
+          submitRoute.type === 'await_assistant_turn' ||
+          (guideMode &&
             submitRoute.type === 'queue' &&
-            submitRoute.reason === 'steer_unsupported'
-          ) {
-            notifyUnsupportedSteer();
-          } else if (accepted && announcement) {
-            toast.message(announcement);
-          }
-          captureSessionEvent(
-            accepted ? 'session/message_queued' : 'session/message_submit_failed',
-            {
-              ...inputSummary,
-              submit_route: submitRoute.type,
-              duration_ms: getDurationSinceMs(startedAtMs),
-              queue_reason:
-                submitRoute.type === 'queue' ? submitRoute.reason : 'awaiting_assistant_turn',
-            }
-          );
-          return accepted;
-        }
-
-        if (submitRoute.type === 'guide' && guideTargetTurnId) {
+            (submitRoute.reason === 'steer_unsupported' ||
+              submitRoute.reason === 'unfinished_assistant_turn'));
+        if (submitRoute.type === 'guide' || deferredGuide) {
           const accepted = await enqueueInputBlocks(normalized, {
             createHistory: true,
-            guideExpectedTurnId: guideTargetTurnId,
+            guide: { expectedTurnId: submitRoute.type === 'guide' ? guideTargetTurnId : undefined },
             modeIdOverride: turnModeId,
             modelIdOverride: turnModelId,
             configOptionValuesOverride: turnConfigOptionValues,
@@ -4136,8 +4180,26 @@ export const SessionChatInterface = memo(
             accepted ? 'session/message_guide_requested' : 'session/message_submit_failed',
             {
               ...inputSummary,
-              submit_route: 'guide',
+              submit_route: submitRoute.type,
               duration_ms: getDurationSinceMs(startedAtMs),
+            }
+          );
+          return accepted;
+        }
+
+        if (submitRoute.type === 'queue') {
+          const accepted = await queueInputBlocks(normalized, {
+            modeIdOverride: turnModeId,
+            modelIdOverride: turnModelId,
+            configOptionValuesOverride: turnConfigOptionValues,
+          });
+          captureSessionEvent(
+            accepted ? 'session/message_queued' : 'session/message_submit_failed',
+            {
+              ...inputSummary,
+              submit_route: 'queue',
+              duration_ms: getDurationSinceMs(startedAtMs),
+              queue_reason: submitRoute.reason,
             }
           );
           return accepted;
@@ -4187,7 +4249,6 @@ export const SessionChatInterface = memo(
         isArchivedSession,
         isAgentBusy,
         isGuidePromptBusy,
-        notifyUnsupportedSteer,
         queueInputBlocks,
         queuedMessageBehavior,
         canRequestQueueSteer,
@@ -6187,7 +6248,7 @@ export const SessionChatInterface = memo(
                                 }
                               : undefined
                           }
-                          sessionDoc={sessionDoc}
+                          sessionDoc={streamSessionDoc}
                           sessionCreatedAt={session?.createdAt}
                           dividerLabel={sessionDividerLabel}
                           className="h-full"
@@ -6375,10 +6436,18 @@ export const SessionChatInterface = memo(
                       commandsEnabled={isVisible}
                       freeTurnLimitNotice={freeSessionTurnNotice}
                       queueDisplay={
-                        messageQueue.length > 0 ? (
+                        messageQueue.length > 0 ||
+                        sessionHistory.some(
+                          (entry) => entry.role === 'user' && entry.status === 'pending_apply'
+                        ) ? (
                           <MessageQueueDisplay
                             sessionId={session.id}
                             items={messageQueue}
+                            steering={{
+                              history: sessionHistory,
+                              onQueue: (id) => handlePendingSteer(id, 'queue'),
+                              onCancel: (id) => handlePendingSteer(id, 'cancel'),
+                            }}
                             onRemove={handleRemoveQueueItem}
                             onReorder={handleReorderQueueItem}
                             onEditStart={handleStartQueueItemEdit}

@@ -1,3 +1,4 @@
+import { STEER_DELIVERY_TIMEOUT_MS } from '@/components/sessions/message-queue/queued-message-steer';
 import { useCallback } from 'react';
 import { useCloudMutation } from '@lody/platform/react';
 import { cloudOperations } from '@/lib/cloud-api-operations';
@@ -380,6 +381,11 @@ export type SessionActions = {
       onUnconfirmed?: () => void;
     }
   ) => Promise<boolean>;
+  resolvePendingSessionSteer: (
+    sessionId: SessionId,
+    userTurnId: string,
+    outcome: 'queue' | 'cancel'
+  ) => Promise<void>;
   touchSessionActivity: (sessionId: SessionId) => Promise<void>;
   updateSessionStatus: (sessionId: SessionId, status: SessionStatus) => Promise<void>;
   updateSessionTitle: (sessionId: SessionId, title: string) => Promise<void>;
@@ -922,16 +928,47 @@ export function useSessionActions(): SessionActions {
     [runtime]
   );
 
+  const resolvePendingSessionSteer = useCallback(
+    async (sessionId: SessionId, userTurnId: string, outcome: 'queue' | 'cancel') => {
+      if (!runtime) throw new Error('Runtime not ready');
+      const inputConfig = await runtime.withSessionStore(sessionId, (sessionStore) => {
+        if (store.get(rpcDeliveredTurnsAtom).has(getRpcDeliveredTurnKey(sessionId, userTurnId))) {
+          return null;
+        }
+        let config: SessionTurnInputConfig | undefined;
+        sessionStore.setState((draft: SessionDocMeta) => {
+          const entry = draft.history.find(
+            (item) => item.id === userTurnId && item.role === 'user'
+          );
+          if (entry?.status !== 'pending_apply') return;
+          if (outcome === 'cancel') {
+            entry.status = 'canceled';
+            entry.read = true;
+            return;
+          }
+          config = normalizeSessionTurnInputConfig(entry.inputConfig);
+          if (config) {
+            entry.status = 'pending';
+            entry.read = false;
+          }
+        });
+        return config;
+      });
+      if (inputConfig) await requestSessionDispatch(sessionId, userTurnId, { inputConfig });
+    },
+    [requestSessionDispatch, runtime, store]
+  );
+
   const requestSessionSteer = useCallback(
     async (
       sessionId: SessionId,
       expectedTurnId: string,
       userTurnId: string,
       options?: {
-      machineId?: MachineId | null;
-      onUnsupported?: (configMismatch: boolean) => void;
-      onUnconfirmed?: () => void;
-    }
+        machineId?: MachineId | null;
+        onUnsupported?: (configMismatch: boolean) => void;
+        onUnconfirmed?: () => void;
+      }
     ): Promise<boolean> => {
       if (!runtime) {
         throw new Error('Runtime not ready');
@@ -955,14 +992,12 @@ export function useSessionActions(): SessionActions {
       if (!entry || !inputConfig || !userId || !machineId) {
         return false;
       }
-      const response = await runtime.requestSessionSteer(machineId, {
-        sessionId,
-        expectedTurnId,
-        userTurnId,
-        userId,
-        timestamp: entry.timestamp,
-        inputConfig,
-      });
+      if (entry.status !== 'pending_apply') return false;
+      const response = await runtime.requestSessionSteer(
+        machineId,
+        { sessionId, expectedTurnId, userTurnId, userId, timestamp: entry.timestamp, inputConfig },
+        { timeoutMs: STEER_DELIVERY_TIMEOUT_MS }
+      );
       if (response?.applied) {
         store.set(rpcDeliveredTurnsAtom, (previous) =>
           addRpcDeliveredTurn(previous, getRpcDeliveredTurnKey(sessionId, userTurnId))
@@ -1423,6 +1458,7 @@ export function useSessionActions(): SessionActions {
     requestSessionDispatch,
     requestSessionCancel,
     requestSessionSteer,
+    resolvePendingSessionSteer,
     touchSessionActivity,
     updateSessionStatus,
     updateSessionTitle,
