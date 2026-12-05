@@ -5555,7 +5555,7 @@ const PlanBlock = ({
     <div className="space-y-2 rounded-lg border border-border/70 bg-background/80 p-2.5">
       <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         <ListChecks className="h-4 w-4" />
-        Plan
+        {t('chat.runConfig.planLabel', 'Plan')}
       </div>
       <div className="space-y-1.5">
         {entries.map((entry, index) => (
