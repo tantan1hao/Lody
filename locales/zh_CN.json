@@ -327,6 +327,7 @@
   "chat.mobileHome.swipeActions.restore": "恢复",
   "chat.mobileHome.swipeActions.unpin": "取消置顶",
   "chat.mobileHome.connectionBanner.loading": "连接中…",
+  "connection.dataSaver": "网慢，已切省流",
   "chat.mobileHome.connectionBanner.offline": "离线",
   "chat.mobileHome.connectionBanner.reconnecting": "正在重连…",
   "chat.mobileHome.connectionBanner.recovered": "已连接",
