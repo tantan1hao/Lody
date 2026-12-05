@@ -21,7 +21,7 @@ import { GripVertical } from 'lucide-react';
 
 import { sessionOrderAtom } from '@/atoms/sidebar-state';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { moveSidebarSessionOrder } from '@/lib/sidebar-session-order';
+import { commitSessionGroupReorder } from '@/lib/sidebar-session-order';
 import { cn } from '@/lib/utils';
 
 export function useSidebarSessionReorder(enabled: boolean) {
@@ -31,12 +31,7 @@ export function useSidebarSessionReorder(enabled: boolean) {
   const moveSessions = useCallback(
     (visibleIds: readonly string[], activeId: string, overId: string) => {
       setSessionOrder(
-        moveSidebarSessionOrder({
-          savedOrder: sessionOrder,
-          visibleIds,
-          activeId,
-          overId,
-        })
+        commitSessionGroupReorder(sessionOrder, visibleIds, activeId, overId)
       );
     },
     [sessionOrder, setSessionOrder]
