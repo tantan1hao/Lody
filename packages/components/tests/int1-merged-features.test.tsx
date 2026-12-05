@@ -1,6 +1,19 @@
 // @vitest-environment jsdom
 
-import { SessionIdSchema, type SessionHistoryParsed, type WfCardMeta } from '@lody/shared';
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router';
+import { createLocalPlatformProvider, createStaticStore } from '@lody/platform';
+import { PlatformContext } from '@lody/platform/react';
+import {
+  SessionIdSchema,
+  type MachineMeta,
+  type SessionHistoryParsed,
+  type WfCardMeta,
+} from '@lody/shared';
 import i18next from 'i18next';
 import { createStore, Provider } from 'jotai';
 import { act, useState } from 'react';
@@ -15,7 +28,12 @@ import { MessageSendStatusProvider } from '../src/components/ai-gui/message-send
 import { MessageRowView } from '../src/components/ai-gui/view';
 import { JiangongBoardSummary } from '../src/components/jiangong/board-summary';
 import type { CardItem } from '../src/components/jiangong/jiangong-view';
+import { machineMetaCacheAtom } from '../src/atoms/doc-meta';
+import { JiangongView } from '../src/components/jiangong/project-board';
+import { ForceMobileLayoutProvider } from '../src/hooks/use-mobile';
 import { initI18n } from '../src/i18n';
+import { createLodyAuthClient } from '../src/lib/auth';
+import { LocalPlatformAuthProvider } from '../src/providers/local-platform-auth-provider';
 
 const now = new Date(2026, 11, 5, 12);
 const nowSeconds = now.getTime() / 1000;
@@ -184,6 +202,70 @@ it('keeps summary counts and owner navigation available while retrying the origi
     container.remove();
     if (previousFailures === null) localStorage.removeItem(storageKey);
     else localStorage.setItem(storageKey, previousFailures);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('groups the supervisor overview by project without exposing project manager names', async () => {
+  const store = createStore();
+  const machine: MachineMeta & { wfBoard: { cards: WfCardMeta[] } } = {
+    id: 'fixture-machine' as MachineMeta['id'],
+    name: 'Fixture',
+    cliVersion: '0.0.1',
+    os: 'darwin',
+    sessions: [],
+    wfBoard: {
+      cards: [
+        {
+          card: 'fixture-inbox',
+          title: '待收结果',
+          project: '总助',
+          owner: '总助项目经理',
+          status: 'done',
+          tone: 'ok',
+          updatedAt: nowSeconds,
+          cbFail: true,
+          callback: '接收端离线',
+        },
+      ],
+    },
+  };
+  store.set(machineMetaCacheAtom, { fixture: machine });
+  const platform = createLocalPlatformProvider({
+    session: createStaticStore({ status: 'unauthenticated' }),
+    workspaces: createStaticStore({ status: 'ready', workspaces: [], activeWorkspaceId: null }),
+  });
+  const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  document.body.append(container);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.setSystemTime(now);
+  try {
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <PlatformContext.Provider value={platform}>
+            <LocalPlatformAuthProvider authClient={createLodyAuthClient()}>
+              <RouterContextProvider router={router}>
+                <ForceMobileLayoutProvider force={false}>
+                  <JiangongView />
+                </ForceMobileLayoutProvider>
+              </RouterContextProvider>
+            </LocalPlatformAuthProvider>
+          </PlatformContext.Provider>
+        </Provider>
+      );
+    });
+    expect(container.querySelector('[data-jg-overview]')).not.toBeNull();
+    expect(container.textContent).not.toContain('项目经理');
+    expect(container.querySelector('[data-jg-project="收件箱"]')?.textContent).toContain(
+      '结果没送到 cc：接收端离线'
+    );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });

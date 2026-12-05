@@ -100,7 +100,8 @@ export function JiangongBoardSummary({
           : card.updatedAt;
       const overdue = since > 0 && nowSec - since > STALLED_SECONDS;
       const stalledRun = wf.status === 'running' && overdue;
-      return wf.status === 'needs_input' ||
+      return wf.cbFail ||
+        wf.status === 'needs_input' ||
         blockedStatuses.has(wf.status ?? '') ||
         (wf.unverified && Boolean(wf.blocker)) ||
         stalledRun
@@ -124,7 +125,11 @@ export function JiangongBoardSummary({
     const receiptSession = delivered
       .flatMap((card) => card.sessionIds)
       .find((id) => !id.startsWith('wf-card-'));
-    const reason = wf?.blocker || wf?.detail;
+    const reason = wf?.cbFail
+      ? t('jiangong.summary.resultDeliveryFailed', '结果没送到 cc：{{reason}}', {
+          reason: wf.callback || t('jiangong.summary.resultChannelUnavailable', '通道异常'),
+        })
+      : wf?.blocker || wf?.detail;
     const sentence =
       status === 'attention'
         ? waitingForReply
