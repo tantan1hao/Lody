@@ -477,13 +477,15 @@ async function openTask(label: string) {
 }
 
 it('follows Claude Bash output from the session page', async () => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const detail = await openTask('printf fixture');
   const output = () => detail.querySelector('[data-task-output]')?.textContent;
   expect(output(), 'Bash output should come from the daemon file').toContain('fixture started');
   expect(output()).not.toContain('excluded prefix');
   await appendFile(bashFile, 'fixture advanced\n');
-  await act(() => vi.advanceTimersByTimeAsync(1999));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1999);
+  });
   expect(output()).not.toContain('fixture advanced');
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1);
