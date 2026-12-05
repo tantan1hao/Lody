@@ -4,6 +4,7 @@
 # LODY_DEV_STREAMS_URL reuses an existing loopback Streams origin.
 # LODY_DEV_LORO_BIN selects the loro CLI. LODY_DEV_CLIENT_ENTRY selects the built CLI.
 # LODY_DEV_ATTACH_CLIENT=1 leaves client startup to the caller.
+# LODY_DEV_DIST_DIR serves an existing Web OSS build instead of Vite dev.
 # Board: LODY_BOARD_JSON, else $HOME/wf-lody/board.json, else a built-in sample.
 set -euo pipefail
 
@@ -48,6 +49,7 @@ const port = Number(process.env.LODY_DEV_PORT);
 const origin = `http://127.0.0.1:${port}`;
 const boardPath = process.env.LODY_BOARD_PATH || '';
 const runDir = process.env.LODY_DEV_RUN_DIR;
+const distDir = process.env.LODY_DEV_DIST_DIR;
 const streams = new URL(process.env.LODY_DEV_STREAMS_URL || `http://127.0.0.1:${process.env.LODY_DEV_STREAMS_PORT}`);
 if (streams.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(streams.hostname) ||
     streams.username || streams.password || streams.pathname !== '/' || streams.search || streams.hash) {
@@ -106,39 +108,42 @@ function sendJson(res, body) {
   res.end(body);
 }
 
+function configureFixtures(server) {
+  server.middlewares.use((req, res, next) => {
+    const url = req.url?.split('?')[0];
+    if (url === '/.well-known/lody-oss.json') {
+      sendJson(res, ossJson);
+      return;
+    }
+    if (url === '/.well-known/lody-board.json') {
+      sendJson(res, boardJson);
+      return;
+    }
+    if (url === '/session/status' && req.method === 'GET') {
+      res.statusCode = 200;
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.setHeader('cache-control', 'no-store');
+      res.end('ok');
+      return;
+    }
+    next();
+  });
+}
+
 const plugin = {
   name: 'lody-dev-mobile-full',
-  configureServer(server) {
-    server.middlewares.use((req, res, next) => {
-      const url = req.url?.split('?')[0];
-      if (url === '/.well-known/lody-oss.json') {
-        sendJson(res, ossJson);
-        return;
-      }
-      if (url === '/.well-known/lody-board.json') {
-        sendJson(res, boardJson);
-        return;
-      }
-      if (url === '/session/status' && req.method === 'GET') {
-        res.statusCode = 200;
-        res.setHeader('content-type', 'text/plain; charset=utf-8');
-        res.setHeader('cache-control', 'no-store');
-        res.end('ok');
-        return;
-      }
-      next();
-    });
-  },
+  configureServer: configureFixtures,
+  configurePreviewServer: configureFixtures,
 };
 
-const loaded = await vite.loadConfigFromFile(
+const loaded = distDir ? null : await vite.loadConfigFromFile(
   { command: 'serve', mode: 'development' },
   path.join(webOss, 'vite.config.ts')
 );
-if (!loaded) throw new Error('Could not load the web-oss Vite config');
-const config = loaded.config;
+if (!distDir && !loaded) throw new Error('Could not load the web-oss Vite config');
+const config = loaded?.config ?? { build: { outDir: distDir } };
 config.configFile = false;
-config.server = {
+const serverOptions = {
   ...config.server,
   host: '127.0.0.1',
   port,
@@ -148,10 +153,12 @@ config.server = {
     '/ds/': { target: streams.origin, changeOrigin: true },
   },
 };
+config.server = serverOptions;
+if (distDir) config.preview = serverOptions;
 config.plugins = [...(config.plugins ?? []), plugin];
 
 const children = new Set();
-const server = await vite.createServer(config);
+let server;
 let closing = false;
 async function shutdown(code) {
   if (closing) return;
@@ -160,7 +167,7 @@ async function shutdown(code) {
     child.once('close', resolve);
     child.kill('SIGTERM');
   }));
-  await Promise.all([server.close().catch(() => {}), ...exits]);
+  await Promise.all([server?.close().catch(() => {}), ...exits]);
   process.exit(code);
 }
 
@@ -210,7 +217,12 @@ try {
     if (status < 200 || status >= 300) throw new Error(`Streams startup probe returned HTTP ${status}`);
     break;
   }
-  await server.listen();
+  if (distDir) {
+    server = await vite.preview(config);
+  } else {
+    server = await vite.createServer(config);
+    await server.listen();
+  }
   const session = await fetch(`${origin}/session/status`, {
     redirect: 'error', signal: AbortSignal.timeout(2000),
   });

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlarmClock, CalendarClock, ChevronDown, Repeat } from 'lucide-react';
 import { getServerNow, resolveFireMs, type PendingScheduledTask } from '@lody/shared';
+import { toIntlLocale } from '@/lib/intl-locale';
 import { cn } from '@/lib/utils';
 
 export interface ScheduledTasksPanelProps {
@@ -56,7 +57,7 @@ function useAdaptiveClock(active: boolean, fineGrainedRef: RefObject<boolean>): 
 
 function useFireTimeFormatter(): (fireMs: number, nowMs: number) => string {
   const { i18n } = useTranslation();
-  const locale = i18n.language.replace('_', '-');
+  const locale = toIntlLocale(i18n.resolvedLanguage ?? i18n.language);
   return (fireMs, nowMs) => {
     const fire = new Date(fireMs);
     const now = new Date(nowMs);
@@ -67,11 +68,7 @@ function useFireTimeFormatter(): (fireMs: number, nowMs: number) => string {
     const options: Intl.DateTimeFormatOptions = sameDay
       ? { hour: '2-digit', minute: '2-digit', hour12: false }
       : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false };
-    try {
-      return new Intl.DateTimeFormat(locale, options).format(fire);
-    } catch {
-      return new Intl.DateTimeFormat(undefined, options).format(fire);
-    }
+    return new Intl.DateTimeFormat(locale, options).format(fire);
   };
 }
 

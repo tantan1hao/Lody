@@ -5,14 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { verifyAboutPages } from './web-version-browser.mjs';
 
 const webRoot = fileURLToPath(new URL('.', import.meta.url));
 
-await test('production HTML identifies the Electron release and this Git build', async () => {
+await test('the Web build and localized About pages identify this release', async () => {
   const dist = await mkdtemp(join(tmpdir(), 'lody-web-version-'));
   try {
     const desktopManifest = JSON.parse(
-      await readFile(new URL('../electron/package.json', import.meta.url), 'utf8'),
+      await readFile(new URL('../electron/package.json', import.meta.url), 'utf8')
     );
     const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
       cwd: webRoot,
@@ -27,7 +28,10 @@ await test('production HTML identifies the Electron release and this Git build',
     const meta = (name) => new RegExp(`<meta name="${name}" content="([^"]+)">`).exec(html)?.[1];
     assert.equal(meta('lody-version'), desktopManifest.version);
     assert.equal(meta('lody-commit'), commit);
-    assert.match(meta('lody-build-time') ?? '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$/);
+    const builtAt = meta('lody-build-time');
+    assert.match(builtAt ?? '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$/);
+    const shots = process.env.WF_SCRATCH ? join(process.env.WF_SCRATCH, 'shots') : undefined;
+    await verifyAboutPages(dist, { version: desktopManifest.version, commit, builtAt }, shots);
   } finally {
     await rm(dist, { recursive: true, force: true });
   }
