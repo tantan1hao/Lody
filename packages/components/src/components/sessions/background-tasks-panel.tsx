@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -12,17 +12,20 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react';
-import type {
-  BackgroundTaskControlRequest,
-  BackgroundTaskControlResponse,
-  SessionId,
+import {
+  parseClaudeBackgroundTaskResult,
+  type BackgroundTaskControlResponse,
+  type SessionId,
 } from '@lody/shared';
 import { useAtomValue } from 'jotai';
 import { sessionMetaAtomFamily } from '@/atoms/doc-meta';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import {
+  recentBackgroundTaskSteps,
   useBackgroundTaskOutput,
+  useNativeBackgroundTaskOutput,
   type RequestBackgroundTaskOutputFile,
+  type RequestTaskControl,
 } from './use-background-task-output';
 import { useSessionDoc } from '@/hooks/use-session-doc';
 import {
@@ -59,15 +62,12 @@ type BackgroundTasksPanelProps = {
   className?: string;
 };
 
-type RequestTaskControl = (
-  request: BackgroundTaskControlRequest
-) => Promise<BackgroundTaskControlResponse>;
-
 export function BackgroundTasksPanel(props: BackgroundTasksPanelProps) {
   const { doc } = useSessionDoc(props.sessionId);
   const history = doc.history as unknown as readonly BackgroundTaskHistoryEntry[] | undefined;
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
-  const machineId = useAtomValue(sessionMetaAtomFamily(props.sessionId))?.machineId;
+  const session = useAtomValue(sessionMetaAtomFamily(props.sessionId));
+  const machineId = session?.machineId;
   const requestOutputFile = useMemo<RequestBackgroundTaskOutputFile | undefined>(
     () =>
       runtime && machineId
@@ -89,6 +89,7 @@ export function BackgroundTasksPanel(props: BackgroundTasksPanelProps) {
     <BackgroundTasksView
       {...props}
       history={history}
+      isClaudeSession={session?.agentType === 'claude'}
       requestOutputFile={requestOutputFile}
       requestTaskControl={requestTaskControl}
     />
@@ -101,10 +102,12 @@ export function BackgroundTasksView({
   onOpenSession,
   className,
   history,
+  isClaudeSession = false,
   requestOutputFile,
   requestTaskControl,
 }: BackgroundTasksPanelProps & {
   history?: readonly BackgroundTaskHistoryEntry[];
+  isClaudeSession?: boolean;
   requestOutputFile?: RequestBackgroundTaskOutputFile;
   requestTaskControl?: RequestTaskControl;
 }) {
@@ -119,13 +122,28 @@ export function BackgroundTasksView({
       ),
     [history, sessionId, stoppedIds]
   );
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ sessionId: SessionId; taskId: string }>();
   const hasRunning = tasks.some((task) => task.status === 'running');
   const nowMs = useNow(hasRunning);
 
-  useEffect(() => setSelectedId(null), [sessionId]);
+  useEffect(() => setSelection(undefined), [sessionId]);
 
-  const selected = selectedId ? tasks.find((task) => task.id === selectedId) : undefined;
+  const selected =
+    selection?.sessionId === sessionId
+      ? tasks.find((task) => task.id === selection.taskId)
+      : undefined;
+  const detailRef = useRef<HTMLDivElement>(null);
+  // The desktop sidebar can stay mounted when collapsed.
+  const isDetailVisible = useCallback(
+    () => detailRef.current !== null && !detailRef.current.closest('[aria-hidden="true"]'),
+    []
+  );
+  const nativeOutput = useNativeBackgroundTaskOutput(
+    sessionId,
+    selected?.nativeTaskId,
+    requestTaskControl,
+    isDetailVisible
+  );
   const running = tasks.filter((task) => task.status === 'running');
   const finished = tasks.filter((task) => task.status !== 'running');
 
@@ -139,7 +157,7 @@ export function BackgroundTasksView({
       onOpenSession(task.sessionId);
       return;
     }
-    setSelectedId(task.id);
+    setSelection({ sessionId, taskId: task.id });
   };
 
   const renderTask = (task: BackgroundTask) => (
@@ -148,7 +166,11 @@ export function BackgroundTasksView({
       task={task}
       nowMs={nowMs}
       onOpen={() => openTask(task)}
-      onShowDetails={task.sessionId && onOpenSession ? () => setSelectedId(task.id) : undefined}
+      onShowDetails={
+        task.sessionId && onOpenSession
+          ? () => setSelection({ sessionId, taskId: task.id })
+          : undefined
+      }
     />
   );
 
@@ -160,9 +182,12 @@ export function BackgroundTasksView({
         sessionId={sessionId}
         requestOutputFile={requestOutputFile}
         requestTaskControl={requestTaskControl}
+        nativeOutput={nativeOutput}
+        usesNativeOutput={isClaudeSession || Boolean(selected.nativeTaskId || selected.agentId)}
+        detailRef={detailRef}
         onStopped={() => setStoppedIds((ids) => new Set(ids).add(`${sessionId}:${selected.id}`))}
         nowMs={nowMs}
-        onBack={() => setSelectedId(null)}
+        onBack={() => setSelection(undefined)}
         onJump={() => jump(selected.historyId)}
         className={className}
       />
@@ -324,11 +349,28 @@ function DetailField({ label, children }: { label: string; children: ReactNode }
   );
 }
 
+function withoutClaudeLaunchNotice(text: string | undefined): string | undefined {
+  return text
+    ?.split(/\r?\n/)
+    .filter((line) => {
+      const value = line.trim();
+      return (
+        value !== 'Async agent launched successfully.' &&
+        !/^agentId:\s*[\w-]+ \(internal ID\)$/.test(value) &&
+        !parseClaudeBackgroundTaskResult(value)
+      );
+    })
+    .join('\n');
+}
+
 function BackgroundTaskDetail({
   task,
   sessionId,
   requestOutputFile,
   requestTaskControl,
+  nativeOutput,
+  usesNativeOutput,
+  detailRef,
   onStopped,
   nowMs,
   onBack,
@@ -339,6 +381,9 @@ function BackgroundTaskDetail({
   sessionId: SessionId;
   requestOutputFile?: RequestBackgroundTaskOutputFile;
   requestTaskControl?: RequestTaskControl;
+  nativeOutput?: { text: string; error?: string };
+  usesNativeOutput: boolean;
+  detailRef: Ref<HTMLDivElement>;
   onStopped: () => void;
   nowMs: number;
   onBack: () => void;
@@ -352,7 +397,9 @@ function BackgroundTaskDetail({
   const [message, setMessage] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'error' | 'status'; text: string }>();
   const running = task.status === 'running';
-  const probe = running && task.source === 'lifecycle' ? requestTaskControl : undefined;
+  const controlTaskId =
+    task.nativeTaskId ?? (!task.agentId && task.source === 'lifecycle' ? task.id : undefined);
+  const probe = running && controlTaskId ? requestTaskControl : undefined;
   useEffect(() => {
     let active = true;
     setCapabilities(undefined);
@@ -375,7 +422,7 @@ function BackgroundTaskDetail({
   const canSend = !!(probe && capabilities?.ok && capabilities.canSend);
   const checking = probe && !capabilities;
   const runControl = async (action: 'stop' | 'send') => {
-    if (!probe || inFlight.current) return;
+    if (!probe || !controlTaskId || inFlight.current) return;
     const text = message.trim();
     if (action === 'stop' ? !canStop : !canSend || !text) return;
     inFlight.current = true;
@@ -384,15 +431,28 @@ function BackgroundTaskDetail({
     try {
       const result = await probe(
         action === 'stop'
-          ? { action, sessionId, taskId: task.id }
-          : { action, sessionId, taskId: task.id, text }
+          ? { action, sessionId, taskId: controlTaskId }
+          : { action, sessionId, taskId: controlTaskId, text }
       );
       if (!result.ok) throw new Error(result.error);
       if (action === 'stop') {
-        onStopped();
+        if (result.requested === true) {
+          setFeedback({
+            type: 'status',
+            text: t('sessions.backgroundTasks.stopRequested', 'Stop requested'),
+          });
+        } else {
+          onStopped();
+        }
       } else {
         setMessage('');
-        setFeedback({ type: 'status', text: t('sessions.backgroundTasks.message.sent', 'Sent') });
+        setFeedback({
+          type: 'status',
+          text:
+            result.requested === true
+              ? t('sessions.backgroundTasks.message.requested', 'Message requested')
+              : t('sessions.backgroundTasks.message.sent', 'Sent'),
+        });
       }
     } catch (error) {
       setFeedback({
@@ -425,20 +485,31 @@ function BackgroundTaskDetail({
   const followOutput = useRef(true);
   const file = useBackgroundTaskOutput(
     sessionId,
-    task.outputFile,
-    task.status === 'running',
+    usesNativeOutput ? undefined : task.outputFile,
+    running,
     requestOutputFile
   );
-  const terminalText = file?.text || task.terminalOutput;
-  const output = useMemo(
-    () =>
-      terminalText
-        ?.replace(/\r?\n$/, '')
-        .split(/\r?\n/)
-        .slice(-200)
-        .join('\n'),
-    [terminalText]
+  const nativeText = nativeOutput?.text;
+  const showSteps = usesNativeOutput && task.kind === 'subagent';
+  const steps = useMemo(
+    () => (showSteps && nativeText ? recentBackgroundTaskSteps(nativeText) : []),
+    [nativeText, showSteps]
   );
+  const nativeReadUnavailable = !nativeOutput || nativeOutput.error !== undefined;
+  const output = useMemo(() => {
+    if (usesNativeOutput && nativeText) return showSteps ? undefined : nativeText;
+    const syncedText = file?.text || task.terminalOutput;
+    const terminalText = usesNativeOutput
+      ? nativeReadUnavailable
+        ? withoutClaudeLaunchNotice(syncedText)
+        : undefined
+      : syncedText;
+    return terminalText
+      ?.replace(/\r?\n$/, '')
+      .split(/\r?\n/)
+      .slice(-200)
+      .join('\n');
+  }, [file?.text, nativeReadUnavailable, nativeText, showSteps, task.terminalOutput, usesNativeOutput]);
 
   useEffect(() => {
     const element = terminal.current;
@@ -447,6 +518,7 @@ function BackgroundTaskDetail({
 
   return (
     <div
+      ref={detailRef}
       className={cn('flex h-full min-h-0 flex-col', className)}
       data-testid="background-task-detail"
     >
@@ -509,7 +581,9 @@ function BackgroundTaskDetail({
           <section className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-medium">
-                {t('sessions.backgroundTasks.output.title', 'Terminal output')}
+                {showSteps
+                  ? t('sessions.backgroundTasks.output.recentSteps', 'Recent 10 steps')
+                  : t('sessions.backgroundTasks.output.title', 'Terminal output')}
               </h3>
               {output ? (
                 <Button
@@ -526,7 +600,30 @@ function BackgroundTaskDetail({
                 </Button>
               ) : null}
             </div>
-            {output ? (
+            {steps.length > 0 ? (
+              <ol data-task-output className="space-y-2">
+                {steps.map((step) => (
+                  <li
+                    key={step.id}
+                    className="min-w-0 break-words rounded-md bg-muted/50 p-2 text-xs"
+                  >
+                    <div className="font-medium">{step.name}</div>
+                    {step.input ? (
+                      <div>
+                        {t('sessions.backgroundTasks.output.input', 'Input')}{' '}
+                        <span className="font-mono text-muted-foreground">{step.input}</span>
+                      </div>
+                    ) : null}
+                    {step.result ? (
+                      <div>
+                        {t('sessions.backgroundTasks.output.result', 'Result')}{' '}
+                        <span className="font-mono text-muted-foreground">{step.result}</span>
+                      </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
+            ) : output ? (
               <pre
                 ref={terminal}
                 data-task-output
@@ -542,20 +639,28 @@ function BackgroundTaskDetail({
             ) : (
               <p className="text-sm text-muted-foreground">
                 {t('sessions.backgroundTasks.output.empty', 'This task has no readable output')}
-                {' · '}
-                {file?.error === 'binary'
-                  ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
-                  : file?.error && file.error !== 'unavailable'
-                    ? file.error
-                    : task.outputFile
-                      ? t(
-                          'sessions.backgroundTasks.output.fileUnavailable',
-                          'The output file is empty or could not be read.'
-                        )
-                      : t(
-                          'sessions.backgroundTasks.output.unavailable',
-                          'This session has not published a readable output source for the task.'
-                        )}
+                {usesNativeOutput ? (
+                  nativeOutput?.error && nativeOutput.error !== 'unavailable' ? (
+                    ` · ${nativeOutput.error}`
+                  ) : null
+                ) : (
+                  <>
+                    {' · '}
+                    {file?.error === 'binary'
+                      ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
+                      : file?.error && file.error !== 'unavailable'
+                        ? file.error
+                        : task.outputFile
+                          ? t(
+                              'sessions.backgroundTasks.output.fileUnavailable',
+                              'The output file is empty or could not be read.'
+                            )
+                          : t(
+                              'sessions.backgroundTasks.output.unavailable',
+                              'This session has not published a readable output source for the task.'
+                            )}
+                  </>
+                )}
               </p>
             )}
           </section>

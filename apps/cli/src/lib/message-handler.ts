@@ -175,6 +175,7 @@ import {
   type LodyOperationItemResult,
   type StoredLodyOperation,
   CURRENT_MACHINE_PROTOCOL_CAPABILITIES,
+  buildBackgroundTaskGuidance,
   type BackgroundTaskControlRequest,
   type BackgroundTaskControlResponse,
   type SessionFileGetRequest,
@@ -190,6 +191,12 @@ import {
 import { ISession, SessionManager } from '../session/session-manager';
 import { captureCli } from '@/lib/analytics/posthog';
 import { LoroDocumentManager, SessionDocument } from './loro/doc';
+import { readBackgroundTaskOutput } from './background-task-output';
+import {
+  readClaudeBackgroundTaskSource,
+  resolveBackgroundTaskSourceFromHistory,
+  type BackgroundTaskSource,
+} from './background-task-source';
 import {
   type ContentBlock,
   RequestPermissionRequest,
@@ -846,6 +853,10 @@ export class MessageHandler {
   private readonly machineLifecycleCapability: MachineLifecycleCapability;
   private pendingProcessLifecycleAction: MachineProcessLifecycleAction | null = null;
   private readonly store = new SessionTransientStore();
+  private readonly backgroundTaskSources = new WeakMap<
+    AgentClient,
+    Map<string, BackgroundTaskSource>
+  >();
   private sessionActivePresence!: SessionActivePresenceController;
   private groupChatService?: GroupChatService & { rememberMeta(meta: SessionMeta): void };
   private readonly titleGenerationInFlight = new Map<SessionId, Promise<string | null>>();
@@ -2946,14 +2957,56 @@ export class MessageHandler {
   private async controlBackgroundTask(
     request: BackgroundTaskControlRequest
   ): Promise<BackgroundTaskControlResponse> {
-    const session = this.sessionManager.getSession(request.sessionId as SessionId);
+    const sessionId = request.sessionId as SessionId;
+    const session = this.sessionManager.getSession(sessionId);
     const client = session?.agentClient;
-    if (!session?.acpSessionId || !client?.isCreated()) {
-      return { ok: false, error: 'No active agent connection for this session.' };
-    }
-    const capabilities = client.getBackgroundTaskControlCapabilities();
-    if (request.action === 'capabilities') return { ok: true, ...capabilities };
     try {
+      if (request.action === 'output') {
+        const meta = await this.resolveCodeCollabOwnerSessionMeta(sessionId);
+        if (meta?.machineId !== this.machineId || meta.agentType !== 'claude') {
+          return { ok: false, error: 'No background task output is available for this session.' };
+        }
+        const source = await this.resolveBackgroundTaskSource(sessionId, request.taskId, client);
+        if (!source)
+          return { ok: false, error: 'This session has no output for that background task.' };
+        const output = await readBackgroundTaskOutput(source.outputFile, request.cursor);
+        return { ok: true, output };
+      }
+      if (!session?.acpSessionId || !client?.isCreated()) {
+        return { ok: false, error: 'No active agent connection for this session.' };
+      }
+      const canGuide = client.isClaudeAgent();
+      if (request.action === 'capabilities') {
+        return {
+          ok: true,
+          ...(canGuide
+            ? { canStop: true, canSend: true }
+            : client.getBackgroundTaskControlCapabilities()),
+        };
+      }
+      if (canGuide) {
+        const sessionDoc = await this.workspaceDocument.getOrCreateSessionDoc(sessionId);
+        const meta = await sessionDoc.getMetaState();
+        if (meta?.machineId !== this.machineId || meta.isArchived) {
+          return { ok: false, error: 'This session cannot receive background task guidance.' };
+        }
+        const source = await this.resolveBackgroundTaskSource(
+          sessionId,
+          request.taskId,
+          client,
+          request.action === 'send'
+        );
+        if (!source)
+          return { ok: false, error: 'This session has no declaration for that background task.' };
+        const target = request.action === 'send' ? source.agentId : source.taskId;
+        if (!target) return { ok: false, error: 'This background task has no declared agent ID.' };
+        const prompt = buildBackgroundTaskGuidance(
+          request.action,
+          target,
+          request.action === 'send' ? request.text : undefined
+        );
+        return await this.guideBackgroundTask(sessionDoc, meta, client, prompt);
+      }
       if (request.action === 'stop') {
         await client.cancelSubagent(request.taskId);
       } else {
@@ -2963,6 +3016,79 @@ export class MessageHandler {
     } catch (error) {
       return { ok: false, error: formatErrorMessage(error) };
     }
+  }
+
+  private async resolveBackgroundTaskSource(
+    sessionId: SessionId,
+    taskId: string,
+    client: AgentClient | null | undefined,
+    needAgentId = false
+  ): Promise<BackgroundTaskSource | undefined> {
+    const live = client && this.backgroundTaskSources.get(client)?.get(taskId);
+    if (live && (!needAgentId || live.agentId)) return live;
+    const history = await this.workspaceDocument.getSessionHistorySnapshot(sessionId);
+    const persisted = resolveBackgroundTaskSourceFromHistory(history, taskId);
+    return persisted?.agentId && (!live || persisted.outputFile === live.outputFile)
+      ? persisted
+      : live || persisted;
+  }
+
+  private async guideBackgroundTask(
+    sessionDoc: SessionDocument,
+    meta: SessionMeta,
+    client: AgentClient,
+    prompt: string
+  ): Promise<BackgroundTaskControlResponse> {
+    const { sessionId } = sessionDoc;
+    await this.awaitTurnHistoryGate(sessionId);
+    if (this.sessionManager.getSession(sessionId)?.agentClient !== client || !client.isCreated()) {
+      return {
+        ok: false,
+        error: 'The agent connection changed before guidance could be requested.',
+      };
+    }
+    const expectedTurnId = this.store.getActiveTurnId(sessionId);
+    const userTurnId = uuidV4();
+    const timestamp = new Date(getServerNow()).toISOString();
+    const inputConfig = { prompt, cliType: meta.cliType, agentType: meta.agentType };
+    await sessionDoc.updateHistory((history) => [
+      ...history,
+      {
+        id: userTurnId,
+        role: 'user',
+        userId: this.userId,
+        timestamp,
+        status: expectedTurnId ? 'pending_apply' : 'pending',
+        items: [{ type: 'text', text: prompt }],
+        inputConfig,
+        fileDiff: [],
+        finished: true,
+      },
+    ]);
+    if (!expectedTurnId) {
+      await this.workspaceDocument.repo.upsertDocMeta(sessionDoc.roomId, {
+        latestUserMsgId: userTurnId,
+        lastMissingHistoryUserMsgId: undefined,
+      });
+      return { ok: true, requested: true };
+    }
+
+    const result = await this.executionService.steerSession({
+      sessionId,
+      expectedTurnId,
+      userTurnId,
+      userId: this.userId,
+      timestamp,
+      inputConfig,
+    });
+    if (result.applied) return { ok: true, requested: true };
+
+    // The steer service may have handed a definitely undelivered request to normal dispatch.
+    const after = await sessionDoc.getMetaState();
+    if (after?.latestUserMsgId === userTurnId || after?.lastHandledUserMsgId === userTurnId) {
+      return { ok: true, requested: true };
+    }
+    return { ok: false, error: result.error ?? 'Background task guidance could not be requested.' };
   }
 
   private async forkSessionWithAccessCheck(args: SessionForkSpec): Promise<SessionForkResponse> {
@@ -4969,6 +5095,27 @@ export class MessageHandler {
     this.touchAgentActivity(sessionId);
     if (this.store.recordSuppressedAcpReplay(sessionId)) {
       return;
+    }
+    if (
+      update.update.sessionUpdate === 'tool_call' ||
+      update.update.sessionUpdate === 'tool_call_update'
+    ) {
+      const session = this.sessionManager.getSession(sessionId);
+      const client = session?.agentClient;
+      if (client?.isClaudeAgent?.() && session?.acpSessionId === update.sessionId) {
+        const source = readClaudeBackgroundTaskSource(update.update);
+        if (source) {
+          let sources = this.backgroundTaskSources.get(client);
+          if (!sources) {
+            sources = new Map();
+            this.backgroundTaskSources.set(client, sources);
+          }
+          const previous = sources.get(source.taskId);
+          if (source.agentId || !previous?.agentId || previous.outputFile !== source.outputFile) {
+            sources.set(source.taskId, source);
+          }
+        }
+      }
     }
     const target = this.store.getCurrentACPUpdateTarget(sessionId);
     if (!target) {
