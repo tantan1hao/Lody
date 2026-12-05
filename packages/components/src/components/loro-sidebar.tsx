@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { AboutVersionButton } from '@/components/settings/about-version-button';
 import { SIDEBAR_MAX_SCROLL_HEIGHT, SidebarWindowingContext } from './sidebar-session-window';
 import {
   type ComponentPropsWithoutRef,
@@ -300,6 +301,7 @@ export interface LoroSidebarProps {
    */
   showTasks?: boolean;
   onSettingsClicked?: () => void;
+  onAboutClicked?: () => void;
   onDocsClicked?: () => void;
   onJoinCommunityClicked?: () => void;
   onFeedbackClicked?: () => void;
@@ -849,6 +851,7 @@ export const LoroSidebar = memo(function LoroSidebar({
   onNewTaskClicked,
   showTasks = false,
   onSettingsClicked,
+  onAboutClicked,
   onDocsClicked,
   onJoinCommunityClicked,
   onFeedbackClicked,
@@ -1690,6 +1693,8 @@ export const LoroSidebar = memo(function LoroSidebar({
             </IconButton>
 
           </div>
+
+          <AboutVersionButton onClick={onAboutClicked} />
 
           {isMobile ? (
             <SidebarFilterPopover

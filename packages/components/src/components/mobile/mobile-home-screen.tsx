@@ -68,6 +68,7 @@ import { Home, LayoutGrid, Menu } from 'lucide-react';
 import { mobileDrawerOpenAtom } from '@/atoms/ui';
 import { MobileHomeCommandBar } from './mobile-home-command';
 import { MobileMoreScreen, type MobileMoreEntry } from './mobile-more-screen';
+import { AboutVersionButton } from '@/components/settings/about-version-button';
 import './mobile-action-home.css';
 
 const mobilePinnedEntryAtom = atomWithStorage<string | null>('lody-mobile-pinned-entry', null);
@@ -496,6 +497,7 @@ export type MobileHomeScreenProps = {
   /** Fires when the gear chip in the top header is tapped. Navigates to
      the settings surface. */
   onSettingsOpen?: () => void;
+  onAboutOpen?: () => void;
   /** 手机首页顶栏的「监工」入口；不传就不显示。 */
   onJiangongOpen?: () => void;
   /** Fires when the standalone new-conversation chip in the bottom dock
@@ -1310,6 +1312,7 @@ export function MobileHomeScreen({
   onChatRestore,
   onChatPermanentDelete,
   onSettingsOpen,
+  onAboutOpen,
   onJiangongOpen,
   onNewChat,
   onDownloadClient,
@@ -1641,6 +1644,8 @@ export function MobileHomeScreen({
                   <Radar className="h-5 w-5 text-current" aria-hidden="true" strokeWidth={1.75} />
                 </GlassIconButton>
               ) : null}
+
+              <AboutVersionButton onClick={onAboutOpen} />
 
               {onSettingsOpen ? (
                 <GlassIconButton label={labels.settingsTab ?? '设置'} onClick={onSettingsOpen}>

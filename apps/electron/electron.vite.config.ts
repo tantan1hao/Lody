@@ -1,5 +1,3 @@
-import { execSync } from 'node:child_process'
-import fs from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import type { Plugin } from 'vite'
@@ -18,25 +16,7 @@ import {
   rendererBundleAliases
 } from '../../packages/components/vite-renderer-bundle-aliases'
 import { emojibaseAssetsPlugin } from '../../packages/components/vite-emojibase-assets'
-
-function getGitCommitHash(): string {
-  try {
-    return execSync('git rev-parse HEAD').toString().trim().slice(0, 8)
-  } catch {
-    return 'unknown'
-  }
-}
-
-function getAppVersion(): string {
-  try {
-    const manifest = JSON.parse(fs.readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as {
-      version?: string
-    }
-    return manifest.version ?? '0.0.0'
-  } catch {
-    return '0.0.0'
-  }
-}
+import { defineBuildInfo } from '../../packages/components/vite-build-info'
 
 const OSS_BUILD_MODE = 'oss'
 const LOCAL_BUILD_MODE = 'local'
@@ -152,9 +132,7 @@ export default defineConfig(({ mode }) => {
       envPrefix: '__LodyPublicBuildOnlyPrefix__',
       define: {
         ...viteEnvDefine,
-        __BUILD_DATE__: JSON.stringify(new Date().toISOString()),
-        __GIT_COMMIT__: JSON.stringify(getGitCommitHash()),
-        __APP_VERSION__: JSON.stringify(getAppVersion())
+        ...defineBuildInfo()
       },
       resolve: {
         // Monorepo + source-aliasing can cause multiple React copies (invalid hook call).

@@ -3487,6 +3487,14 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         }
         showNewGroup={agentRolesAvailable}
         onSettingsClicked={handleSettingsClicked}
+        onAboutClicked={
+          !isElectron && workspaceSlug
+            ? () => {
+                closeMobileDrawer();
+                openSettings('about');
+              }
+            : undefined
+        }
         onInviteClicked={handleInviteClicked}
         onLinkRepoClicked={handleLinkRepoClicked}
       />

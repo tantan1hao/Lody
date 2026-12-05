@@ -6615,6 +6615,12 @@ function WorkspaceChatLanding({
               params: { workspaceName: workspaceSlug },
             });
           }}
+          onAboutOpen={() => {
+            void navigate({
+              to: '/$workspaceName/settings/about',
+              params: { workspaceName: workspaceSlug },
+            });
+          }}
           onJiangongOpen={() => {
             void navigate({
               to: '/$workspaceName/jiangong',
