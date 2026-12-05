@@ -48,7 +48,7 @@ import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
 import { getIpcServices } from '@/lib/electron-ipc-client';
 import { WfNativeSessionLiveList } from './wf-native-session-live-list';
 import { useWfNativeSessionLive } from './wf-native-session-live-view';
-import { wfNoticeText, wfSendToastLabel } from './wf-notice-text';
+import { buildWfChatSend, wfNoticeText } from './wf-notice-text';
 import { isMac } from '@/lib/commands/platform';
 import { matchesKeyboardEvent, parseBinding } from '@/lib/commands/key-matcher';
 import { isSessionContextCompacting } from '@/lib/session-context-compaction';
@@ -2233,8 +2233,9 @@ export const SessionChatInterface = memo(
       >
     >(new Map());
     const isArchivedSession = session.isArchived === true;
-    // P1-7：wf 管的会话（监工同步程序写了 meta.wf）里说的话不直接发给模型——后台 wf 可能正在用同一个会话，
-    // 而且同步程序会用 wf 的记录整段替换这个会话。改成交给 wf：在跑的先停稳，再带着长官原话续跑。
+    // wf 卡会话（监工同步程序写了 meta.wf）里直接聊天：话交给这张卡的工人，规则见 wf-notice-text 的 wfChatRoute——
+    // 卡在跑就插话给工人（不先停），卡已结束就交给实施卡续跑。不在 Lody 里另起一轮模型：后台 wf 正用着同一个会话，
+    // 同步程序也会用 wf 的记录整段替换这个会话。
     const wfManaged = session.wf?.card && !String(session.id).startsWith('wf-card-') ? session.wf : null;
     const sendWfCommand = useSendCommand();
     const inputAreaSession = useMemo(
@@ -4018,22 +4019,13 @@ export const SessionChatInterface = memo(
           return false;
         }
         if (wfManaged) {
-          const text = normalized
-            .flatMap((b) => (b.type === 'text' ? [b.text] : []))
-            .join('\n')
-            .trim();
-          if (!text) {
-            toast.error('这是 wf 的会话，只能把文字交给 wf；图片和文件请发给项目经理');
+          const wfSend = buildWfChatSend(wfManaged, normalized);
+          if (!wfSend.ok) {
+            toast.error(wfSend.error);
             return false;
           }
-          if (normalized.some((b) => b.type !== 'text')) {
-            toast.warning('图片和文件没转过去：wf 续跑只收文字');
-          }
-          return await sendWfCommand(
-            session.machineId,
-            wfSendToastLabel(wfManaged),
-            { action: 'redirect', card: wfManaged.card, text, from: 'chat' }
-          );
+          if (wfSend.warning) toast.warning(wfSend.warning);
+          return await sendWfCommand(session.machineId, wfSend.label, wfSend.command);
         }
 
         const turnModeId =

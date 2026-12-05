@@ -13,6 +13,7 @@ import {
 import { useAtom, useAtomValue } from 'jotai';
 import { ArrowUp, Loader2 } from 'lucide-react';
 import { Button } from '@/ui/button';
+import { wfChatRoute } from './wf-notice-text';
 import type { AcpSessionSelectOption } from '@/components/shared/acp-session-select';
 import { useSessionAgentRole } from '@/hooks/use-session-agent-role';
 import { buildAgentRoleFormValueFromRunConfig } from '@/lib/agent-role-form';
@@ -2244,7 +2245,7 @@ export const SessionChatInputArea = memo(
       wfCardReferences.length > 0;
     const isWfChatSession =
       Boolean(session.wf?.card) && !String(session.id).startsWith('wf-card-');
-    const wfSendLabel = isWfChatSession ? '停下按我的话改' : null;
+    const wfSendLabel = isWfChatSession && session.wf ? wfChatRoute(session.wf).label : null;
     const showStopButton = canStopAgent && !hasDraft && !isArchived && !isWfChatSession;
     const isSendActionDisabled =
       submissionPending ||

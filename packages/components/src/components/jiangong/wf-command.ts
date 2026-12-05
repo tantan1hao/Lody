@@ -7,9 +7,11 @@ import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 
 /**
  * 给 wf 下令：写到会话所在机器信息的 wfCmd:<编号>，macpro 上的同步程序每 20 秒用 wf 执行，结果写回 wfCmdDone:<编号>。
- * 监工看板和 wf 会话的聊天框都走这里（P1-7：会话里说的话不直接发给模型，免得和后台 wf 撞车、被同步冲掉）。
+ * 监工看板和 wf 会话的聊天框都走这里。会话里直接聊天发 from: 'chat'：卡在跑插话给工人，卡已结束交给实施卡续跑
+ * （规则见 sessions/wf-notice-text 的 wfChatRoute；不在 Lody 里另起一轮模型，免得和后台 wf 撞车、被同步冲掉）。
  */
-export type WfAction = 'stop' | 'resume' | 'redirect' | 'pm';
+/** steer：在跑的卡插话给工人（会话里直接聊天用，不先停）。 */
+export type WfAction = 'stop' | 'resume' | 'redirect' | 'steer' | 'pm';
 
 export type WfCommand = { action: WfAction; card?: string; text?: string; ownerBot?: string; from?: 'chat' | 'board' };
 

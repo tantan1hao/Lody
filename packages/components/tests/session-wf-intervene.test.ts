@@ -138,17 +138,33 @@ describe('wf session intervene', () => {
     });
   };
 
-  it('hides the queue/guide switch and labels the send button 停下按我的话改', async () => {
+  it('hides the queue/guide switch and labels the send button 插话给工人 on a running card', async () => {
     await renderComposer(session({ wf: { card: 'lody-1201-02', status: 'running' } }));
     expect(container?.querySelector('[role="radiogroup"]')).toBeNull();
-    const send = container?.querySelector('button[aria-label="停下按我的话改"]');
-    expect(send?.textContent).toContain('停下按我的话改');
+    const send = container?.querySelector('button[aria-label="插话给工人"]');
+    expect(send?.textContent).toContain('插话给工人');
+    expect(container?.textContent).not.toContain('停下按我的话改');
+  });
+
+  it('labels the send button 交给实施卡续跑 once the card has finished', async () => {
+    await renderComposer(session({ wf: { card: 'lody-1201-02', kind: '实施', status: 'pass' } }));
+    expect(container?.querySelector('button[aria-label="交给实施卡续跑"]')).not.toBeNull();
+    await renderComposer(
+      session({ wf: { card: 'lody-1201-02-rv', kind: '验收', of: 'lody-1201-02', status: 'review_fail' } })
+    );
+    expect(container?.querySelector('button[aria-label="交给实施卡 lody-1201-02 续跑"]')).not.toBeNull();
   });
 
   it('keeps the queue/guide switch on a session wf does not own', async () => {
     await renderComposer(session());
     expect(container?.querySelector('[role="radiogroup"]')).not.toBeNull();
-    expect(container?.querySelector('button[aria-label="停下按我的话改"]')).toBeNull();
+    expect(container?.querySelector('button[aria-label="插话给工人"]')).toBeNull();
+  });
+
+  it('sends wf card chat through the single route builder, not a hard-coded stop-and-redirect', () => {
+    const source = readFileSync(interfacePath, 'utf8');
+    expect(source).toContain('buildWfChatSend(wfManaged, normalized)');
+    expect(source).not.toMatch(/action:\s*'redirect'/);
   });
 
   it('does not call sessionControl.wfTakeover from source or the loaded chat module', async () => {
