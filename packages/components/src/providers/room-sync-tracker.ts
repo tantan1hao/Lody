@@ -42,6 +42,11 @@ export type RoomSyncTracker = {
   dispose: () => void;
 };
 
+// Streams exposes the original code in its sanitized message. RepoTransportError.code
+// is a transport-independent classification used for retry decisions.
+const streamsErrorCodePattern =
+  /^(?:Failed to join (?:meta room|(?:doc|Flock doc) room [^ ]+)|Streams (?:connect|join|sync|upload|download|provision) failed): ([a-z0-9_.:-]{1,128})$/i;
+
 export function createRoomSyncTracker(roomId: string): RoomSyncTracker {
   let status: RepoTransportRoomStatus | null = null;
   let firstSynced = false;
@@ -89,13 +94,14 @@ export function createRoomSyncTracker(roomId: string): RoomSyncTracker {
       'cause' in error && typeof error.cause === 'object' && error.cause !== null
         ? error.cause
         : error;
-    const message = 'message' in cause && typeof cause.message === 'string' ? cause.message : '';
+    const outerMessage =
+      'message' in error && typeof error.message === 'string' ? error.message : '';
+    const message =
+      'message' in cause && typeof cause.message === 'string' ? cause.message : outerMessage;
     const code =
-      'code' in cause && typeof cause.code === 'string'
-        ? cause.code
-        : /^(?:Failed to join (?:doc|Flock doc) room [^ ]+|Streams (?:join|sync) failed): ([a-z0-9_]+)$/i.exec(
-            message
-          )?.[1];
+      streamsErrorCodePattern.exec(message)?.[1] ??
+      streamsErrorCodePattern.exec(outerMessage)?.[1] ??
+      ('code' in cause && typeof cause.code === 'string' ? cause.code : undefined);
     if (!code || code === 'unknown' || !/^[a-z0-9_.:-]{1,128}$/i.test(code)) return;
     const lastError = {
       code,

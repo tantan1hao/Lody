@@ -8,18 +8,44 @@ import { expect, it, vi } from 'vitest';
 import { SessionSyncRecovery } from '../src/components/sessions/session-sync-recovery';
 import { createRoomSyncTracker } from '../src/providers/room-sync-tracker';
 
-it('renders the last upstream error and its details after sync recovers', async () => {
+it.each([
+  {
+    code: 'internal_error',
+    upstream: new RepoTransportError('Upstream unavailable', {
+      code: 'internal',
+      phase: 'join',
+      cause: { code: 'internal_error', message: 'Gateway returned HTTP 502' },
+    }),
+    detail: 'Gateway returned HTTP 502',
+  },
+  {
+    code: 'internal_error',
+    upstream: new RepoTransportError('Streams join failed: internal_error', {
+      code: 'internal',
+      phase: 'join',
+    }),
+    detail: 'Streams join failed: internal_error',
+  },
+  {
+    code: '502',
+    upstream: new RepoTransportError('Streams sync failed: 502', {
+      code: 'internal',
+      phase: 'sync',
+    }),
+    detail: 'Streams sync failed: 502',
+  },
+  {
+    code: 'UPSTREAM-v2.error:retry_later',
+    upstream: new Error('Failed to join doc room session-recovery: UPSTREAM-v2.error:retry_later'),
+    detail: 'Failed to join doc room session-recovery: UPSTREAM-v2.error:retry_later',
+  },
+])('shows the complete $code in both recovery titles', async ({ code, upstream, detail }) => {
   const i18n = i18next.createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: {} } } });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
   const tracker = createRoomSyncTracker('session-recovery');
-  const upstream = new RepoTransportError('Upstream unavailable', {
-    code: 'internal',
-    phase: 'join',
-    cause: { code: 'internal_error', message: 'Gateway returned HTTP 502' },
-  });
   let unsubscribe: (() => void) | undefined;
   try {
     act(() => {
@@ -34,13 +60,13 @@ it('renders the last upstream error and its details after sync recovers', async 
       });
     });
     act(() => tracker.markFirstSyncFailed(upstream));
-    expect(container.querySelector('summary')?.textContent).toBe('Sync failed (internal_error)');
+    expect(container.querySelector('summary')?.textContent).toBe(`Sync failed (${code})`);
     act(() => tracker.markFirstSyncFailed(new Error('Generic retry failure')));
     act(() => tracker.markFirstSynced());
     expect(container.querySelector('summary')?.textContent).toBe(
-      'Automatically recovered (reason: internal_error)'
+      `Automatically recovered (reason: ${code})`
     );
-    expect(container.querySelector('details p')?.textContent).toBe('Gateway returned HTTP 502');
+    expect(container.querySelector('details p')?.textContent).toBe(detail);
     expect(Number.isNaN(Date.parse(container.querySelector('time')?.dateTime ?? ''))).toBe(false);
   } finally {
     unsubscribe?.();
