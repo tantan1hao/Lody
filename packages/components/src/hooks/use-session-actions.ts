@@ -551,8 +551,7 @@ function fireSessionDispatchTurnRpc(
 export function useSessionActions(): SessionActions {
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
   const { sync } = usePlatform();
-  const requiresArchiveConfirmation =
-    sync.mode === 'cloud' && sync.selfHostedStreams !== undefined;
+  const requiresArchiveConfirmation = sync.mode === 'cloud' && sync.selfHostedStreams !== undefined;
   const setDocMetaByRoomId = useSetAtom(setDocMetaByRoomIdAtom);
   const store = useStore();
   // Convex dedupes identical subscriptions client-side, so this shares the
@@ -1257,12 +1256,47 @@ export function useSessionActions(): SessionActions {
       });
 
       const lifecycleSessions = getSessionLifecycleMetas(sessionId, sessionMeta);
+      if (requiresArchiveConfirmation) {
+        const changed: SessionMeta[] = [];
+        const resumePresence = await runtime.pausePresenceForArchive?.();
+        try {
+          for (const session of lifecycleSessions) {
+            if (session.isArchived === true) continue;
+            changed.push(session);
+            await runtime.writer.upsertDocMeta(getSessionRoomId(session.id), {
+              isArchived: true,
+            });
+          }
+          const report = await runtime.repo.sync({
+            scope: 'meta',
+            requireTransports: ['cloud'],
+            signal: AbortSignal.timeout(ARCHIVE_CONFIRMATION_TIMEOUT_MS),
+          });
+          if (report.outcome !== 'synced') {
+            throw new Error(`Archive metadata sync returned ${report.outcome}`);
+          }
+        } catch (cause) {
+          const rollback = await Promise.allSettled(
+            changed.map((session) =>
+              runtime.writer.upsertDocMeta(getSessionRoomId(session.id), {
+                isArchived: session.isArchived ?? false,
+              })
+            )
+          );
+          for (const result of rollback) {
+            if (result.status === 'rejected') log('Archive rollback failed: %o', result.reason);
+          }
+          throw new Error('Could not confirm the session archive with the server', { cause });
+        } finally {
+          resumePresence?.();
+        }
+      }
       for (const session of lifecycleSessions) {
         if (typeof window !== 'undefined') {
           sendIpc('terminal.closeSession', { sessionId: session.id });
         }
         await runtime.writer.upsertDocMeta(getSessionRoomId(session.id), {
-          isArchived: true,
+          ...(!requiresArchiveConfirmation && { isArchived: true }),
           status: SessionStatusFactory.idle(),
         } as Partial<SessionMeta>);
 
@@ -1290,20 +1324,6 @@ export function useSessionActions(): SessionActions {
             [session.id]: true,
           },
         } as unknown as RepoDocMetaPatch);
-      }
-      if (requiresArchiveConfirmation) {
-        try {
-          const report = await runtime.repo.sync({
-            scope: 'meta',
-            requireTransports: ['cloud'],
-            signal: AbortSignal.timeout(ARCHIVE_CONFIRMATION_TIMEOUT_MS),
-          });
-          if (report.outcome !== 'synced') {
-            throw new Error(`Archive metadata sync returned ${report.outcome}`);
-          }
-        } catch (cause) {
-          throw new Error('Could not confirm the session archive with the server', { cause });
-        }
       }
       log('[session-archive] lifecycle archived', {
         sessionId,

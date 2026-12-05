@@ -2697,7 +2697,11 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     emitControlConnectionState();
   };
 
+  let archivePresencePause: Promise<void> | undefined;
+  let pendingArchiveConfirmations = 0;
+  let disposingRuntime = false;
   const startPresenceTransport = () => {
+    if (pendingArchiveConfirmations > 0 || disposingRuntime) return;
     if (!streamsTokenProvider) {
       console.warn(
         'createWorkspaceRuntime: cannot start presence transport without token provider',
@@ -4386,6 +4390,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   };
 
   const dispose = async () => {
+    disposingRuntime = true;
     if (disposePromise) {
       return disposePromise;
     }
@@ -4583,6 +4588,20 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     repo,
     codeCollabFileIndexCache,
     writer: workspaceWriter,
+    ...(syncMode === 'cloud' &&
+      deps.selfHostedStreams && {
+        pausePresenceForArchive: async () => {
+          pendingArchiveConfirmations += 1;
+          // Free a same-origin HTTP/1.1 connection for the durable metadata write.
+          await (archivePresencePause ??= presenceTransport.stop());
+          return () => {
+            pendingArchiveConfirmations -= 1;
+            if (pendingArchiveConfirmations > 0) return;
+            archivePresencePause = undefined;
+            if (authToken && cloudTransportAttached) startPresenceTransport();
+          };
+        },
+      }),
     prepareSessionTarget: (sessionId, machineId) =>
       targetRouter.prepareSessionTarget(sessionId, machineId),
     resolveMachineTargetPlane: (machineId, options) =>

@@ -174,6 +174,7 @@ export type WorkspaceRuntime = {
    * `providers/workspace-writer.ts`.
    */
   readonly writer: WorkspaceWriter;
+  pausePresenceForArchive?: () => Promise<() => void>;
   /** Resolve and register immutable session ownership before opening target rooms. */
   prepareSessionTarget: (
     sessionId: SessionId,
