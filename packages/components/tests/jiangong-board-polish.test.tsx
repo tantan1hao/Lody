@@ -134,6 +134,7 @@ function row(id: string, within: ParentNode = container) {
 
 it('hides the project scrollbar while retaining horizontal overflow', async () => {
   await render('desktop');
+  await click(container.querySelector<HTMLButtonElement>('button[data-jg-project="Lody"]')!);
   const tabs = button('Lody').parentElement!;
   expect(tabs.classList.contains('overflow-x-auto')).toBe(true);
   expect(tabs.classList.contains('[scrollbar-width:none]')).toBe(true);
@@ -144,6 +145,7 @@ it.each(['desktop', 'mobile'] as const)(
   'archives one step and restores it in place on %s',
   async (view) => {
     await render(view);
+    await click(container.querySelector<HTMLButtonElement>('button[data-jg-project="Lody"]')!);
     const step = row('step')!;
     expect(step).not.toBeNull();
     const position = (step as HTMLElement).style.left;

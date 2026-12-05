@@ -47,7 +47,7 @@ describe('wf sidebar groups', () => {
 
     expect(result.attention.map((row) => row.sessionId)).toEqual(['decision']);
     expect(result.running).toMatchObject([
-      { sessionId: 'running', round: 2, reviewStatus: 'running' },
+      { sessionId: 'running', round: 2, reviewStatus: 'running', ownerSessionId: 'running' },
     ]);
     expect(result.delivered).toMatchObject([
       {
@@ -55,6 +55,7 @@ describe('wf sidebar groups', () => {
         round: 2,
         reviewStatus: 'passed',
         reportSessionId: 'review2',
+        ownerSessionId: 'delivery',
       },
     ]);
     expect(result.other).toEqual([
@@ -65,6 +66,26 @@ describe('wf sidebar groups', () => {
       'internal',
       'old',
       'directory',
+    ]);
+  });
+
+  it('opens the active review when implementation has ended, with implementation as the fallback', () => {
+    const implementation = session('implementation', '✓通过｜实施 · lody-1205-reviewing');
+    const review = {
+      card: 'lody-1205-reviewing-rv',
+      status: 'running',
+      updatedAt: recent,
+    };
+
+    expect(
+      groupSidebarWorthSeeing(
+        [implementation, session('review', '进行中', review)],
+        [review],
+        now
+      ).running
+    ).toMatchObject([{ sessionId: 'implementation', ownerSessionId: 'review' }]);
+    expect(groupSidebarWorthSeeing([implementation], [review], now).running).toMatchObject([
+      { sessionId: 'implementation', ownerSessionId: 'implementation' },
     ]);
   });
 

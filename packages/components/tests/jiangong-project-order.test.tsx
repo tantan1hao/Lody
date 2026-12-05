@@ -45,7 +45,7 @@ const cards = [
   card('dot-radar', 'radar-done', 5),
   card('wf', 'wf-running-a', 60, true),
   card('wf', 'wf-running-b', 80, true),
-  card('PDRS', 'held-history', 20 * day),
+  card('Held', 'held-history', 20 * day),
   card('Old', 'old-history', 7 * day + 1),
   card('Boundary', 'boundary-history', 7 * day),
 ];
@@ -71,7 +71,7 @@ async function render(view: 'sidebar' | 'desktop' | 'mobile', currentSessionId?:
       cliVersion: '0.0.1',
       os: 'darwin',
       sessions: [],
-      wfBoard: { cards, holds: [{ project: ' 心里 ' }, { project: 'pdrs' }] },
+      wfBoard: { cards, holds: [{ project: ' 心里 ' }, { project: 'held' }] },
     };
   store.set(machineMetaCacheAtom, { fixture: machine });
   container = document.createElement('div');
@@ -101,6 +101,7 @@ async function render(view: 'sidebar' | 'desktop' | 'mobile', currentSessionId?:
 afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
+  window.localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -111,9 +112,9 @@ it('opens the sidebar on all projects with the busiest project first', async () 
     (button) => button.textContent === '全部'
   );
   expect(firstTab?.parentElement?.children[1]?.firstElementChild?.textContent).toBe('wf');
-  expect(container.textContent?.indexOf('wf PM')).toBeLessThan(
-    container.textContent!.indexOf('多Agent PM')
-  );
+  const rows = [...container.querySelectorAll('[data-jg-project]')];
+  expect(rows[0]?.getAttribute('data-jg-project')).toBe('wf');
+  expect(rows[1]?.getAttribute('data-jg-project')).toBe('多Agent');
 });
 
 it.each(['sidebar', 'desktop', 'mobile'] as const)(
@@ -123,22 +124,24 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
     const projectFilter = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === '全部'
     );
-    expect(projectFilter?.getAttribute('aria-pressed')).toBe('true');
-    expect(
-      [...projectFilter!.parentElement!.querySelectorAll('button > span:first-child')].map(
-        (name) => name.textContent
-      )
-    ).toEqual([
-      'wf',
-      '多Agent',
-      'agentCPM',
-      'dot-radar',
-      'Boundary',
-      'Old',
-      '投顾',
-      '心里',
-      'PDRS',
-    ]);
+    if (view === 'sidebar') {
+      expect(projectFilter?.getAttribute('aria-pressed')).toBe('true');
+      expect(
+        [...projectFilter!.parentElement!.querySelectorAll('button > span:first-child')].map(
+          (name) => name.textContent
+        )
+      ).toEqual([
+        'wf',
+        '多Agent',
+        'agentCPM',
+        'dot-radar',
+        'Boundary',
+        'Old',
+        '投顾',
+        '心里',
+        'Held',
+      ]);
+    }
     expect(
       [...container.querySelectorAll('[data-jg-project]')].map((row) =>
         row.getAttribute('data-jg-project')
@@ -152,7 +155,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
       'Old',
       '投顾',
       '心里',
-      'PDRS',
+      'Held',
     ]);
   }
 );
@@ -163,21 +166,35 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
     await render(view);
     for (const [project, title] of [
       ['心里', 'held-recent'],
-      ['PDRS', 'held-history'],
+      ['Held', 'held-history'],
       ['Old', 'old-history'],
     ]) {
       const row = container.querySelector<HTMLButtonElement>(
         `button[data-jg-project="${project}"]`
       )!;
       expect(row.getAttribute('aria-expanded')).toBe('false');
-      const allStatusOpen = () =>
-        view === 'mobile' &&
-        container.querySelector('[data-filter="all"]')?.getAttribute('aria-pressed') === 'true';
-      // 手机的状态列表不跟项目行收起走。暂停项目里仍在跑的卡，行收着也算进默认视图。
-      const staysInMobileList = view === 'mobile' && title === 'held-recent';
-      if (!allStatusOpen() && !staysInMobileList) expect(container.textContent).not.toContain(title);
+      if (view === 'sidebar') expect(container.textContent).not.toContain(title);
+      else expect(container.querySelector('[data-wf-card-id], [data-card-id]')).toBeNull();
       await act(async () => row.click());
-      expect(row.getAttribute('aria-expanded')).toBe('true');
+      if (view === 'sidebar') expect(row.getAttribute('aria-expanded')).toBe('true');
+      else expect(container.querySelector('[data-jg-overview]')).toBeNull();
+      if (view !== 'sidebar' && title !== 'held-recent') {
+        const archiveToggle = () =>
+          [...container.querySelectorAll('button')].find((button) =>
+            button.textContent?.startsWith('已归档 ')
+          )!;
+        if (archiveToggle().getAttribute('aria-expanded') === 'false') {
+          await act(async () => archiveToggle().click());
+        }
+        const archived = container.querySelector(
+          `section[aria-label="已归档"] [data-card-id="${title}"]`
+        )!;
+        const restore = [...archived.closest('li')!.querySelectorAll('button')].find(
+          (button) => button.textContent === '取消归档'
+        )!;
+        await act(async () => restore.click());
+        await act(async () => archiveToggle().click());
+      }
       if (view === 'mobile' && !container.textContent?.includes(title)) {
         const all = container.querySelector<HTMLButtonElement>('[data-filter="all"]');
         await act(async () => all?.click());
@@ -189,14 +206,20 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
         }
       }
       expect(container.textContent).toContain(title);
-      const openRow = container.querySelector<HTMLButtonElement>(
-        `button[data-jg-project="${project}"]`
-      )!;
+      const openRow =
+        view === 'sidebar'
+          ? container.querySelector<HTMLButtonElement>(`button[data-jg-project="${project}"]`)!
+          : [...container.querySelectorAll('button')].find(
+              (button) => button.textContent === '全部'
+            )!;
       await act(async () => openRow.click());
       expect(
-        container.querySelector(`button[data-jg-project="${project}"]`)?.getAttribute('aria-expanded')
+        container
+          .querySelector(`button[data-jg-project="${project}"]`)
+          ?.getAttribute('aria-expanded')
       ).toBe('false');
-      if (!allStatusOpen() && !staysInMobileList) expect(container.textContent).not.toContain(title);
+      if (view === 'sidebar') expect(container.textContent).not.toContain(title);
+      else expect(container.querySelector('[data-jg-overview]')).not.toBeNull();
     }
   }
 );
@@ -207,7 +230,7 @@ it('focuses the current session project in the sidebar and lets the user return 
     [...container.querySelectorAll('[data-jg-project]')].map((row) =>
       row.getAttribute('data-jg-project')
     );
-  expect(projects()).toEqual(['PDRS']);
+  expect(projects()).toEqual(['Held']);
   expect(container.textContent).toContain('held-history');
 
   const all = [...container.querySelectorAll('button')].find(
@@ -215,7 +238,7 @@ it('focuses the current session project in the sidebar and lets the user return 
   );
   await act(async () => all!.click());
   expect(projects()[0]).toBe('wf');
-  expect(container.querySelector('[data-jg-project="PDRS"]')?.getAttribute('aria-expanded')).toBe(
+  expect(container.querySelector('[data-jg-project="Held"]')?.getAttribute('aria-expanded')).toBe(
     'false'
   );
 });

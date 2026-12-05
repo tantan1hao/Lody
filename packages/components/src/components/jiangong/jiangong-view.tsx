@@ -1,3 +1,4 @@
+import { resolveWfOwnerCard } from './talk-to-owner';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useRouter } from '@tanstack/react-router';
@@ -24,7 +25,7 @@ import { useLocalFullBoard } from '@/lib/local-full-board';
 import { Button } from '@/ui/button';
 
 /**
- * 监工：wf 一线会话总览。结构仿 mirasim —— 左边发起人（项目经理），右边它派出的卡。
+ * 监工：wf 一线会话总览。结构仿 mirasim —— 左边是项目，右边是项目任务卡。
  * 数据只读 Lody 自己的会话：wf-lody 同步程序把卡片信息写在会话 meta.wf 上。
  * 两种用法：整页（左下角雷达图标）和会话页右侧栏里的窄版（看会话时并排看全局）。
  */
@@ -55,19 +56,8 @@ export type CardItem = {
   noSession?: boolean;
 };
 
-export type OwnerGroup = {
-  owner: string;
-  cards: CardItem[];
-  running: number;
-  waiting: number;
-  bad: number;
-  warn: number;
-  cbFail: number;
-};
-
 export type ProjectGroup = {
   project: string;
-  owner: string;
   cards: CardItem[];
   running: number;
   waiting: number;
@@ -79,17 +69,15 @@ export type ProjectGroup = {
 export type Tone = 'run' | 'wait' | 'warn' | 'bad' | 'ok' | 'off';
 
 const ROLE_ORDER = ['执行', '分块', '验收', '写手', '写卡', '工程师'];
-const OWNER_ORDER = ['心里项目经理', '多Agent项目经理', 'PDRS项目助手', 'PDRS项目经理', 'agentCPM项目经理', '投顾项目助手', '总助'];
-const PROJECT_ORDER = ['心里', '多Agent', 'agentCPM', '投顾', 'PDRS', '总助'];
-const OWNER_TO_PROJECT: Record<string, string> = {
-  心里项目经理: '心里',
-  多Agent项目经理: '多Agent',
-  PDRS项目助手: 'PDRS',
-  PDRS项目经理: 'PDRS',
-  agentCPM项目经理: 'agentCPM',
-  投顾项目助手: '投顾',
-  总助: '总助',
-};
+export const DEFAULT_PROJECTS = ['心里', '多Agent', 'agentCPM', '投顾'];
+const PROJECT_ORDER = [...DEFAULT_PROJECTS, '收件箱'];
+
+function resolveProjectName(wf: WfCardMeta): string {
+  const project = wf.project?.trim();
+  if (!project || project === '总助') return '收件箱';
+  return PROJECT_ORDER.find((name) => name.toLowerCase() === project.toLowerCase()) ?? project;
+}
+
 const FRESH_MS = 30 * 60 * 1000;
 /** 整页卡片宽度（和下面 max-w-[540px] 一致）；下级卡保持同宽、往右缩进 */
 const CARD_W = 540;
@@ -263,7 +251,7 @@ function pickCardFields(wf: WfCardMeta): Partial<WfCardMeta> {
     autoFix,
     reviewFixes,
     verdictCard,
-    cbFail,
+    cbFail: cbFail && callback !== 'skipped:cc-results',
     callback,
     blocker,
     detail,
@@ -292,7 +280,7 @@ function collectCardItems(sessions: SessionMeta[], board: WfCardMeta[] = [], arc
   const boardOnly = new Set<string>();
   for (const session of sessions) {
     if (session.isArchived) continue;
-    const wf = readWf(session);
+    const wf = readWf(session) ?? resolveWfOwnerCard(session, board);
     if (!wf) continue;
     const list = byCard.get(wf.card) ?? [];
     list.push({ session, wf });
@@ -308,7 +296,7 @@ function collectCardItems(sessions: SessionMeta[], board: WfCardMeta[] = [], arc
   // 已归档的会话（比如自动收起的写手）：卡还在看板上时一起挂上，好看清整条路
   const extra = new Map<string, WfSession[]>();
   for (const session of archived) {
-    const wf = readWf(session);
+    const wf = readWf(session) ?? resolveWfOwnerCard(session, board);
     if (!wf || !byCard.has(wf.card) || boardOnly.has(wf.card)) continue;
     if (byCard.get(wf.card)!.some((x) => x.session.id === session.id)) continue;
     const l = extra.get(wf.card) ?? [];
@@ -340,45 +328,12 @@ function collectCardItems(sessions: SessionMeta[], board: WfCardMeta[] = [], arc
   return items;
 }
 
-function buildGroups(sessions: SessionMeta[], board: WfCardMeta[] = [], archived: SessionMeta[] = []): OwnerGroup[] {
-  const items = collectCardItems(sessions, board, archived);
-  const byOwner = new Map<string, CardItem[]>();
-  for (const item of items) {
-    const cards = byOwner.get(item.owner) ?? [];
-    cards.push(item);
-    byOwner.set(item.owner, cards);
-  }
-  const groups: OwnerGroup[] = [];
-  for (const [owner, all] of byOwner) {
-    const cards = linkCards(all).filter((c) => !(c.main.wf.stub && c.children.length === 0));
-    const real = all.filter((c) => !c.main.wf.stub);
-    if (cards.length === 0) continue;
-    groups.push({
-      owner,
-      cards,
-      running: real.filter((c) => c.tone === 'run').length,
-      waiting: real.filter((c) => c.tone === 'wait').length,
-      bad: real.filter((c) => c.tone === 'bad').length,
-      warn: real.filter((c) => c.tone === 'warn').length,
-      cbFail: real.filter((c) => c.main.wf.cbFail).length,
-    });
-  }
-  const rank = (o: string) => (OWNER_ORDER.includes(o) ? OWNER_ORDER.indexOf(o) : OWNER_ORDER.length);
-  groups.sort((a, b) => rank(a.owner) - rank(b.owner) || a.owner.localeCompare(b.owner));
-  return groups;
-}
-
-function resolveProjectName(wf: WfCardMeta, owner: string): string {
-  const raw = (wf.project || '').trim();
-  if (raw) return raw;
-  return OWNER_TO_PROJECT[owner] ?? owner;
-}
-
 function buildProjectGroups(sessions: SessionMeta[], board: WfCardMeta[] = [], archived: SessionMeta[] = []): ProjectGroup[] {
   const items = collectCardItems(sessions, board, archived);
   const byProject = new Map<string, CardItem[]>();
   for (const item of items) {
-    const proj = resolveProjectName(item.main.wf, item.owner);
+    const proj = resolveProjectName(item.main.wf);
+    if (proj.toLowerCase() === 'pdrs') continue;
     const list = byProject.get(proj) ?? [];
     list.push(item);
     byProject.set(proj, list);
@@ -388,12 +343,8 @@ function buildProjectGroups(sessions: SessionMeta[], board: WfCardMeta[] = [], a
     const cards = linkCards(all).filter((c) => !(c.main.wf.stub && c.children.length === 0));
     const real = all.filter((c) => !c.main.wf.stub);
     if (cards.length === 0) continue;
-    // 取该项目最近一张卡的 owner 用于底部「跟项目经理说」
-    const latestCard = real.reduce((m, c) => (c.updatedAt > m.updatedAt ? c : m), real[0] ?? all[0]);
-    const owner = latestCard?.owner || project;
     groups.push({
       project,
-      owner,
       cards,
       running: real.filter((c) => c.tone === 'run').length,
       waiting: real.filter((c) => c.tone === 'wait').length,
@@ -686,23 +637,22 @@ export function useJiangong() {
       const machineHolds = Array.isArray(meta.wfBoard?.holds) ? meta.wfBoard.holds : [];
       for (const h of machineHolds) {
         if (h && typeof h.project === 'string' && h.project.trim()) {
-          holdsMap.set(h.project.trim().toLowerCase(), h);
+          const raw = h.project.trim();
+          if (raw.toLowerCase() === 'pdrs') continue;
+          const project = raw === '总助' ? '收件箱' : raw;
+          holdsMap.set(project.toLowerCase(), { ...h, project });
         }
       }
     }
     return { board: cardsOut, hiddenBoard: hiddenOut, holds: Array.from(holdsMap.values()) };
   }, [machines]);
-  const groups = useMemo(
-    () => buildGroups(sessions, board, archivedSessions as unknown as SessionMeta[]),
-    [sessions, board, archivedSessions]
-  );
   const projectGroups = useMemo(
     () => buildProjectGroups(sessions, board, archivedSessions as unknown as SessionMeta[]),
     [sessions, board, archivedSessions]
   );
   // 旧做法收起的卡（wfHidden）：不上看板，但要能在「已归档」里看到、恢复
   const hiddenGroups = useMemo(() => buildProjectGroups([], hiddenBoard), [hiddenBoard]);
-  const total = groups.reduce((n, g) => n + countCards(g.cards), 0);
+  const total = projectGroups.reduce((n, g) => n + countCards(g.cards), 0);
   const openSession = useCallback(
     (sessionId: string) => {
       if (sessionId.startsWith('wf-card-')) {
@@ -719,24 +669,24 @@ export function useJiangong() {
     },
     [router, workspaceSlug]
   );
-  return { groups, projectGroups, hiddenGroups, holds, total, openSession };
+  return { projectGroups, hiddenGroups, holds, total, openSession };
 }
 
-function OwnerBadge({ group, compact }: { group: OwnerGroup; compact?: boolean }) {
+function ProjectBadge({ group, compact }: { group: ProjectGroup; compact?: boolean }) {
   const { t } = useTranslation();
   return (
     <div
-      data-jg-owner
+      data-jg-project={group.project}
       className={cn(
         'flex shrink-0 items-center gap-2.5 rounded-xl border bg-background',
         compact ? 'w-full px-2.5 py-2' : 'w-full px-3 py-2.5 md:w-[200px]'
       )}
     >
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-muted-foreground  ">
-        {group.owner.slice(0, 1)}
+        {group.project.slice(0, 1)}
       </div>
       <div className="min-w-0">
-        <div className="truncate text-sm font-semibold">{group.owner}</div>
+        <div className="truncate text-sm font-semibold">{group.project}</div>
         <div className="text-[11px] text-muted-foreground">
           {t('jiangong.ownerCount', '{{count}} 张卡', { count: countCards(group.cards) })}
           {group.waiting ? (
@@ -746,7 +696,7 @@ function OwnerBadge({ group, compact }: { group: OwnerGroup; compact?: boolean }
             <span className="text-status-running"> · {t('jiangong.ownerRunning', '{{count}} 个在跑', { count: group.running })}</span>
           ) : null}
           {group.cbFail ? (
-            <span className="font-semibold text-status-fail"> · {group.cbFail} 个回传没送到</span>
+            <span className="font-semibold text-status-fail"> · {group.cbFail} 个结果没送到</span>
           ) : null}
           {group.warn ? <span className="text-status-warning"> · {group.warn} 个没验全</span> : null}
           {group.bad ? (
@@ -849,8 +799,8 @@ function JiangongCard({
         ) : null}
         <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
         {wf.cbFail ? (
-          <span className="shrink-0 rounded bg-status-fail px-1 text-[10px] font-semibold text-background" title="回传没送到项目经理">
-            回传
+          <span className="shrink-0 rounded bg-status-fail px-1 text-[10px] font-semibold text-background" title="结果没送到 cc">
+            结果没送到 cc
           </span>
         ) : null}
         {item.unread && !item.running ? (
@@ -946,8 +896,8 @@ function JiangongCard({
               {wf.label ?? wf.status}
             </span>
             {wf.cbFail ? (
-              <span className="shrink-0 font-medium text-status-fail" title={'回传没送到项目经理：' + (wf.callback ?? '')}>
-                · 回传没送到
+              <span className="shrink-0 font-medium text-status-fail" title={'结果没送到 cc：' + (wf.callback ?? '')}>
+                · 结果没送到 cc
               </span>
             ) : null}
             {item.noSession ? (
@@ -1025,7 +975,7 @@ function CardSteps({ item, onOpen }: { item: CardItem; onOpen: (sessionId: strin
         <button
           type="button"
           className={rowCls}
-          title="第一步：写手读仓库，把项目经理的卡写成施工指令"
+          title="第一步：写手读仓库，把任务卡写成施工指令"
           onClick={open(writer.session.id)}
         >
           <span className="text-muted-foreground">写手&nbsp;</span>
@@ -1188,7 +1138,7 @@ function CardTree({
 /** 旧版：按卡画树（11-18 起整页换成按项目的 project-board.tsx，这个先留着不挂路由） */
 export function JiangongCardsView() {
   const { t } = useTranslation();
-  const { groups, total, openSession } = useJiangong();
+  const { projectGroups: groups, total, openSession } = useJiangong();
   const [isLeftSidebarCollapsed, setLeftSidebarCollapsed] = useAtom(sidebarCollapsedAtom);
   const isElectronFullscreen = useElectronFullscreen();
   const hasMacOSTitlebarInset = !isNativeAppShell() && isMacOSElectronRenderer() && !isElectronFullscreen;
@@ -1267,7 +1217,7 @@ export function JiangongCardsView() {
       };
     };
     for (const group of root.querySelectorAll<HTMLElement>('[data-jg-group]')) {
-      const who = group.querySelector<HTMLElement>('[data-jg-owner]')?.getBoundingClientRect();
+      const who = group.querySelector<HTMLElement>('[data-jg-project]')?.getBoundingClientRect();
       if (!who) continue;
       const x0 = (who.right - box.left) / k;
       const y0 = (who.top + who.height / 2 - box.top) / k;
@@ -1415,8 +1365,8 @@ export function JiangongCardsView() {
             </div>
           ) : null}
           {groups.map((group) => (
-            <div key={group.owner} data-jg-group className="mb-6 flex flex-col gap-3 md:flex-row md:items-start md:gap-14">
-              <OwnerBadge group={group} />
+            <div key={group.project} data-jg-group className="mb-6 flex flex-col gap-3 md:flex-row md:items-start md:gap-14">
+              <ProjectBadge group={group} />
               <div
                 ref={group === groups[0] ? listRef : undefined}
                 className="flex min-w-0 flex-1 flex-col gap-2.5 md:mr-16"
@@ -1467,7 +1417,7 @@ function Legend() {
 /** 会话页右侧栏里的窄版：看会话时并排看全局，当前会话所在的卡高亮。 */
 export function JiangongPanel({ currentSessionId }: { currentSessionId?: string | null }) {
   const { t } = useTranslation();
-  const { groups, openSession } = useJiangong();
+  const { projectGroups: groups, openSession } = useJiangong();
   const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
   const { openMainBrain } = useMainBrainSession();
   const handleSendToMainBrain = useCallback(
@@ -1522,8 +1472,8 @@ export function JiangongPanel({ currentSessionId }: { currentSessionId?: string 
         </div>
       ) : null}
       {groups.map((group) => (
-        <div key={group.owner} className="mb-4 flex flex-col gap-2">
-          <OwnerBadge group={group} compact />
+        <div key={group.project} className="mb-4 flex flex-col gap-2">
+          <ProjectBadge group={group} compact />
           <div className="ml-3 flex flex-col gap-1 border-l-2 border-border pl-2.5">
             {group.cards.map((item) => (
               <CardTree

@@ -1,3 +1,5 @@
+import { resolveWfOwnerCard, syncedWfCards } from '@/components/jiangong/talk-to-owner';
+import { pendingMainBrainMessageAtom } from '@/hooks/use-main-brain-session';
 import {
   startTransition,
   forwardRef,
@@ -155,6 +157,7 @@ import { failedSessionSendsAtom, getRpcDeliveredTurnKey } from '@/atoms/session-
 import { browserOnlineAtom } from '@/atoms/control-connection';
 import {
   docMetaCacheReadyAtom,
+  machineMetaCacheAtom,
   openedSessionsAtomFamily,
   sessionMetaAtomFamily,
 } from '@/atoms/doc-meta';
@@ -2239,7 +2242,12 @@ export const SessionChatInterface = memo(
     // wf 卡会话（监工同步程序写了 meta.wf）里直接聊天：话交给这张卡的工人，规则见 wf-notice-text 的 wfChatRoute——
     // 卡在跑就插话给工人（不先停），卡已结束就交给实施卡续跑。不在 Lody 里另起一轮模型：后台 wf 正用着同一个会话，
     // 同步程序也会用 wf 的记录整段替换这个会话。
-    const wfManaged = session.wf?.card && !String(session.id).startsWith('wf-card-') ? session.wf : null;
+    const machines = useAtomValue(machineMetaCacheAtom);
+    const wfManaged = useMemo(() => {
+      if (session.id.startsWith('wf-card-')) return null;
+      if (session.wf?.card) return session.wf;
+      return resolveWfOwnerCard(session, Object.values(machines).flatMap(syncedWfCards)) ?? null;
+    }, [machines, session]);
     const sendWfCommand = useSendCommand();
     const inputAreaSession = useMemo(
       () => (wfManaged && session.isArchived ? { ...session, isArchived: false } : session),
@@ -4303,6 +4311,15 @@ export const SessionChatInterface = memo(
       },
       [dispatchInputBlocks]
     );
+
+    const [mainBrainMessage, setMainBrainMessage] = useAtom(pendingMainBrainMessageAtom);
+    useEffect(() => {
+      if (mainBrainMessage?.sessionId !== session.id || isVisible === false) return;
+      setMainBrainMessage(null);
+      void handleSendMessage([{ type: 'text', text: mainBrainMessage.text }]).then((accepted) => {
+        if (!accepted) inputAreaRef.current?.setInputText(mainBrainMessage.text);
+      });
+    }, [handleSendMessage, isVisible, mainBrainMessage, session.id, setMainBrainMessage]);
 
     useEffect(() => {
       if (typeof window === 'undefined') return undefined;

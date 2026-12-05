@@ -1,6 +1,7 @@
 import type { SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
 import { selectAtom } from 'jotai/utils';
 import { sessionMetaCacheAtom } from '@/atoms/doc-meta';
+import { findWfOwnerSession } from './jiangong/talk-to-owner';
 
 type SidebarSession = Pick<SessionMeta, 'id' | 'title' | 'wf' | 'lastMessageAt' | 'createdAt'> & {
   directory?: string;
@@ -13,6 +14,7 @@ type TaskRow = {
   round: number;
   reviewStatus: ReviewStatus;
   reportSessionId?: string;
+  ownerSessionId?: string | null;
 };
 
 const SIDEBAR_WF_FIELDS = [
@@ -225,6 +227,25 @@ export function groupSidebarWorthSeeing(
           : undefined;
     if (!group) continue;
 
+    const reviewSessions = currentReview ? sessionsByCard.get(currentReview.card) : undefined;
+    const ownerCards = [
+      {
+        card: wf.card,
+        main: { wf },
+        running: wf.status ? wf.status === 'running' : tone === 'run',
+        updatedAt: wf.updatedAt ?? 0,
+        sessionIds: candidates.map(({ id }) => id),
+      },
+    ];
+    if (currentReview && reviewSessions?.length) {
+      ownerCards.push({
+        card: currentReview.card,
+        main: { wf: { ...currentReview, of: wf.card } },
+        running: currentVerdict === 'running',
+        updatedAt: currentReview.updatedAt ?? 0,
+        sessionIds: reviewSessions.map(({ id }) => id),
+      });
+    }
     visibleIds.add(session.id);
     group.push({
       sessionId: session.id,
@@ -239,10 +260,8 @@ export function groupSidebarWorthSeeing(
         currentReview ? reviewRound(currentReview.card) : 1
       ),
       reviewStatus: currentVerdict,
-      reportSessionId:
-        group === delivered
-          ? ((currentReview && sessionsByCard.get(currentReview.card)?.[0]?.id) ?? session.id)
-          : undefined,
+      reportSessionId: group === delivered ? (reviewSessions?.[0]?.id ?? session.id) : undefined,
+      ownerSessionId: group === attention ? undefined : (findWfOwnerSession(ownerCards) ?? null),
     });
   }
 

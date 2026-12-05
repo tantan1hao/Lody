@@ -120,13 +120,14 @@ function shownCards() {
 
 it.each(['desktop', 'mobile'] as const)('shows exactly the counted cards on %s', async (view) => {
   await render(view);
-  await click(/^4 要你看$/);
+  await click(/^要你处理4$/);
   expect(button(/^4 要你看$/).getAttribute('aria-pressed')).toBe('true');
   expect(shownCards()).toEqual(['decision', 'failure', 'mirrored-review', 'review']);
 });
 
 it('explains the criteria beside the button and exposes the same text to assistive technology', async () => {
   await render('desktop');
+  await click(/^要你处理4$/);
   const toggle = button(/^4 要你看$/);
   const hint = document.getElementById(toggle.getAttribute('aria-describedby') ?? '');
   expect(hint?.textContent).toBe('等你定，或近 24 小时验收没过、失败停线');
@@ -135,26 +136,27 @@ it('explains the criteria beside the button and exposes the same text to assisti
 it.each(['desktop', 'mobile'] as const)('restores the normal board on %s when toggled off', async (view) => {
   await render(view);
   const initialBoard = container.textContent;
-  await click(/^4 要你看$/);
+  await click(/^要你处理4$/);
   expect(shownCards()).toHaveLength(4);
   await click(/^4 要你看$/);
-  expect(button(/^4 要你看$/).getAttribute('aria-pressed')).toBe('false');
+  expect(button(/^要你处理4$/).disabled).toBe(false);
   expect(container.textContent).toBe(initialBoard);
 });
 
 it.each(['desktop', 'mobile'] as const)('intersects the attention list with the selected project on %s', async (view) => {
   await render(view);
-  await click(/^4 要你看$/);
+  await click(/^要你处理4$/);
   await click(/^agentCPM2$/);
   expect(button(/^2 要你看$/).getAttribute('aria-pressed')).toBe('true');
   expect(shownCards()).toEqual(['mirrored-review', 'review']);
   await click(/^全部$/);
-  expect(button(/^4 要你看$/).getAttribute('aria-pressed')).toBe('false');
+  expect(button(/^要你处理4$/).disabled).toBe(false);
+  expect(shownCards()).toEqual([]);
 });
 
 it('shows an inert empty count and lets an active filter close after changing to an empty project', async () => {
   await render('mobile');
-  await click(/^4 要你看$/);
+  await click(/^要你处理4$/);
   await click(/^Lody1$/);
   expect(shownCards()).toEqual([]);
   await click(/^没有要你看的$/);
@@ -165,7 +167,7 @@ it('shows an inert empty count and lets an active filter close after changing to
 
 it('omits an archived board card that otherwise needs a decision', async () => {
   await render('mobile');
-  await click(/^4 要你看$/);
+  await click(/^要你处理4$/);
   await click(/^dot-radar1$/);
   expect(button(/^1 要你看$/).getAttribute('aria-pressed')).toBe('true');
   expect(shownCards()).toEqual(['decision']);
@@ -183,7 +185,7 @@ it('drops a failed card once its replacement in another project passes', async (
     updatedAt: nowSec,
   };
   await render('desktop', [...cards, replacement]);
-  await click(/^3 要你看$/);
+  await click(/^要你处理3$/);
   expect(shownCards()).toEqual(['decision', 'failure', 'mirrored-review']);
   await click(/^agentCPM1$/);
   expect(shownCards()).toEqual(['mirrored-review']);
