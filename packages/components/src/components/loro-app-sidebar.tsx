@@ -134,7 +134,7 @@ import {
   type SidebarUpdatedBucketKey,
   type SidebarUpdatedItem,
 } from '@/components/sidebar-updated-session-list';
-import { groupSidebarWorthSeeing } from './sidebar-worth-seeing';
+import { groupSidebarWorthSeeing, sidebarWorkflowMetaAtom } from './sidebar-worth-seeing';
 import { SidebarUpdateBanner } from '@/components/sidebar-update-banner';
 import { UpdateChangelogDialog } from '@/components/update-changelog-dialog';
 import { pickLocalizedReleaseNotes, readUpdateBannerState } from '@/lib/electron-update-banner';
@@ -3252,6 +3252,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
 
   const [otherWorkflowCollapsed, setOtherWorkflowCollapsed] = useState(true);
   const workflowNow = useStableNow(60_000);
+  const workflowMeta = useAtomValue(sidebarWorkflowMetaAtom);
   const workflowSections = useMemo(() => {
     if (searchActive || organizeMode === 'updated') return null;
     const items = new Map(allSidebarItems.map((item) => [item.id, item]));
@@ -3268,7 +3269,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         const directory = project?.kind === 'local'
           ? visibleLocalProjectMap.get(sidebarProjectKey(session.machineId, project.localProjectId))?.project.rootPath
           : undefined;
-        return [{ ...session, directory: directory ?? item.subtitle ?? undefined }];
+        return [{ ...session, wf: workflowMeta.get(session.id), directory: directory ?? item.subtitle ?? undefined }];
       }),
       board,
       workflowNow.getTime()
@@ -3319,7 +3320,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     return [...sections, { key: 'other', label: t('sidebar.workflow.other', '其他'), items: other }];
   }, [
     allSidebarItems, machineMetaMap, mainBrainSession?.id, organizeMode,
-    searchActive, sessions, t, visibleLocalProjectMap, workflowNow,
+    searchActive, sessions, t, visibleLocalProjectMap, workflowMeta, workflowNow,
   ]);
 
   const showFullSessionGroups = useAtomValue(sidebarShowFullListAtom);
@@ -3414,7 +3415,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         activeNav={activeNav}
         topContent={sidebarMachineContent}
         workflowContent={workflowSections?.map(({ key, label, items }, index) => (
-          <div key={key} className="mb-3 last:mb-0">
+          <section key={key} aria-label={label} className="mb-3 last:mb-0">
             <SidebarUpdatedSessionList
               items={items}
               labels={{ heading: label }}
@@ -3435,7 +3436,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
               onOpenPullRequest={handleOpenUpdatedItemPullRequest}
               getItemHref={getSessionHref}
             />
-          </div>
+          </section>
         ))}
         desktopFilterPlaceholder={sidebarFilterPlaceholder ?? undefined}
         bottomFloatingContent={sidebarBottomFloatingContent ?? undefined}

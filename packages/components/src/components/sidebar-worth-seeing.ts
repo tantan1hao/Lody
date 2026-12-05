@@ -1,4 +1,6 @@
-import type { SessionMeta, WfCardMeta } from '@lody/shared';
+import type { SessionId, SessionMeta, WfCardMeta } from '@lody/shared';
+import { selectAtom } from 'jotai/utils';
+import { sessionMetaCacheAtom } from '@/atoms/doc-meta';
 
 type SidebarSession = Pick<SessionMeta, 'id' | 'title' | 'wf' | 'lastMessageAt' | 'createdAt'> & {
   directory?: string;
@@ -12,6 +14,44 @@ type TaskRow = {
   reviewStatus: ReviewStatus;
   reportSessionId?: string;
 };
+
+const SIDEBAR_WF_FIELDS = [
+  'card',
+  'project',
+  'kind',
+  'role',
+  'status',
+  'tone',
+  'rounds',
+  'title',
+  'of',
+  'from',
+  'unverified',
+  'autoFix',
+  'reviewFixes',
+  'verdictCard',
+  'updatedAt',
+] satisfies readonly (keyof WfCardMeta)[];
+
+export const sidebarWorkflowMetaAtom = selectAtom(
+  sessionMetaCacheAtom,
+  (cache, previous: Map<SessionId, WfCardMeta> | undefined) => {
+    const next = new Map<SessionId, WfCardMeta>();
+    let changed = !previous;
+    for (const session of Object.values(cache)) {
+      if (!session.wf || session.isArchived || session.parentSessionId) continue;
+      const wf = session.wf;
+      const prior = previous?.get(session.id);
+      if (prior && SIDEBAR_WF_FIELDS.every((key) => prior[key] === wf[key])) {
+        next.set(session.id, prior);
+      } else {
+        next.set(session.id, wf);
+        changed = true;
+      }
+    }
+    return !changed && previous?.size === next.size ? previous : next;
+  }
+);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REVIEW_SUFFIX = /-rv(\d*)$/i;
