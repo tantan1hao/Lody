@@ -124,3 +124,30 @@ export const InactiveSession: Story = {
     showSteerAction: false,
   },
 };
+
+export const SteerDelivery: Story = {
+  args: {
+    ...commonArgs,
+    items: makeItems(1),
+    steering: {
+      history: [
+        {
+          id: 'steer-waiting',
+          role: 'user',
+          status: 'pending_apply',
+          timestamp: new Date().toISOString(),
+          inputConfig: { prompt: 'Check the tool output before continuing' },
+        },
+        {
+          id: 'steer-expired',
+          role: 'user',
+          status: 'pending_apply',
+          timestamp: new Date(Date.now() - 120_000).toISOString(),
+          inputConfig: { prompt: 'Check the previous result' },
+        },
+      ],
+      onQueue: () => {},
+      onCancel: () => {},
+    },
+  },
+};
