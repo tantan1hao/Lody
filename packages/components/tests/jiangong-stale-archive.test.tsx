@@ -167,19 +167,19 @@ it('automatically archives a 48-hour-old failed review and honors restore and si
   await render([staleReview]);
   expect(row('stale-review')).toBeNull();
   await click(button('已归档 1'));
-  const archived = container.querySelector('section[aria-label="已归档"]')!;
+  const archived = container.querySelector('[data-archive-drawer]')!;
   await click(button('取消归档', row('stale-review', archived)!.closest('li')!));
   expect(button('归档已结束').disabled).toBe(false);
+  await click(container.querySelector<HTMLButtonElement>('button[data-jg-project="Lody"]')!);
   await click(button('归档', row('stale-review')!));
-  expect(row('stale-review', archived)).not.toBeNull();
+  expect(row('stale-review', container.querySelector('[data-archive-drawer]')!)).not.toBeNull();
   expect(container.querySelector('[data-dag-node][data-wf-card-id="stale-review"]')).toBeNull();
 });
 
 it('shows a two-hour-old failed review and excludes a shelved card from attention and home counts', async () => {
   await render([freshReview, staleInput, staleReview]);
-  expect(row('fresh-review')).not.toBeNull();
   expect(row('stale-input')).toBeNull();
-  await click(button('1 要你看'));
+  await click(button('要你处理1'));
   expect(row('fresh-review')).not.toBeNull();
   expect(row('stale-input')).toBeNull();
   expect(container.querySelector('[data-home]')?.textContent).toMatch(/要你定 0/);
@@ -193,6 +193,7 @@ it('removes the task line when its last visible card is archived', async () => {
     freshReview,
   ]);
   expect(button('已归档 2')).toBeDefined();
+  await click(container.querySelector<HTMLButtonElement>('button[data-jg-project="Lody"]')!);
   expect(container.textContent).not.toContain('任务 2');
   expect(container.querySelector('[title="line-root"]')).toBeNull();
   expect(container.querySelector('[title="fresh-review"]')).not.toBeNull();
@@ -203,6 +204,9 @@ it('removes the task line when its last visible card is archived', async () => {
 
 it('shows a 47-hour-idle running card as shelved and counts only recent output as running', async () => {
   await render([staleRunning, activeRunning]);
+  expect(button('要你处理0')).toBeDefined();
+  expect(container.querySelector('[data-jg-overview]')?.textContent).toContain('在跑1');
+  await click(container.querySelector<HTMLButtonElement>('button[data-jg-project="Lody"]')!);
   expect(row('stale-running')?.textContent).toContain('已搁置');
   expect(row('stale-running')?.textContent).not.toContain('在跑');
   expect(row('active-running')?.textContent).toContain('在跑');
