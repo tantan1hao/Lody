@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getSessionRoomId,
   parseClaudeBackgroundTaskResult,
   type BackgroundTaskControlResponse,
   type SessionId,
@@ -77,7 +78,7 @@ export function BackgroundTasksPanel(props: BackgroundTasksPanelProps) {
   const { doc } = useSessionDoc(props.sessionId);
   const history = doc.history as unknown as readonly BackgroundTaskHistoryEntry[] | undefined;
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
-  const session = useAtomValue(sessionMetaAtomFamily(props.sessionId));
+  const session = useAtomValue(sessionMetaAtomFamily(getSessionRoomId(props.sessionId)));
   const machineId = session?.machineId;
   const requestOutputFile = useMemo<RequestBackgroundTaskOutputFile | undefined>(
     () =>

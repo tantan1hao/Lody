@@ -14,7 +14,7 @@ import {
  *     entries; their status is authoritative.
  *  2. `tool_call` items that start background work but have no lifecycle record (older
  *     history, agents that don't publish one):
- *       - shell calls with `rawInput.run_in_background === true`
+ *       - Bash calls that declare a Claude task output, or shell calls with a background flag
  *       - subagent dispatch calls (`Task` / `Agent`, or `subagent_type` + `prompt` input)
  *     Their status is best-effort: a failed tool call is failed, a finished subagent call is
  *     completed, and anything else is "running" while the owning turn is live and "unknown"
@@ -75,6 +75,7 @@ type ToolCallRef = {
   status?: string;
   title?: string;
   toolName?: string;
+  command?: string;
   terminalOutput?: string;
   rawInput: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
@@ -256,8 +257,9 @@ export function collectBackgroundTasks(
       if (item.type === 'tool_call') {
         const toolCallId = asString(item.toolCallId);
         if (!toolCallId) continue;
-        const terminalOutput = Array.isArray(item.content)
-          ? item.content
+        const content: readonly unknown[] = Array.isArray(item.content) ? item.content : [];
+        const terminalOutput = content.length
+          ? content
               .flatMap((value: unknown) => {
                 const block = asRecord(value);
                 return block?.type === 'terminal_output' && typeof block.output === 'string'
@@ -268,14 +270,17 @@ export function collectBackgroundTasks(
           : undefined;
         const rawInput = asRecord(item.rawInput) ?? {};
         const ref = { toolName: asString(item.toolName), title: asString(item.title), rawInput };
+        const name = toolNameOf(ref);
         const declaredOutput =
-          (toolNameOf(ref) === 'bash' && isBackgroundShellToolCall(rawInput)) ||
-          (['agent', 'task'].includes(toolNameOf(ref) ?? '') &&
-            (rawInput.run_in_background === true || rawInput.runInBackground === true))
+          item.status !== 'failed' && (name === 'bash' || name === 'agent' || name === 'task')
             ? parseClaudeBackgroundTaskResult([item.rawOutput, item.content])
             : undefined;
+        const terminalCommand = content
+          .map(asRecord)
+          .find((block) => block?.type === 'terminal_command');
         toolCalls.set(toolCallId, {
           ...ref,
+          command: asString(rawInput.command) ?? asString(terminalCommand?.command),
           toolCallId,
           status: asString(item.status),
           terminalOutput,
@@ -306,12 +311,14 @@ export function collectBackgroundTasks(
     if (task.skipTranscript) continue;
     const tool = task.toolUseId ? toolCalls.get(task.toolUseId) : undefined;
     const sessionId = lifecycleSessionId ?? (tool ? readToolChildSessionId(tool) : undefined);
-    const command = tool ? asString(tool.rawInput.command) : undefined;
+    const command = tool?.command;
     const prompt = tool ? asString(tool.rawInput.prompt) : undefined;
     const kind: BackgroundTaskKind =
       task.taskKind === 'scheduled'
         ? 'scheduled'
-        : task.taskType === 'local_bash' || command !== undefined
+        : task.taskType === 'local_bash' ||
+            (tool && toolNameOf(tool) === 'bash') ||
+            command !== undefined
           ? 'shell'
           : 'subagent';
     const bashOutputNotice =
@@ -320,7 +327,12 @@ export function collectBackgroundTasks(
             /^Command running in background with ID: ([\w-]+)\. Output is being written to: ([^\r\n]+)\.\s*$/
           )
         : undefined;
-    const declared = kind !== 'scheduled' ? tool?.declaredOutput : undefined;
+    const declared =
+      kind === 'scheduled'
+        ? undefined
+        : tool?.declaredOutput?.taskId === task.taskId
+          ? tool.declaredOutput
+          : parseClaudeBackgroundTaskResult(task);
     const outputFile =
       declared?.outputFile ??
       task.outputFile ??
@@ -395,18 +407,19 @@ export function collectBackgroundTasks(
 
   for (const tool of toolCalls.values()) {
     if (linkedToolCallIds.has(tool.toolCallId)) continue;
-    const kind = isBackgroundShellToolCall(tool.rawInput)
-      ? 'shell'
-      : isSubagentDispatchToolCall(tool)
-        ? 'subagent'
-        : null;
+    const declared = tool.declaredOutput;
+    const kind =
+      (declared && toolNameOf(tool) === 'bash') || isBackgroundShellToolCall(tool.rawInput)
+        ? 'shell'
+        : isSubagentDispatchToolCall(tool)
+          ? 'subagent'
+          : null;
     if (!kind) continue;
-    const command = asString(tool.rawInput.command);
+    const command = tool.command;
     const prompt = asString(tool.rawInput.prompt);
     const description = asString(tool.rawInput.description);
     const actor = asString(tool.rawInput.subagent_type);
     const sessionId = readToolChildSessionId(tool);
-    const declared = tool.declaredOutput;
     const status =
       declared && tool.status !== 'failed'
         ? 'running'
@@ -424,6 +437,7 @@ export function collectBackgroundTasks(
         firstLine(command) ??
         firstLine(prompt) ??
         actor ??
+        (declared && tool.title !== tool.toolName ? firstLine(tool.title) : undefined) ??
         tool.toolCallId,
       ...(command !== undefined ? { command } : {}),
       terminalOutput: declared ? undefined : tool.terminalOutput,

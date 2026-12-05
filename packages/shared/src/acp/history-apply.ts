@@ -1,6 +1,7 @@
 import type { MessageContent, ModelInfo } from '../ai';
 import type { SessionHistoryInput, SessionPlanEntry } from '../schema';
 import { sanitizeLodyInternalInstructions } from '../goal';
+import { parseClaudeBackgroundTaskResult } from '../background-task-control';
 
 import { parseCodexTerminalCommand, parseCodexTerminalOutput } from './codex-raw';
 import type { AcpSessionNotification } from './schema';
@@ -1230,13 +1231,23 @@ export const buildMessageContentFromNotification = (
         explicitLocations ??
         deriveLocationsFromToolCallContent(update.content) ??
         deriveLocationsFromRawInput(update.rawInput);
-      // Scheduling tools are the one exception to stripping rawInput/rawOutput: the
+      // Scheduling tools are an exception to stripping rawInput/rawOutput: the
       // scheduled-tasks panel derives entirely from history, so it needs the schedule and
       // the created job id. Persist them (small, stable) plus the canonical tool name the
       // deriver switches on; `title` stays whatever the agent chose to show.
       const toolName = resolveAcpToolName((update as ToolCallUpdateWithMeta)._meta);
       const activityKind = getToolCallActivityKind((update as ToolCallUpdateWithMeta)._meta);
       const isSchedulingTool = toolName !== undefined && SCHEDULING_TOOL_NAMES.has(toolName);
+      const launchTool = toolName ?? update.title;
+      const backgroundTask =
+        update.status !== 'failed' &&
+        (launchTool === 'Bash' || launchTool === 'Agent' || launchTool === 'Task')
+          ? parseClaudeBackgroundTaskResult([
+              update.rawOutput,
+              (update as ToolCallUpdateWithMeta)._meta?.claudeCode?.toolResponse,
+              update.content,
+            ])
+          : undefined;
       return [
         {
           type: 'tool_call',
@@ -1247,10 +1258,17 @@ export const buildMessageContentFromNotification = (
           status: update.status || 'pending',
           content: content.length ? content : undefined,
           locations,
-          // Generic ACP rawInput/rawOutput is excluded because it is unstructured by spec;
-          // scheduling tools keep theirs (see SCHEDULING_TOOL_NAMES).
+          // Preserve only the declaration needed to read and control a Claude task.
           rawInput: isSchedulingTool ? asRecordOrUndefined(update.rawInput) : undefined,
-          rawOutput: isSchedulingTool ? asRecordOrUndefined(update.rawOutput) : undefined,
+          rawOutput: backgroundTask
+            ? {
+                backgroundTaskId: backgroundTask.taskId,
+                outputFile: backgroundTask.outputFile,
+                ...(backgroundTask.agentId ? { agentId: backgroundTask.agentId } : {}),
+              }
+            : isSchedulingTool
+              ? asRecordOrUndefined(update.rawOutput)
+              : undefined,
           // Cron is local-time to this machine — record its zone so the panel resolves the
           // fire time in the right timezone regardless of where it is later viewed.
           schedulingTimeZone: isSchedulingTool ? resolveMachineTimeZone() : undefined,
