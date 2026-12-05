@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import {
   createMemoryHistory,
   createRootRoute,
   createRouter,
-  RouterContextProvider,
+  RouterProvider,
 } from '@tanstack/react-router';
 import { createLocalPlatformProvider, createStaticStore } from '@lody/platform';
 import { PlatformContext } from '@lody/platform/react';
@@ -37,13 +37,143 @@ import { createLodyAuthClient } from '../src/lib/auth';
 import { LocalPlatformAuthProvider } from '../src/providers/local-platform-auth-provider';
 import zh from '../../../locales/zh_CN.json';
 
-vi.hoisted(() => {
+const browserStubs = vi.hoisted(() => {
   // Monaco probes this browser API at import time even when no editor opens.
   Object.defineProperty(document, 'queryCommandSupported', {
     configurable: true,
     value: () => false,
   });
+
+  const originalGetContext = HTMLCanvasElement.prototype.getContext;
+  const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
+  const hadOffscreenCanvas = typeof globalThis.OffscreenCanvas === 'function';
+
+  function gradient() {
+    return { addColorStop() {} };
+  }
+
+  function create2dContext(canvas: unknown) {
+    return {
+      canvas,
+      fillStyle: '',
+      strokeStyle: '',
+      font: '10px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      lineWidth: 1,
+      fillRect() {},
+      clearRect() {},
+      strokeRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {},
+      rect() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      save() {},
+      restore() {},
+      scale() {},
+      translate() {},
+      rotate() {},
+      transform() {},
+      setTransform() {},
+      resetTransform() {},
+      drawImage() {},
+      putImageData() {},
+      createImageData(width = 1, height = 1) {
+        return {
+          data: new Uint8ClampedArray(width * height * 4),
+          width,
+          height,
+        };
+      },
+      getImageData(_x = 0, _y = 0, width = 1, height = 1) {
+        return {
+          data: new Uint8ClampedArray(Math.max(1, width) * Math.max(1, height) * 4),
+          width,
+          height,
+        };
+      },
+      measureText(text: string) {
+        return {
+          width: String(text ?? '').length * 8,
+          actualBoundingBoxAscent: 8,
+          actualBoundingBoxDescent: 2,
+          fontBoundingBoxAscent: 10,
+          fontBoundingBoxDescent: 2,
+        };
+      },
+      createLinearGradient: gradient,
+      createRadialGradient: gradient,
+      createPattern() {
+        return null;
+      },
+    };
+  }
+
+  class StubOffscreenCanvas {
+    width: number;
+    height: number;
+    constructor(width = 0, height = 0) {
+      this.width = width;
+      this.height = height;
+    }
+    getContext(type: string) {
+      return type === '2d' ? create2dContext(this) : null;
+    }
+  }
+
+  function install() {
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true,
+      writable: true,
+      value(type: string) {
+        return type === '2d' ? create2dContext(this) : null;
+      },
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {
+      configurable: true,
+      writable: true,
+      value: () => 'data:image/png;base64,',
+    });
+    if (!hadOffscreenCanvas) {
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: StubOffscreenCanvas,
+      });
+    }
+  }
+
+  function restore() {
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true,
+      writable: true,
+      value: originalGetContext,
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {
+      configurable: true,
+      writable: true,
+      value: originalToDataURL,
+    });
+    if (!hadOffscreenCanvas) {
+      delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+    }
+  }
+
+  install();
+  return { install, restore };
 });
+
+const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+const originalHasPointerCapture = HTMLElement.prototype.hasPointerCapture;
+const originalSetPointerCapture = HTMLElement.prototype.setPointerCapture;
+const originalReleasePointerCapture = HTMLElement.prototype.releasePointerCapture;
 
 const session: SessionMeta = {
   id: 'fixture-task-session' as SessionMeta['id'],
@@ -109,12 +239,18 @@ function launch(
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
 let directory: string;
+let transcriptRoot: string;
 let bashFile: string;
 let pendingOutput: ReturnType<WorkspaceRuntime['requestBackgroundTaskControl']> | undefined;
 let prompts: string[];
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  browserStubs.install();
+  HTMLElement.prototype.scrollIntoView = () => {};
+  HTMLElement.prototype.hasPointerCapture = () => false;
+  HTMLElement.prototype.setPointerCapture = () => {};
+  HTMLElement.prototype.releasePointerCapture = () => {};
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -123,11 +259,23 @@ beforeEach(async () => {
       disconnect() {}
     }
   );
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+  );
   const claudeTemp = join(tmpdir(), `claude-${process.getuid?.()}`);
   await mkdir(claudeTemp, { recursive: true });
   directory = await mkdtemp(join(claudeTemp, 'background-task-entry-'));
   vi.stubEnv('HOME', directory);
-  const transcripts = join(directory, '.claude', 'projects', 'fixture', 'session', 'subagents');
+  transcriptRoot = join(homedir(), '.claude', 'projects', basename(directory));
+  const transcripts = join(transcriptRoot, 'session', 'subagents');
   const tasks = join(directory, 'tasks');
   await Promise.all([mkdir(transcripts, { recursive: true }), mkdir(tasks)]);
   bashFile = join(tasks, `${bashId}.output`);
@@ -252,7 +400,18 @@ beforeEach(async () => {
   store.set(userAtom, { id: session.userId, name: 'Fixture owner', email: 'fixture-owner@example.invalid' });
   store.set(sessionMetaCacheAtom, { [roomId]: session });
   store.set(docMetaCacheReadyAtom, true);
-  const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+  const rootRoute = createRootRoute({
+    component: () => (
+      <ForceMobileLayoutProvider force>
+        <SessionDetail sessionId={session.id} />
+      </ForceMobileLayoutProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  });
+  await router.load();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -262,11 +421,7 @@ beforeEach(async () => {
         <PlatformContext.Provider value={platform}>
           <LocalPlatformAuthProvider authClient={authClient}>
             <I18nextProvider i18n={i18n}>
-              <RouterContextProvider router={router}>
-                <ForceMobileLayoutProvider force>
-                  <SessionDetail sessionId={session.id} />
-                </ForceMobileLayoutProvider>
-              </RouterContextProvider>
+              <RouterProvider router={router} />
             </I18nextProvider>
           </LocalPlatformAuthProvider>
         </PlatformContext.Provider>
@@ -278,9 +433,15 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
+  browserStubs.restore();
+  HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+  HTMLElement.prototype.hasPointerCapture = originalHasPointerCapture;
+  HTMLElement.prototype.setPointerCapture = originalSetPointerCapture;
+  HTMLElement.prototype.releasePointerCapture = originalReleasePointerCapture;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  if (transcriptRoot) await rm(transcriptRoot, { recursive: true, force: true });
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
