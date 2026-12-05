@@ -39,6 +39,10 @@ export function setPendingDeepLink(url: string | null): void {
   pendingDeepLink = url
 }
 
+export function getPendingDeepLink(): string | null {
+  return pendingDeepLink
+}
+
 export function consumePendingDeepLink(): string | null {
   const next = pendingDeepLink
   pendingDeepLink = null

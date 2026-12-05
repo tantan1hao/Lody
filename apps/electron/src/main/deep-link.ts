@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { extractDeepLinkFromArgv, parseDeepLinkArg } from './deep-link-url'
+import { extractDeepLinkFromArgv, isDesktopNavigationLink, parseDeepLinkArg } from './deep-link-url'
 import { getMainWindow, setPendingDeepLink } from './window-state'
 import { focusMainWindow } from './window'
 import { publishDeepLinkToPrimary, startDeepLinkIpcListener } from './deep-link-ipc'
@@ -49,8 +49,9 @@ export function handleDeepLink(url: string): void {
     return
   }
 
-  logAuthDebug('handleDeepLink focusing main window')
-  focusMainWindow(window)
+  if (isDesktopNavigationLink(parsedDeepLink)) {
+    focusMainWindow(window)
+  }
 
   const contents = window.webContents
   if (contents.isDestroyed()) {
@@ -114,12 +115,6 @@ export function acquireSingleInstanceLock(): boolean {
     if (urlArg) {
       handleDeepLink(urlArg)
     }
-
-    const mainWindow = getMainWindow()
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      return
-    }
-    focusMainWindow(mainWindow)
   })
 
   return true

@@ -62,3 +62,13 @@ export function extractDeepLinkFromArgv(argv: readonly string[]): string | null 
   }
   return null
 }
+
+/** Only navigation links may raise a window. Browser return URLs are passive. */
+export function isDesktopNavigationLink(url: string): boolean {
+  const target = URL.parse(url)
+  return (
+    target?.protocol === `${DEEP_LINK_PROTOCOL}:` &&
+    ((target.hostname === 'chat' && target.pathname === '/new') ||
+      (target.hostname === 'invite' && target.pathname === '/open'))
+  )
+}
