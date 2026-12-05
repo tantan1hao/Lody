@@ -242,7 +242,6 @@ const InlineWfMentionCard = ({
           {wf.goal && wf.goal !== title ? (
             <div className="whitespace-pre-wrap text-foreground/85">目标：{wf.goal}</div>
           ) : null}
-          {wf.owner ? <div>负责 PM Bot：{wf.owner}</div> : null}
           {wf.verdictCard ? (
             <div className="flex items-center gap-1.5">
               <span>对应验收卡：</span>

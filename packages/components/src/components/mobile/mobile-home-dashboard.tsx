@@ -7,14 +7,14 @@ import { useVisibleMachineMetas } from '@/hooks/use-visible-machine-metas';
 import { useStableNow } from '@/hooks/use-stable-now';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from '../jiangong/board-freshness';
 import { pickBrainTasks } from '../jiangong/brain-tasks';
-import { useJiangong, type CardItem, type OwnerGroup } from '../jiangong/jiangong-view';
+import { useJiangong, type CardItem, type ProjectGroup } from '../jiangong/jiangong-view';
 import { mobileGreeting, shanghaiHour } from './mobile-patch-1202';
 import { pickRadarHome, type RadarHomeCard } from './mobile-radar-cards';
 import { buildHomeGlance, MobileHomeFeed, type HomeGlanceCard } from './mobile-home-glance';
 
-function glanceCards(groups: readonly OwnerGroup[]): HomeGlanceCard[] {
+function glanceCards(groups: readonly ProjectGroup[]): HomeGlanceCard[] {
   const out: HomeGlanceCard[] = [];
-  const walk = (items: readonly CardItem[]) => {
+  const walk = (items: readonly CardItem[], itemProject: string) => {
     for (const item of items) {
       const wf = item.main.wf;
       if (!wf.stub) {
@@ -26,16 +26,16 @@ function glanceCards(groups: readonly OwnerGroup[]): HomeGlanceCard[] {
           lastOutputAtMs: (wf.lastOutputAt ?? 0) * 1000,
           unverified: wf.unverified === true,
           running: item.running,
-          project: wf.project,
+          project: itemProject,
           status: wf.status,
           label: wf.label,
           of: wf.of,
         });
       }
-      if (item.children.length) walk(item.children);
+      if (item.children.length) walk(item.children, itemProject);
     }
   };
-  for (const group of groups) walk(group.cards);
+  for (const group of groups) walk(group.cards, group.project);
   return out;
 }
 
@@ -49,7 +49,7 @@ export function MobileHomeDashboard({
   const syncing = useAtomValue(boardSyncingAtom);
   const { machines, isLoading } = useVisibleMachineMetas({ includeMachineFlock: false });
   const machineMeta = useAtomValue(machineMetaCacheAtom);
-  const { groups, holds } = useJiangong();
+  const { projectGroups, holds } = useJiangong();
   const now = useStableNow().getTime();
   const radar = useMemo(() => {
     const visibleMeta = Object.values(machineMeta).filter((meta) => machines.has(meta.id));
@@ -59,11 +59,11 @@ export function MobileHomeDashboard({
     () =>
       buildHomeGlance({
         brainTasks: pickBrainTasks(Object.values(machineMeta))?.tasks ?? [],
-        cards: glanceCards(groups),
+        cards: glanceCards(projectGroups),
         nowMs: now,
         pausedProjects: holds.map((hold) => hold.project),
       }),
-    [groups, holds, machineMeta, now]
+    [projectGroups, holds, machineMeta, now]
   );
   const greeting = mobileGreeting(shanghaiHour(new Date(now)));
   const openCard = (card: RadarHomeCard) => {

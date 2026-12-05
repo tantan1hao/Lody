@@ -40,6 +40,7 @@ function card(project: string, id: string, age: number, running = false): WfCard
 
 const cards: WfCardMeta[] = [
   card('Recent history', 'archive-only', 25 * 3600),
+  card('PDRS', 'retired-project-card', 30, true),
   card('Lody', 'running', 3 * day, true),
   { ...card('Lody', 'unresolved', 3 * day), status: 'waiting', tone: 'wait' },
   { ...card('Lody', 'resolved-failure', 120), status: 'failed', tone: 'bad' },
@@ -180,11 +181,12 @@ for (const view of ['desktop', 'mobile'] as const) {
   it(`puts active projects before collapsed paused and archive-only projects (${view})`, async () => {
     await render(view);
     const active = project('Lody');
-    for (const name of ['Recent history', '心里', 'PDRS', '投顾']) {
+    for (const name of ['Recent history', '心里', '投顾']) {
       const folded = project(name);
       comesBefore(active, folded);
       expect(folded.getAttribute('aria-expanded')).toBe('false');
     }
+    expect(container.querySelector('[data-jg-project="PDRS"]')).toBeNull();
     expect(row('hold-1')).toBeNull();
   });
 

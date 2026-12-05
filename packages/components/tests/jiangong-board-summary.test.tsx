@@ -51,17 +51,17 @@ const cards: WfCardMeta[] = [
     tone: 'wait',
     blocker: '执行器缺少测试依赖',
   },
-  { ...card('PDRS', 'delivery', 60), previewHtml: 'https://example.test/report' },
+  { ...card('agentCPM', 'delivery', 60), previewHtml: 'https://example.test/report' },
   {
-    ...card('PDRS', 'reviewed', 90),
+    ...card('agentCPM', 'reviewed', 90),
     status: 'pass',
     label: '验收通过',
     verdictCard: 'review-pass',
   },
-  { ...card('PDRS', 'review-pass', 80), status: 'pass', kind: '验收', of: 'reviewed' },
+  { ...card('agentCPM', 'review-pass', 80), status: 'pass', kind: '验收', of: 'reviewed' },
   { ...card('agentCPM', 'returned', 90), status: 'review_fail', tone: 'off', autoFix: 'done' },
-  card('PDRS', 'old-delivery', day + 1),
-  { ...card('PDRS', 'self-check', 12), status: 'pass', label: '自测通过·验收中' },
+  card('agentCPM', 'old-delivery', day + 1),
+  { ...card('agentCPM', 'self-check', 12), status: 'pass', label: '自测通过·验收中' },
 ];
 
 const platform = createLocalPlatformProvider({
