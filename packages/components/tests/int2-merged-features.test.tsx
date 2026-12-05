@@ -186,3 +186,13 @@ it('shows the supervisor project without the legacy 项目经理 wording', async
   expect(container.querySelector('[data-jg-project="心里"]')?.textContent).toContain('心里');
   expect(container.textContent).not.toContain('项目经理');
 });
+
+it('writes and confirms the archive from the menu, and rolls back a rejected confirmation', async () => {
+  const { runArchiveServerConfirmation } = await import('./fixtures/archive-server-confirm');
+  await runArchiveServerConfirmation(7);
+}, 20_000);
+
+it('replays two offline messages in order and once across three reconnects', async () => {
+  const { runReconnectMessageCatchup } = await import('./fixtures/reconnect-message-catchup');
+  await runReconnectMessageCatchup(16);
+}, 20_000);
