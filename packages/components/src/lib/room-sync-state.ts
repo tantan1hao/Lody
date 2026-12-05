@@ -11,3 +11,12 @@ export type RoomSyncState =
 export function isSyncingRoomSyncState(state: RoomSyncState): boolean {
   return state === 'idle' || state === 'connecting' || state === 'syncing';
 }
+
+export type RoomSyncRecovery = {
+  readonly outcome: 'failed' | 'recovered';
+  readonly error: {
+    readonly code: string;
+    readonly message: string;
+    readonly occurredAt: string;
+  };
+};

@@ -1,4 +1,9 @@
 {
+  "sessions.syncRecovery.recovered": "Automatically recovered (reason: {{code}})",
+  "sessions.syncRecovery.failed": "Sync failed ({{code}})",
+  "sessions.syncRecovery.copy": "Copy diagnostics",
+  "sessions.syncRecovery.copied": "Diagnostics copied",
+  "sessions.syncRecovery.copyFailed": "Could not copy diagnostics",
   "jiangong.brainLedgerStale": "Brain ledger last updated {{count}} days ago",
   "jiangong.archiveCard": "Archive",
   "jiangong.shelved": "Shelved",

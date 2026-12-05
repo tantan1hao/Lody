@@ -16,7 +16,7 @@ import {
   type SessionDocStore,
 } from '@/atoms/runtime';
 import { browserOnlineAtom } from '@/atoms/control-connection';
-import type { RoomSyncState } from '@/lib/room-sync-state';
+import type { RoomSyncRecovery, RoomSyncState } from '@/lib/room-sync-state';
 import { subscribeLatestOnAnimationFrame } from '@/lib/latest-frame-subscription';
 
 declare global {
@@ -60,6 +60,7 @@ export type UseSessionDocResult = {
   synced: boolean;
   /** Raw room sync state; `synced` collapses this + browser online into a boolean. */
   syncState: RoomSyncState;
+  syncRecovery: RoomSyncRecovery | null;
 };
 
 export type UseSessionDocOptions = {
@@ -111,6 +112,7 @@ export function useSessionDoc(
   const [loadedStore, setLoadedStore] = useState<SessionDocStore | null>(null);
   const [ready, setReady] = useState(false);
   const [syncState, setSyncState] = useState<RoomSyncState>('idle');
+  const [syncRecovery, setSyncRecovery] = useState<RoomSyncRecovery | null>(null);
   const fallbackDoc = useMemo<SessionDocInput>(
     () => ({
       session: { id: sessionId },
@@ -134,6 +136,7 @@ export function useSessionDoc(
     let debugSessionState: SessionDocState | null = null;
     setReady(false);
     setSyncState('idle');
+    setSyncRecovery(null);
     setState(fallbackDoc as SessionDocState);
 
     if (!enabled) {
@@ -173,6 +176,7 @@ export function useSessionDoc(
         unsubscribeSyncState = store.subscribeSyncState((nextState) => {
           if (!cancelled) {
             setSyncState((prev) => (prev === nextState ? prev : nextState));
+            setSyncRecovery(store.getSyncRecovery?.() ?? null);
           }
         });
         unsubscribe = subscribeLatestOnAnimationFrame<SessionDocState>({
@@ -405,6 +409,7 @@ export function useSessionDoc(
     ready,
     synced: browserOnline && syncState === 'synced',
     syncState,
+    syncRecovery: loadedStore?.sessionId === sessionId ? syncRecovery : null,
   };
 }
 
