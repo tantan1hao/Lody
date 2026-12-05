@@ -2258,9 +2258,15 @@ const SessionDetail = ({
   // Archive the parent session from the header menu (desktop)
   const handleArchiveCurrentSession = useCallback(async () => {
     if (!activeSession) return;
-    await archiveSession(activeSession.id);
+    try {
+      await archiveSession(activeSession.id);
+    } catch (error) {
+      console.error('Failed to archive conversation', error);
+      toast.error(t('sessions.archiveFailed'));
+      return;
+    }
     handleBackToList();
-  }, [activeSession, archiveSession, handleBackToList]);
+  }, [activeSession, archiveSession, handleBackToList, t]);
 
   // Archive the active tab (mobile more menu) — archives child if child is active, parent otherwise
   const handleArchiveActiveTab = useCallback(async () => {
@@ -2274,16 +2280,14 @@ const SessionDetail = ({
       await handleTabClose(activeTabSessionId);
     } else {
       // Archiving the parent
-      await archiveSession(activeSession.id);
-      handleBackToList();
+      await handleArchiveCurrentSession();
     }
   }, [
     activeDraftTab,
     activeSession,
     activeTabSessionId,
-    archiveSession,
     closeDraftTab,
-    handleBackToList,
+    handleArchiveCurrentSession,
     handleTabClose,
     sessionId,
   ]);
