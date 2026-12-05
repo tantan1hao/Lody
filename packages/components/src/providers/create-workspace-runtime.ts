@@ -567,6 +567,8 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   });
   const machineMonitorTransport = new WorkspaceMachineMonitorTransport({
     workspaceId,
+    // Keep a connection available for short Streams reads and writes on Web OSS.
+    onDemand: !electronLocalDataPlane && isSelfHostedAppPlatform(),
     onWarning: (message, context) => console.warn(message, context),
   });
   const targetMachineMonitor = new TargetRoutedMachineMonitor(

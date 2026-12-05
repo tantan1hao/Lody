@@ -3,6 +3,9 @@
 Root and `packages/components/AGENTS.md` also apply. `CLAUDE.md` is a symlink to
 this file; edit `AGENTS.md` only.
 
+- Session archive in self-hosted Web resolves after a bounded metadata sync
+  through the required Streams transport. Archive callers surface a rejected
+  confirmation. Local and Electron archives resolve on their local writes.
 - Conversation virtualization and bottom-following are separate concerns.
   `virtua` owns mounted rows, measurement, and index navigation.
   `use-sticky-scroll.ts` adapts `use-stick-to-bottom` to Virtua's viewport and

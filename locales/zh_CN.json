@@ -1218,6 +1218,7 @@
   "sessions.addFile": "添加文件",
   "sessions.agentCannotChange": "此会话无法更改代理",
   "sessions.archive": "归档会话",
+  "sessions.archiveFailed": "未能确认会话已归档。",
   "sessions.archived": "已归档",
   "sessions.archivedDescription": "此对话已归档。恢复后可继续聊天。",
   "sessions.archivedInputDisabled": "恢复此会话后才能继续对话",

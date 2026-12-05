@@ -5568,9 +5568,12 @@ function WorkspaceChatLanding({
   );
   const handleMobileChatArchive = useCallback(
     (chatId: string) => {
-      void archiveSession(chatId as SessionId);
+      void archiveSession(chatId as SessionId).catch((error: unknown) => {
+        console.error('Failed to archive conversation', error);
+        toast.error(t('sessions.archiveFailed'));
+      });
     },
-    [archiveSession]
+    [archiveSession, t]
   );
   /* Restore (un-archive) from the mobile archived-list swipe drawer.
      Same `restoreSession` the desktop archive view uses; the row drops

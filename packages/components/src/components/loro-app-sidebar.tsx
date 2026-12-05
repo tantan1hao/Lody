@@ -1610,8 +1610,14 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const liveSessionStatuses = useLiveSessionStatuses(liveSessionStatusSessions);
 
   const handleArchiveSession = useCallback(
-    (sessionId: string) => {
-      void archiveSession(sessionId as SessionId);
+    async (sessionId: string) => {
+      try {
+        await archiveSession(sessionId as SessionId);
+      } catch (error) {
+        console.error('Failed to archive conversation', error);
+        toast.error(t('sessions.archiveFailed'));
+        return;
+      }
       if (!workspaceSlug) return;
       if (selectedSessionId !== sessionId) return;
       void router.navigate({
@@ -1619,7 +1625,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         params: { workspaceName: workspaceSlug },
       });
     },
-    [archiveSession, router, selectedSessionId, workspaceSlug]
+    [archiveSession, router, selectedSessionId, t, workspaceSlug]
   );
 
   const handleTogglePinSession = useCallback(

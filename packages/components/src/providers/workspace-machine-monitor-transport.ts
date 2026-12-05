@@ -15,6 +15,7 @@ import {
 import {
   EphemeralRoomTransport,
   type EphemeralRoomBaseOptions,
+  type EphemeralRoomStartArgs,
   type EphemeralRoomStoreLike,
 } from './ephemeral-room-transport';
 
@@ -27,14 +28,25 @@ type MonitorStoreLike = EphemeralRoomStoreLike & {
 
 export class WorkspaceMachineMonitorTransport extends EphemeralRoomTransport<
   MonitorStoreLike,
-  EphemeralRoomBaseOptions
+  EphemeralRoomBaseOptions & { onDemand?: boolean }
 > {
   protected readonly warnPrefix = 'WorkspaceMachineMonitorTransport';
   protected readonly roomLabel = 'machine monitor room';
+  private startArgs: EphemeralRoomStartArgs | undefined;
   private readonly observerId = createObserverId();
   private readonly listeners = new Map<MachineId, Set<SnapshotListener>>();
   private readonly renewalTimers = new Map<MachineId, ReturnType<typeof setInterval>>();
   private readonly forceSampleAtByMachine = new Map<MachineId, number>();
+
+  override start(args: EphemeralRoomStartArgs): void {
+    this.startArgs = args;
+    if (!this.options.onDemand || this.listeners.size > 0) super.start(args);
+  }
+
+  override stop(): Promise<void> {
+    this.startArgs = undefined;
+    return super.stop();
+  }
 
   shouldRestartOnExternalWake(nowMs: number = getServerNow()): boolean {
     const syncState = this.getSyncState();
@@ -56,6 +68,9 @@ export class WorkspaceMachineMonitorTransport extends EphemeralRoomTransport<
       this.startRenewal(machineId);
     }
     machineListeners.add(listener);
+    if (this.options.onDemand && this.startArgs && this.getSyncState() === 'idle') {
+      super.start(this.startArgs);
+    }
     listener(this.getSnapshot(machineId));
     this.publishObserver(machineId, null);
     return () => {
@@ -68,6 +83,7 @@ export class WorkspaceMachineMonitorTransport extends EphemeralRoomTransport<
       this.renewalTimers.delete(machineId);
       this.forceSampleAtByMachine.delete(machineId);
       this.store?.delete(getMachineMonitorObserverKey(machineId, this.observerId));
+      if (this.options.onDemand && this.listeners.size === 0) void super.stop();
     };
   }
 

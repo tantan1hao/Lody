@@ -1218,6 +1218,7 @@
   "sessions.addFile": "Add file",
   "sessions.agentCannotChange": "Agent cannot be changed for this session",
   "sessions.archive": "Archive session",
+  "sessions.archiveFailed": "Could not confirm the conversation was archived.",
   "sessions.archived": "Archived",
   "sessions.archivedDescription": "This conversation is archived. Restore it to continue chatting.",
   "sessions.archivedInputDisabled": "Restore this session before continuing the conversation",

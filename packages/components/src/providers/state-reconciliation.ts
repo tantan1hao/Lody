@@ -2,7 +2,8 @@ import { isSessionDocRoomId } from '@lody/shared';
 import type { LoroRepo } from 'loro-repo';
 
 const RECONCILE_INTERVAL_MS = 60_000;
-const RECONCILE_TIMEOUT_MS = 20_000;
+const META_TIMEOUT_MS = 5_000;
+const DOCUMENT_TIMEOUT_MS = 12_000;
 
 type HistorySummary = { count: number; lastId: string | undefined };
 type Trigger = 'reconnect' | 'foreground' | 'interval';
@@ -61,21 +62,42 @@ export function startStateReconciliation({
 
     try {
       refreshPresence?.();
-      const report = await repo.sync({
-        scope: 'full',
-        docIds: [...histories.keys()],
-        flockDocIds: [],
-        retainLoadedDocs: false,
-        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(RECONCILE_TIMEOUT_MS)]),
-      });
+      const docIds = [...histories.keys()];
+      const lanes =
+        trigger === 'reconnect' ? (['doc', 'meta'] as const) : (['meta', 'doc'] as const);
+      const incomplete: Array<{ scope: 'meta' | 'doc'; reason: string }> = [];
+      for (const scope of lanes) {
+        if (lifetime.signal.aborted) break;
+        if (scope === 'doc' && docIds.length === 0) continue;
+        const timeout = AbortSignal.timeout(
+          scope === 'meta' ? META_TIMEOUT_MS : DOCUMENT_TIMEOUT_MS
+        );
+        try {
+          const report = await repo.sync({
+            scope,
+            docIds,
+            flockDocIds: [],
+            retainLoadedDocs: false,
+            signal: AbortSignal.any([lifetime.signal, timeout]),
+          });
+          if (report.outcome !== 'synced') incomplete.push({ scope, reason: report.outcome });
+        } catch (error) {
+          incomplete.push({
+            scope,
+            reason: timeout.aborted
+              ? 'deadline'
+              : error instanceof Error
+                ? error.name
+                : 'sync-error',
+          });
+        }
+      }
       delay =
-        report.outcome === 'synced' && Date.now() - startedAt < 3_000
+        incomplete.length === 0 && Date.now() - startedAt < 3_000
           ? RECONCILE_INTERVAL_MS
           : RECONCILE_INTERVAL_MS * 2;
-    } catch {
-      delay = RECONCILE_INTERVAL_MS * 2;
-      if (!lifetime.signal.aborted) {
-        console.debug('Session state reconciliation incomplete', { trigger });
+      if (incomplete.length && !lifetime.signal.aborted) {
+        console.debug('Session state reconciliation incomplete', { trigger, incomplete });
       }
     } finally {
       watch.unsubscribe();

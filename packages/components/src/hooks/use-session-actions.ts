@@ -1,8 +1,7 @@
 import { STEER_DELIVERY_TIMEOUT_MS } from '@/components/sessions/message-queue/queued-message-steer';
 import { useCallback } from 'react';
-import { useCloudMutation } from '@lody/platform/react';
+import { useCloudMutation, useCloudQuery, usePlatform } from '@lody/platform/react';
 import { cloudOperations } from '@/lib/cloud-api-operations';
-import { useCloudQuery } from '@lody/platform/react';
 import type {
   Session,
   SessionStatus,
@@ -64,6 +63,7 @@ import { sendIpc } from '@/lib/electron-ipc-client';
 import { useAuthenticatedConvex } from './use-authenticated-convex';
 
 const log = debug('lody:session-actions');
+const ARCHIVE_CONFIRMATION_TIMEOUT_MS = 10_000;
 
 type RepoDocMetaPatch = Parameters<WorkspaceRuntime['repo']['upsertDocMeta']>[1];
 type CreateSessionResult = {
@@ -550,6 +550,9 @@ function fireSessionDispatchTurnRpc(
 
 export function useSessionActions(): SessionActions {
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
+  const { sync } = usePlatform();
+  const requiresArchiveConfirmation =
+    sync.mode === 'cloud' && sync.selfHostedStreams !== undefined;
   const setDocMetaByRoomId = useSetAtom(setDocMetaByRoomIdAtom);
   const store = useStore();
   // Convex dedupes identical subscriptions client-side, so this shares the
@@ -1288,12 +1291,26 @@ export function useSessionActions(): SessionActions {
           },
         } as unknown as RepoDocMetaPatch);
       }
+      if (requiresArchiveConfirmation) {
+        try {
+          const report = await runtime.repo.sync({
+            scope: 'meta',
+            requireTransports: ['cloud'],
+            signal: AbortSignal.timeout(ARCHIVE_CONFIRMATION_TIMEOUT_MS),
+          });
+          if (report.outcome !== 'synced') {
+            throw new Error(`Archive metadata sync returned ${report.outcome}`);
+          }
+        } catch (cause) {
+          throw new Error('Could not confirm the session archive with the server', { cause });
+        }
+      }
       log('[session-archive] lifecycle archived', {
         sessionId,
         lifecycleSessionIds: lifecycleSessions.map((session) => session.id),
       });
     },
-    [runtime, store, getSessionLifecycleMetas]
+    [runtime, store, getSessionLifecycleMetas, requiresArchiveConfirmation]
   );
 
   const restoreSession = useCallback(
