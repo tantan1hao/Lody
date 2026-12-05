@@ -619,12 +619,11 @@ function dayLabelOf(key: string, nowSec: number): { label: string; isToday: bool
   return { label: md, isToday: false };
 }
 
-/** 正在执行的呼吸指示灯（克制石板蓝轻脉动） */
+/** 正在执行的指示灯：实心点，不做 ping 动画（动画每帧触发 GPU 重绘，看板卡一多就卡） */
 function BreathingDot({ size = 'md', className }: { size?: 'sm' | 'md'; className?: string }) {
   const cls = size === 'sm' ? 'h-1.5 w-1.5' : 'h-2 w-2';
   return (
     <span className={cn('relative inline-flex shrink-0 items-center justify-center', cls, className)}>
-      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-40" />
       <span className={cn('relative inline-flex rounded-full bg-status-running', cls)} />
     </span>
   );
@@ -2656,7 +2655,7 @@ export function JiangongView() {
   const desktopHeader = (
     <div
       className={cn(
-        'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/90 px-4 text-xs text-muted-foreground backdrop-blur-sm',
+        'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/95 px-4 text-xs text-muted-foreground',
         hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
       )}
     >
@@ -3380,7 +3379,7 @@ export function JiangongView() {
           {layout.nodes.length > 0 ? (
             <div
               className={cn(
-                'pointer-events-auto absolute right-4 z-20 flex items-center rounded-full border border-border/60 bg-background/85 p-1 text-[11px] text-muted-foreground shadow-[0_6px_24px_-8px_rgba(28,24,18,0.14)] backdrop-blur-md',
+                'pointer-events-auto absolute right-4 z-20 flex items-center rounded-full border border-border/60 bg-background/95 p-1 text-[11px] text-muted-foreground shadow-[0_6px_24px_-8px_rgba(28,24,18,0.14)]',
                 activeProjectGroup && activePmBot ? 'bottom-16' : 'bottom-4'
               )}
               onClick={(e) => e.stopPropagation()}
@@ -3426,7 +3425,7 @@ export function JiangongView() {
 
           {/* 底部单行项目经理输入框（仅选中具体项目时出现，不占画布空间） */}
           {activeProjectGroup && activePmBot ? (
-            <div className="shrink-0 border-t border-border/45 bg-card/85 px-4 py-2.5 backdrop-blur-xs">
+            <div className="shrink-0 border-t border-border/45 bg-card/95 px-4 py-2.5">
               <SayBox
                 placeholder={`跟${activeProjectGroup.owner}说（关于${activeProjectGroup.project}）…`}
                 onSend={(text) =>

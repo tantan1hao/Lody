@@ -103,7 +103,7 @@ export const TONE_STYLE: Record<Tone, { bar: string; card: string; badge: string
     bar: 'bg-status-running',
     card: 'border-border bg-card',
     badge: 'bg-status-running-bg text-status-running',
-    dot: 'bg-status-running animate-pulse',
+    dot: 'bg-status-running',
     ink: 'text-status-running',
   },
   wait: {
@@ -1502,7 +1502,7 @@ export function JiangongPanel({ currentSessionId }: { currentSessionId?: string 
   const now = new Date();
   return (
     <div ref={scrollRef} className="relative h-full overflow-auto bg-background">
-      <div className="sticky top-0 z-10 flex items-center justify-end border-b bg-background/95 px-3 py-1.5 backdrop-blur">
+      <div className="sticky top-0 z-10 flex items-center justify-end border-b bg-background/95 px-3 py-1.5">
         <ZoomControls zoom={zoom} setZoom={setZoom} />
       </div>
       <div ref={bodyRef} className="relative px-3 py-3" style={{ zoom }}>
