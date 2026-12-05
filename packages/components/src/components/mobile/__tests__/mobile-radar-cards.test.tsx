@@ -8,6 +8,7 @@ import zhCN from '../../../../../../locales/zh_CN.json';
 import { RadarHomeList } from '../mobile-radar-list';
 import {
   RADAR_CARDS_LIMIT,
+  type RadarHomeCard,
   parseRadarCards,
   pickRadarCards,
   radarBrainSentence,
@@ -30,7 +31,7 @@ beforeAll(async () => {
   });
 });
 
-function card(over: Record<string, unknown> = {}) {
+function card(over: Partial<RadarHomeCard> = {}): RadarHomeCard {
   return {
     id: 'a',
     action: '请看一下并决定要不要处理',

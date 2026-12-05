@@ -50,6 +50,7 @@ import {
   type CardItem,
   type ProjectGroup,
 } from './jiangong-view';
+import { JiangongBoardSummary } from './board-summary';
 import { BrainLaneContent, BrainTaskCard } from './brain-lane';
 import { brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
@@ -2128,6 +2129,7 @@ export function JiangongView() {
   const [restoreCount, setRestoreCount] = useState(0);
 
   const [needsYouOnly, setNeedsYouOnly] = useState(false);
+  const [mobileGraph, setMobileGraph] = useState(false);
   const needsYouHintId = useId();
   const [showDone, setShowDone] = useState(true);
   const [compactDone, setCompactDone] = useState(true);
@@ -2162,8 +2164,9 @@ export function JiangongView() {
   const machines = useAtomValue(machineMetaCacheAtom);
 
   const archive = useBoardArchive(projectGroups, nowSec, hiddenGroups);
-  const { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject } =
+  const { allGroups, visibleGroups, selectedProject, setSelectedProject } =
     useBoardProjects(projectGroups, holds, nowSec, archive.archived);
+  const showOverview = selectedProject === ALL_PROJECTS && !needsYouOnly;
   const brain = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
   const staleDays = brainLedgerStaleDays(brain, now.getTime());
   const archivedBrainTasks = brain?.tasks.filter((task) => brainTaskIsArchived(task, now.getTime())) ?? [];
@@ -2173,6 +2176,7 @@ export function JiangongView() {
   const { activeEntries, doneCount } = useMemo(() => {
     let doneTrees = 0;
     const entries: BoardEntry[] = [];
+    if (showOverview) return { activeEntries: entries, doneCount: 0 };
     for (const g of visibleGroups) {
       const kept: CardItem[] = [];
       for (const root of pruneArchived(g.cards, archive.archived)) {
@@ -2186,7 +2190,7 @@ export function JiangongView() {
       if (kept.length || g.showHistory) entries.push({ ...g, cards: kept });
     }
     return { activeEntries: entries, doneCount: doneTrees };
-  }, [visibleGroups, showDone, archive.archived, archive.finished]);
+  }, [visibleGroups, showOverview, showDone, archive.archived, archive.finished]);
 
   const layout = useMemo(
     () => layoutDAG(activeEntries, nowSec, compactDone, selectedNodeId),
@@ -2243,7 +2247,7 @@ export function JiangongView() {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [clampZoom, needsYouOnly]);
+  }, [clampZoom, showOverview, needsYouOnly, mobileGraph]);
 
   // 键盘缩放快捷键（Cmd/Ctrl + = / - / 0）
   useEffect(() => {
@@ -2489,6 +2493,7 @@ export function JiangongView() {
     () => needsYouCards(allGroups, archive.archived, nowSec),
     [allGroups, archive.archived, nowSec]
   );
+  const attention = new Set(needsYou.map(({ item }) => item.card));
   const lookCounts = new Map<string, number>();
   for (const { group } of needsYou) {
     lookCounts.set(group.project, (lookCounts.get(group.project) ?? 0) + 1);
@@ -2581,6 +2586,13 @@ export function JiangongView() {
 
   const freshness = <BoardFreshness machines={Object.values(machines)} now={now.getTime()} />;
   const goBack = () => {
+    if (!showOverview) {
+      setSelectedProject(ALL_PROJECTS);
+      setMobileGraph(false);
+      setNeedsYouOnly(false);
+      setSelectedNodeId(null);
+      return;
+    }
     if (!workspaceSlug) {
       router.history.back();
       return;
@@ -2598,9 +2610,53 @@ export function JiangongView() {
       </section>
     );
   }
-  if (isMobile) {
+  if (showOverview) {
+    return (
+      <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background">
+        <header className={cn(
+          'flex min-h-12 shrink-0 items-center gap-2 border-b border-border/50 px-3',
+          hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
+        )}>
+          {isMobile ? (
+            <Button variant="ghost" className="min-h-11" onClick={goBack}>{t('common.back', '返回')}</Button>
+          ) : !isStandaloneWindow && isLeftSidebarCollapsed ? (
+            <Button variant="ghost" size="icon" onClick={() => setLeftSidebarCollapsed(false)} aria-label={t('jiangong.openSidebar', '打开侧栏')}>
+              <PanelLeft className="size-4" />
+            </Button>
+          ) : null}
+          <h1 className="mr-auto text-base font-semibold">{t('sidebar.jiangong', '监工')}</h1>
+          {archiveControls}
+          {!isMobile && !isStandaloneWindow ? (
+            <Button variant="ghost" size="icon" onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? '')} aria-label={t('jiangong.newWindow', '新窗口')}>
+              <ExternalLink className="size-4" />
+            </Button>
+          ) : null}
+        </header>
+        {freshness}
+        <div className="flex min-h-0 flex-1">
+          <div className="min-w-0 flex-1 overflow-y-auto">
+            {isMobile ? archivePanel : null}
+            <JiangongBoardSummary
+              groups={allGroups}
+              attention={attention}
+              additionalAttention={needsYouBrainTasks.length}
+              now={now}
+              onProject={setSelectedProject}
+              onAttention={() => setNeedsYouOnly(true)}
+              onSession={openSession}
+            />
+            {brainLane}
+          </div>
+          {!isMobile ? archiveDrawer : null}
+        </div>
+      </section>
+    );
+  }
+
+  if (isMobile && !mobileGraph) {
     return (
       <MobileJiangongScreen
+        key={selectedProject}
         cards={needsYouOnly ? [] : mobileCards}
         beforeCards={!needsYouOnly && !staleDays ? brainLane : null}
         afterCards={!needsYouOnly && staleDays ? brainLane : null}
@@ -2617,32 +2673,21 @@ export function JiangongView() {
         projectTabs={
           <>
             {projectTabs}
+            {selectedProject !== ALL_PROJECTS && !needsYouOnly ? (
+              <div className="flex items-center justify-between">
+                <Button variant="ghost" className="min-h-11" onClick={() => setMobileGraph(true)}>
+                  {t('jiangong.summary.graph', '查看流程图')}
+                </Button>
+                {archive.visibleFinished(selectedProject).length ? archiveFinishedButton(selectedProject) : null}
+              </div>
+            ) : null}
             <div className="py-1">{needsYouSummary}</div>
           </>
         }
         onBack={goBack}
         onOpen={openSession}
       >
-        {needsYouList ?? visibleGroups.map((group) => {
-          const Header = group.collapsed === undefined ? 'div' : 'button';
-          return (
-            <section key={group.project} className="flex items-center gap-1">
-              <Header
-                data-jg-project={group.project}
-                type={Header === 'button' ? 'button' : undefined}
-                aria-expanded={group.collapsed === undefined ? undefined : !group.collapsed}
-                onClick={Header === 'button' ? () => toggleProject(group.project) : undefined}
-                className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-border/50 bg-card px-3 text-left font-medium"
-              >
-                {group.collapsed === true ? <ChevronRight aria-hidden className="size-4" /> : null}
-                {group.collapsed === false ? <ChevronDown aria-hidden className="size-4" /> : null}
-                <span>{group.project}</span>
-                {group.hold ? <span className={cn('text-sm', RED_TEXT)}>{t('jiangong.pausedShort', '停')}</span> : null}
-              </Header>
-              {archive.visibleFinished(group.project).length ? archiveFinishedButton(group.project) : null}
-            </section>
-          );
-        })}
+        {needsYouList}
       </MobileJiangongScreen>
     );
   }
@@ -2652,7 +2697,14 @@ export function JiangongView() {
   const activePmBot = activeProjectGroup ? PM_BOTS[activeProjectGroup.owner] : undefined;
   const activeHold = activeProjectGroup?.hold;
 
-  const desktopHeader = (
+  const desktopHeader = isMobile ? (
+    <div className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border/50 px-2">
+      <Button variant="ghost" className="min-h-11" onClick={() => { setMobileGraph(false); setSelectedNodeId(null); }}>
+        {t('jiangong.summary.backToCards', '返回卡片')}
+      </Button>
+      <span className="truncate text-sm font-medium">{selectedProject}</span>
+    </div>
+  ) : (
     <div
       className={cn(
         'flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45 bg-background/95 px-4 text-xs text-muted-foreground',
@@ -2990,8 +3042,7 @@ export function JiangongView() {
                       aria-expanded={pm.collapsed === undefined ? undefined : !pm.collapsed}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (pm.collapsed === undefined) setSelectedProject(pm.project);
-                        else toggleProject(pm.project);
+                        setSelectedProject(pm.project);
                         setSelectedNodeId(null);
                       }}
                       title={pm.collapsed === undefined ? `点击聚焦「${pm.project}」并直接给${pm.owner}发话` : undefined}
