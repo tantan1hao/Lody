@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bot,
   Check,
+  ChevronRight,
   CircleHelp,
   Clock,
   CornerUpLeft,
@@ -36,6 +37,7 @@ import {
   type BackgroundTask,
   type BackgroundTaskHistoryEntry,
 } from '@/lib/background-tasks';
+import { toIntlLocaleOrEn } from '@/lib/intl-locale';
 import { cn } from '@/lib/utils';
 import { Button } from '@/ui/button';
 import {
@@ -48,7 +50,16 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/ui/alert-dialog';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ui/collapsible';
 import { ScrollArea } from '@/ui/scroll-area';
+
+const RECENT_MS = 60 * 60 * 1000;
+const SHANGHAI_TIME_ZONE = 'Asia/Shanghai';
+const shanghaiDayKey = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SHANGHAI_TIME_ZONE,
+  dateStyle: 'short',
+});
+const PAGE_SIZE = 25;
 
 /**
  * Side panel listing the current session's background work (backgrounded shell
@@ -111,20 +122,20 @@ export function BackgroundTasksView({
   requestOutputFile?: RequestBackgroundTaskOutputFile;
   requestTaskControl?: RequestTaskControl;
 }) {
-  const { t } = useTranslation();
-  const [stoppedIds, setStoppedIds] = useState(() => new Set<string>());
+  const { t, i18n } = useTranslation();
+  const [stoppedTimes, setStoppedTimes] = useState(() => new Map<string, number>());
   const tasks = useMemo(
     () =>
-      collectBackgroundTasks(history ?? []).map((task) =>
-        stoppedIds.has(`${sessionId}:${task.id}`) && task.status !== 'completed'
-          ? { ...task, status: 'stopped' as const, rawStatus: 'stopped' }
-          : task
-      ),
-    [history, sessionId, stoppedIds]
+      collectBackgroundTasks(history ?? []).map((task): BackgroundTask => {
+        const stoppedAt = stoppedTimes.get(`${sessionId}:${task.id}`);
+        return stoppedAt !== undefined && task.status !== 'completed'
+          ? { ...task, status: 'stopped', rawStatus: 'stopped', endedAtMs: stoppedAt }
+          : task;
+      }),
+    [history, sessionId, stoppedTimes]
   );
   const [selection, setSelection] = useState<{ sessionId: SessionId; taskId: string }>();
-  const hasRunning = tasks.some((task) => task.status === 'running');
-  const nowMs = useNow(hasRunning);
+  const { nowMs, windowMs } = useTaskClocks(tasks);
 
   useEffect(() => setSelection(undefined), [sessionId]);
 
@@ -144,8 +155,26 @@ export function BackgroundTasksView({
     requestTaskControl,
     isDetailVisible
   );
-  const running = tasks.filter((task) => task.status === 'running');
-  const finished = tasks.filter((task) => task.status !== 'running');
+  const { failed, running, recent, historyTasks, quickQueries } = useMemo(() => {
+    const failed: BackgroundTask[] = [];
+    const running: BackgroundTask[] = [];
+    const recent: BackgroundTask[] = [];
+    const historyTasks: BackgroundTask[] = [];
+    const quickQueries: BackgroundTask[] = [];
+    for (const task of tasks) {
+      if (task.status === 'failed') failed.push(task);
+      else if (task.status === 'running') running.push(task);
+      else if (task.isQuickQuery) quickQueries.push(task);
+      else if (
+        task.endedAtMs !== undefined &&
+        task.endedAtMs >= windowMs - RECENT_MS &&
+        task.endedAtMs <= windowMs
+      )
+        recent.push(task);
+      else historyTasks.push(task);
+    }
+    return { failed, running, recent, historyTasks, quickQueries };
+  }, [tasks, windowMs]);
 
   const jump = (historyId: string) => {
     requestScrollToHistory({ sessionId, historyId });
@@ -185,7 +214,10 @@ export function BackgroundTasksView({
         nativeOutput={nativeOutput}
         usesNativeOutput={isClaudeSession || Boolean(selected.nativeTaskId || selected.agentId)}
         detailRef={detailRef}
-        onStopped={() => setStoppedIds((ids) => new Set(ids).add(`${sessionId}:${selected.id}`))}
+        onStopped={() => {
+          const stoppedAt = Date.now();
+          setStoppedTimes((times) => new Map(times).set(`${sessionId}:${selected.id}`, stoppedAt));
+        }}
         nowMs={nowMs}
         onBack={() => setSelection(undefined)}
         onJump={() => jump(selected.historyId)}
@@ -196,11 +228,20 @@ export function BackgroundTasksView({
 
   return (
     <ScrollArea className={cn('h-full', className)}>
-      <div className="flex flex-col gap-4 p-3" data-testid="background-tasks-panel">
+      <div key={sessionId} className="flex flex-col gap-4 p-3" data-testid="background-tasks-panel">
         {tasks.length === 0 ? (
           <div className="px-2 py-10 text-center text-sm text-muted-foreground">
             {t('sessions.backgroundTasks.empty', 'No background tasks in this conversation yet.')}
           </div>
+        ) : null}
+        {failed.length > 0 ? (
+          <TaskGroup
+            title={t('sessions.backgroundTasks.groupFailed', 'Failed ({{count}})', {
+              count: failed.length,
+            })}
+          >
+            {failed.map(renderTask)}
+          </TaskGroup>
         ) : null}
         {running.length > 0 ? (
           <TaskGroup
@@ -211,29 +252,85 @@ export function BackgroundTasksView({
             {running.map(renderTask)}
           </TaskGroup>
         ) : null}
-        {finished.length > 0 ? (
+        {recent.length > 0 ? (
           <TaskGroup
-            title={t('sessions.backgroundTasks.groupFinished', 'Finished ({{count}})', {
-              count: finished.length,
+            title={t(
+              'sessions.backgroundTasks.groupRecent',
+              'Finished in the last hour ({{count}})',
+              {
+                count: recent.length,
+              }
+            )}
+          >
+            {recent.map(renderTask)}
+          </TaskGroup>
+        ) : null}
+        {historyTasks.length > 0 ? (
+          <TaskDisclosure
+            title={t('sessions.backgroundTasks.history', 'History ({{count}})', {
+              count: historyTasks.length,
             })}
           >
-            {finished.map(renderTask)}
-          </TaskGroup>
+            <TaskHistory
+              tasks={historyTasks}
+              renderTask={renderTask}
+              locale={toIntlLocaleOrEn(i18n?.resolvedLanguage ?? i18n?.language)}
+            />
+          </TaskDisclosure>
+        ) : null}
+        {quickQueries.length > 0 ? (
+          <TaskDisclosure
+            title={t('sessions.backgroundTasks.quickQueries', '{{count}} more quick queries', {
+              count: quickQueries.length,
+            })}
+          >
+            <PagedItems items={quickQueries} renderItem={renderTask} />
+          </TaskDisclosure>
         ) : null}
       </div>
     </ScrollArea>
   );
 }
 
-function useNow(ticking: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
+function useTaskClocks(tasks: readonly BackgroundTask[]) {
+  const [clocks, setClocks] = useState(() => {
+    const nowMs = Date.now();
+    return { nowMs, windowMs: nowMs };
+  });
   useEffect(() => {
-    setNow(Date.now());
-    if (!ticking) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [ticking]);
-  return now;
+    const hasRunning = tasks.some((task) => task.status === 'running');
+    let timer: number | undefined;
+    let nextWindowChange = -Infinity;
+    function tick() {
+      const current = Date.now();
+      const windowChanged = current >= nextWindowChange;
+      if (windowChanged) {
+        nextWindowChange = Infinity;
+        for (const task of tasks) {
+          const end = task.endedAtMs;
+          if (
+            end === undefined ||
+            task.status === 'failed' ||
+            task.status === 'running' ||
+            task.isQuickQuery
+          )
+            continue;
+          const transition = end > current ? Math.ceil(end) : Math.floor(end + RECENT_MS) + 1;
+          if (transition > current) nextWindowChange = Math.min(nextWindowChange, transition);
+        }
+      }
+      setClocks((previous) => ({
+        nowMs: current,
+        windowMs: windowChanged ? current : previous.windowMs,
+      }));
+      const next = hasRunning ? Math.min(nextWindowChange, current + 1000) : nextWindowChange;
+      if (Number.isFinite(next))
+        timer = window.setTimeout(tick, Math.min(next - current, RECENT_MS));
+    }
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [tasks]);
+  return clocks;
 }
 
 function TaskGroup({ title, children }: { title: string; children: ReactNode }) {
@@ -242,6 +339,112 @@ function TaskGroup({ title, children }: { title: string; children: ReactNode }) 
       <h3 className="px-1 text-xs font-medium text-muted-foreground">{title}</h3>
       <div className="flex flex-col">{children}</div>
     </section>
+  );
+}
+
+function TaskDisclosure({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Collapsible>
+      <CollapsibleTrigger className="group flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/40">
+        <ChevronRight
+          aria-hidden
+          className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90"
+        />
+        {title}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-1">{children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function TaskHistory({
+  tasks,
+  renderTask,
+  locale,
+}: {
+  tasks: readonly BackgroundTask[];
+  renderTask: (task: BackgroundTask) => ReactNode;
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const days = useMemo(() => {
+    const groups = new Map<string, { key: string; date?: Date; tasks: BackgroundTask[] }>();
+    for (const task of tasks) {
+      const timestamp = task.endedAtMs ?? task.startedAtMs;
+      const candidate = timestamp === undefined ? undefined : new Date(timestamp);
+      const date = candidate && Number.isFinite(candidate.getTime()) ? candidate : undefined;
+      const key = date ? shanghaiDayKey.format(date) : '';
+      const day = groups.get(key) ?? { key, date, tasks: [] };
+      day.tasks.push(task);
+      groups.set(key, day);
+    }
+    return [...groups.values()];
+  }, [tasks]);
+  const format = useMemo(
+    () => new Intl.DateTimeFormat(locale, { timeZone: SHANGHAI_TIME_ZONE, dateStyle: 'medium' }),
+    [locale]
+  );
+  return (
+    <PagedItems
+      items={days}
+      renderItem={(day) => (
+        <TaskDisclosure
+          key={day.key}
+          title={t('sessions.backgroundTasks.historyDay', '{{day}} ({{count}})', {
+            day: day.date
+              ? format.format(day.date)
+              : t('sessions.backgroundTasks.unknownDay', 'Unknown date'),
+            count: day.tasks.length,
+          })}
+        >
+          <PagedItems items={day.tasks} renderItem={renderTask} />
+        </TaskDisclosure>
+      )}
+    />
+  );
+}
+
+function PagedItems<Item>({
+  items,
+  renderItem,
+}: {
+  items: readonly Item[];
+  renderItem: (item: Item) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const [requestedPage, setPage] = useState(0);
+  const pageCount = Math.ceil(items.length / PAGE_SIZE);
+  const page = Math.min(requestedPage, Math.max(0, pageCount - 1));
+  const start = page * PAGE_SIZE;
+  return (
+    <>
+      {pageCount > 1 ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-1 px-1 text-xs text-muted-foreground">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={page === 0}
+            onClick={() => setPage(page - 1)}
+          >
+            {t('sessions.backgroundTasks.previousPage', 'Previous page')}
+          </Button>
+          <span aria-live="polite">
+            {page + 1} / {pageCount}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={page + 1 === pageCount}
+            onClick={() => setPage(page + 1)}
+          >
+            {t('sessions.backgroundTasks.nextPage', 'Next page')}
+          </Button>
+        </div>
+      ) : null}
+      {items.slice(start, start + PAGE_SIZE).map(renderItem)}
+    </>
   );
 }
 
@@ -284,11 +487,13 @@ function useStatusLabel() {
   };
 }
 
-function formatClock(ms: number | undefined): string {
+function formatClock(ms: number | undefined, nowMs: number): string {
   if (ms === undefined) return '—';
   const date = new Date(ms);
-  const sameDay = new Date().toDateString() === date.toDateString();
+  if (!Number.isFinite(date.getTime())) return '—';
+  const sameDay = shanghaiDayKey.format(nowMs) === shanghaiDayKey.format(date);
   return date.toLocaleString(undefined, {
+    timeZone: SHANGHAI_TIME_ZONE,
     ...(sameDay ? {} : { month: '2-digit', day: '2-digit' }),
     hour: '2-digit',
     minute: '2-digit',
@@ -310,7 +515,12 @@ function TaskRow({
   const { t } = useTranslation();
   const statusLabel = useStatusLabel();
   return (
-    <div className="flex min-w-0 items-center gap-1">
+    <div
+      className={cn(
+        'flex min-w-0 items-center gap-1',
+        task.status === 'failed' && 'rounded-md bg-status-danger/10'
+      )}
+    >
       <button
         type="button"
         onClick={onOpen}
@@ -319,7 +529,13 @@ function TaskRow({
         <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-tight">
           <StatusIcon status={task.status} />
           <KindIcon kind={task.kind} />
-          <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={task.name}>
+          <span
+            className={cn(
+              'min-w-0 flex-1 truncate font-medium',
+              task.status === 'failed' ? 'text-status-danger' : 'text-foreground'
+            )}
+            title={task.description ?? task.name}
+          >
             {task.name}
           </span>
         </div>
@@ -327,7 +543,7 @@ function TaskRow({
           <span className={cn(task.status === 'failed' && 'text-status-danger')}>
             {statusLabel(task.status)}
           </span>
-          <span>{formatClock(task.startedAtMs)}</span>
+          <span>{formatClock(task.startedAtMs, nowMs)}</span>
           <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
         </div>
       </button>
@@ -509,7 +725,14 @@ function BackgroundTaskDetail({
       .split(/\r?\n/)
       .slice(-200)
       .join('\n');
-  }, [file?.text, nativeReadUnavailable, nativeText, showSteps, task.terminalOutput, usesNativeOutput]);
+  }, [
+    file?.text,
+    nativeReadUnavailable,
+    nativeText,
+    showSteps,
+    task.terminalOutput,
+    usesNativeOutput,
+  ]);
 
   useEffect(() => {
     const element = terminal.current;
@@ -562,10 +785,10 @@ function BackgroundTaskDetail({
               {task.actor ? <span className="text-muted-foreground"> · {task.actor}</span> : null}
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.started', 'Started')}>
-              <span className="tabular-nums">{formatClock(task.startedAtMs)}</span>
+              <span className="tabular-nums">{formatClock(task.startedAtMs, nowMs)}</span>
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.ended', 'Ended')}>
-              <span className="tabular-nums">{formatClock(task.endedAtMs)}</span>
+              <span className="tabular-nums">{formatClock(task.endedAtMs, nowMs)}</span>
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.duration', 'Duration')}>
               <span className="tabular-nums">
