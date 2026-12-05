@@ -216,6 +216,7 @@ export interface LoroSidebarProps {
   chatScope?: LoroSidebarChatScope;
   /** Items rendered when {@link organizeMode} is 'updated'. */
   updatedItems?: SidebarUpdatedItem[];
+  workflowContent?: ReactNode;
   /** Pinned sessions rendered as a dedicated section above every organize mode. */
   pinnedItems?: SidebarUpdatedItem[];
   /** Whether the dedicated pinned section is collapsed. */
@@ -800,6 +801,7 @@ export const LoroSidebar = memo(function LoroSidebar({
   organizeMode = 'workspace',
   chatScope = 'my',
   updatedItems,
+  workflowContent,
   pinnedItems,
   pinnedSectionCollapsed = false,
   updatedSelectedItemId,
@@ -1457,7 +1459,7 @@ export const LoroSidebar = memo(function LoroSidebar({
                 <div className="pointer-events-auto flex">{desktopFilterNode}</div>
               </div>
             ) : null}
-            {searchEmpty ? null : (
+            {searchEmpty ? null : workflowContent ?? (
               <>
             {hasPinnedItems ? (
               <div className={cn('pt-1', pinnedSectionCollapsed ? 'pb-1' : 'pb-3')}>

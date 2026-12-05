@@ -173,6 +173,8 @@ export type SidebarUpdatedItem = {
   isWorktree?: boolean;
   externalHistoryProvider?: LocalProjectHistoryProvider | null;
   sharing?: SessionSharingState;
+  workflowStatus?: string;
+  workflowReport?: { sessionId: string; label: string };
 };
 
 /**
@@ -434,6 +436,7 @@ export type SidebarUpdatedSessionListProps = {
    * instead — it must stay reachable in every state.
    */
   headerAction?: ReactNode;
+  showEmptyHeading?: boolean;
   sessionOrder?: readonly string[];
   onMoveSession?: (move: SessionListSessionMove) => void;
 };
@@ -467,6 +470,7 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
   showFullBuckets,
   onToggleFullBucket,
   headerAction,
+  showEmptyHeading = false,
   sessionOrder = [],
   onMoveSession,
 }: SidebarUpdatedSessionListProps) {
@@ -620,6 +624,10 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
     );
   }
 
+  if (!items.length && showEmptyHeading) {
+    return <SidebarSectionHeader label={merged.heading} action={headerAction} isMobile={isMobile} />;
+  }
+
   if (!items.length) {
     return (
       <div className="flex flex-col">
@@ -710,6 +718,7 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
                           isMobile={isMobile}
                           showPinnedIcon={showPinnedIcon}
                           href={getItemHref?.(node.item.id)}
+                          reportHref={node.item.workflowReport && getItemHref?.(node.item.workflowReport.sessionId)}
                           onSelect={onSelectItem}
                           onArchive={onArchiveItem}
                           onRename={onRenameItem}
@@ -788,6 +797,7 @@ type UpdatedItemRowProps = {
   isMobile: boolean;
   showPinnedIcon: boolean;
   href?: string;
+  reportHref?: string;
   onSelect?: (id: string, tabSessionId?: string) => void;
   onArchive?: (id: string) => void;
   onRename?: (id: string, nextTitle: string) => void | Promise<void>;
@@ -813,6 +823,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
   isMobile,
   showPinnedIcon,
   href,
+  reportHref,
   onSelect,
   onArchive,
   onRename,
@@ -830,6 +841,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
 }: UpdatedItemRowProps) {
   const { t } = useTranslation();
   const { item } = node;
+  const workflowReport = item.workflowReport;
   const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () =>
     onToggleOpenedBySessions(node.id)
   );
@@ -1053,6 +1065,35 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
         >
           {titleNode}
         </div>
+        {item.workflowStatus ? (
+          <span className="shrink-0 whitespace-nowrap text-[11px] text-sidebar-foreground-muted">
+            {item.workflowStatus}
+          </span>
+        ) : null}
+        {workflowReport ? (
+          <a
+            href={reportHref}
+            role={reportHref ? undefined : 'button'}
+            tabIndex={reportHref ? undefined : 0}
+            draggable={false}
+            className="relative z-20 shrink-0 rounded px-1 py-1 text-[11px] text-primary underline-offset-2 hover:underline focus-visible:underline"
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (!reportHref && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault();
+                onSelect?.(workflowReport.sessionId);
+              }
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (reportHref && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+              event.preventDefault();
+              onSelect?.(workflowReport.sessionId);
+            }}
+          >
+            {workflowReport.label}
+          </a>
+        ) : null}
         {/* Keep PR at the right edge, with All Changes totals immediately before it. */}
         <SidebarRowEndSlot
           fadeClassName="group-hover/row:opacity-0"
@@ -1068,7 +1109,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
                   useAnchor && 'z-20'
                 )}
               >
-                {isMobile ? <span>{relativeTime}</span> : null}
+                {isMobile && !item.workflowStatus && !item.workflowReport ? <span>{relativeTime}</span> : null}
                 {showMergeablePill ? (
                   <SessionMergeablePill />
                 ) : hasChanges && !isMergeable ? (

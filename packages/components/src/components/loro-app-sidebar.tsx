@@ -53,6 +53,7 @@ import {
   type SessionMeta,
   type SessionStatus,
   type WorkspaceId,
+  type WfCardMeta,
 } from '@lody/shared';
 import { useTranslation } from 'react-i18next';
 import { cloudOperations } from '@/lib/cloud-api-operations';
@@ -127,10 +128,13 @@ import {
   type SidebarOrganizeMode,
 } from '@/atoms/sidebar-state';
 import {
+  getVisibleUpdatedItems,
+  SidebarUpdatedSessionList,
   sortUpdatedItems,
   type SidebarUpdatedBucketKey,
   type SidebarUpdatedItem,
 } from '@/components/sidebar-updated-session-list';
+import { groupSidebarWorthSeeing } from './sidebar-worth-seeing';
 import { SidebarUpdateBanner } from '@/components/sidebar-update-banner';
 import { UpdateChangelogDialog } from '@/components/update-changelog-dialog';
 import { pickLocalizedReleaseNotes, readUpdateBannerState } from '@/lib/electron-update-banner';
@@ -3246,10 +3250,89 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     ]
   );
 
+  const [otherWorkflowCollapsed, setOtherWorkflowCollapsed] = useState(true);
+  const workflowNow = useStableNow(60_000);
+  const workflowSections = useMemo(() => {
+    if (searchActive || organizeMode === 'updated') return null;
+    const items = new Map(allSidebarItems.map((item) => [item.id, item]));
+    const board = [...machineMetaMap.values()].flatMap((machine) => {
+      if (!('wfBoard' in machine)) return [];
+      const data = machine.wfBoard as { cards?: WfCardMeta[] } | undefined;
+      return Array.isArray(data?.cards) ? data.cards : [];
+    });
+    const grouped = groupSidebarWorthSeeing(
+      sessions.flatMap((session) => {
+        const item = items.get(session.id);
+        if (!item || session.id === mainBrainSession?.id) return [];
+        const project = session.project;
+        const directory = project?.kind === 'local'
+          ? visibleLocalProjectMap.get(sidebarProjectKey(session.machineId, project.localProjectId))?.project.rootPath
+          : undefined;
+        return [{ ...session, directory: directory ?? item.subtitle ?? undefined }];
+      }),
+      board,
+      workflowNow.getTime()
+    );
+    if (!grouped.hasWorkflowSessions) return null;
+    const reviewLabels = {
+      running: t('sidebar.workflow.review.running', '验收中'),
+      passed: t('sidebar.workflow.review.passed', '验收通过'),
+      incomplete: t('sidebar.workflow.review.incomplete', '没验全'),
+      failed: t('sidebar.workflow.review.failed', '验收没过'),
+      pending: t('sidebar.workflow.review.pending', '待验收'),
+    };
+    const sections = [
+      { key: 'attention', label: t('sidebar.workflow.attention', '要你处理'), rows: grouped.attention },
+      { key: 'running', label: t('sidebar.workflow.running', '在跑'), rows: grouped.running },
+      { key: 'delivered', label: t('sidebar.workflow.delivered', '刚交付'), rows: grouped.delivered },
+    ].map(({ key, label, rows }) => ({
+      key,
+      label,
+      items: rows.flatMap((row): SidebarUpdatedItem[] => {
+        const item = items.get(row.sessionId);
+        if (!item) return [];
+        return [{
+          ...item,
+          title: row.title,
+          sectionLabel: label,
+          workflowStatus: key === 'running'
+            ? t('sidebar.workflow.round', '第 {{round}} 轮 · {{review}}', {
+                round: row.round,
+                review: reviewLabels[row.reviewStatus],
+              })
+            : undefined,
+          workflowReport: row.reportSessionId
+            ? {
+                sessionId: row.reportSessionId,
+                label: row.reportSessionId === row.sessionId
+                  ? t('sidebar.workflow.delivery', '交付会话')
+                  : t('sidebar.workflow.report', '验收报告'),
+              }
+            : undefined,
+        }];
+      }),
+    }));
+    const other = grouped.other.flatMap((id) => {
+      const item = items.get(id);
+      return item ? [item] : [];
+    });
+    return [...sections, { key: 'other', label: t('sidebar.workflow.other', '其他'), items: other }];
+  }, [
+    allSidebarItems, machineMetaMap, mainBrainSession?.id, organizeMode,
+    searchActive, sessions, t, visibleLocalProjectMap, workflowNow,
+  ]);
+
   const showFullSessionGroups = useAtomValue(sidebarShowFullListAtom);
   const sidebarNavigationItems = useMemo(
     () =>
-      buildSidebarNavigationItems({
+      workflowSections
+        ? workflowSections.flatMap(({ key, items }) =>
+            key === 'other' && otherWorkflowCollapsed
+              ? []
+              : getVisibleUpdatedItems(sortUpdatedItems(items), false, true, collapsedOpenedBySessionIds)
+                  .map((item) => ({ kind: 'session' as const, sessionId: item.id, groupKey: key }))
+          )
+        : buildSidebarNavigationItems({
         sessionOrder,
         organizeMode,
         showFullSessionGroups,
@@ -3288,6 +3371,8 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       updatedItems,
       visibleLocalProjectSections,
       visibleWorkspaceRepoSessions,
+      workflowSections,
+      otherWorkflowCollapsed,
     ]
   );
 
@@ -3328,6 +3413,30 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         isElectronMacOS={isElectronMacOS && !isElectronFullscreen}
         activeNav={activeNav}
         topContent={sidebarMachineContent}
+        workflowContent={workflowSections?.map(({ key, label, items }, index) => (
+          <div key={key} className="mb-3 last:mb-0">
+            <SidebarUpdatedSessionList
+              items={items}
+              labels={{ heading: label }}
+              headerAction={index === 0 ? <span aria-hidden="true" className="block size-6" /> : undefined}
+              showEmptyHeading
+              now={workflowNow}
+              isMobile={isMobile}
+              collapsedBuckets={key === 'other' ? { all: otherWorkflowCollapsed } : undefined}
+              onToggleBucket={key === 'other' ? () => setOtherWorkflowCollapsed((value) => !value) : undefined}
+              toggleBucketLabel={label}
+              selectedItemId={updatedSelectedItemId}
+              onSelectItem={handleSelectUpdatedItem}
+              onArchiveItem={handleArchiveSession}
+              onRenameItem={handleRenameSession}
+              onTogglePinItem={handleTogglePinSession}
+              onCopyItemUrl={handleCopySessionUrl}
+              onShareItemWithTeam={handleRequestShareSession}
+              onOpenPullRequest={handleOpenUpdatedItemPullRequest}
+              getItemHref={getSessionHref}
+            />
+          </div>
+        ))}
         desktopFilterPlaceholder={sidebarFilterPlaceholder ?? undefined}
         bottomFloatingContent={sidebarBottomFloatingContent ?? undefined}
         labels={labels}
