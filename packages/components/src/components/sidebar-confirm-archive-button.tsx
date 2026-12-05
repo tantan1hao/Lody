@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Archive } from 'lucide-react';
 import {
   forwardRef,
@@ -40,6 +41,7 @@ export const SidebarConfirmArchiveButton = forwardRef<
   },
   ref
 ) {
+  const { t } = useTranslation();
   const [isConfirming, setIsConfirming] = useState(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -120,7 +122,7 @@ export const SidebarConfirmArchiveButton = forwardRef<
           : 'h-5 w-5 text-sidebar-foreground-muted/80 transition-[opacity,color,background-color,border-color,width] duration-100 hover:text-sidebar-foreground',
         className
       )}
-      aria-label={isConfirming ? `Confirm ${label}` : label}
+      aria-label={isConfirming ? t('sidebar.confirmAction', { action: label }) : label}
       onClick={handleClick}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}

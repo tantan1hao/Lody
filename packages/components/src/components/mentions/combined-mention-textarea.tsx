@@ -666,7 +666,7 @@ export const CombinedMentionTextarea = React.forwardRef<
       containerClassName,
       mentionValues: mentionValuesProp,
       onMentionValuesChange,
-      label = 'Message',
+      label: labelOverride,
       resetOnEmpty = true,
       externalMentions = [],
       onExternalMentionsChange,
@@ -681,6 +681,8 @@ export const CombinedMentionTextarea = React.forwardRef<
     },
     ref
   ) => {
+    const { t } = useTranslation();
+    const label = labelOverride ?? t('chat.composer.message');
     const githubRepoFullName =
       mentionSource?.kind === 'github'
         ? mentionSource.repoFullName

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
@@ -62,32 +63,35 @@ const DialogContent = React.forwardRef<
     /** Skip the enter/exit animation so the dialog appears instantly. */
     noAnimation?: boolean;
   }
->(({ className, overlayClassName, noAnimation, children, onEscapeKeyDown, ...props }, ref) => (
-  <DialogPortal>
-    <DialogOverlay className={overlayClassName} noAnimation={noAnimation} />
-    <DialogPrimitive.Content
-      ref={ref}
-      data-lody-dialog-content=""
-      className={cn(dialogBaseClasses, !noAnimation && dialogAnimationClasses, className)}
-      onEscapeKeyDown={(event) => {
-        // Esc first cancels an active IME preedit. Treating the same keydown as
-        // dialog dismissal loses any draft held by a form inside the dialog.
-        if (isImeComposingNativeKeyboardEvent(event)) {
-          event.preventDefault();
-          return;
-        }
-        onEscapeKeyDown?.(event);
-      }}
-      {...props}
-    >
-      {children}
-      <DialogPrimitive.Close className="absolute right-4 top-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-hover data-[state=open]:text-muted-foreground">
-        <X className="h-4 w-4" />
-        <span className="sr-only">Close</span>
-      </DialogPrimitive.Close>
-    </DialogPrimitive.Content>
-  </DialogPortal>
-));
+>(({ className, overlayClassName, noAnimation, children, onEscapeKeyDown, ...props }, ref) => {
+  const { t } = useTranslation();
+  return (
+    <DialogPortal>
+      <DialogOverlay className={overlayClassName} noAnimation={noAnimation} />
+      <DialogPrimitive.Content
+        ref={ref}
+        data-lody-dialog-content=""
+        className={cn(dialogBaseClasses, !noAnimation && dialogAnimationClasses, className)}
+        onEscapeKeyDown={(event) => {
+          // Esc first cancels an active IME preedit. Treating the same keydown as
+          // dialog dismissal loses any draft held by a form inside the dialog.
+          if (isImeComposingNativeKeyboardEvent(event)) {
+            event.preventDefault();
+            return;
+          }
+          onEscapeKeyDown?.(event);
+        }}
+        {...props}
+      >
+        {children}
+        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-hover data-[state=open]:text-muted-foreground">
+          <X className="h-4 w-4" />
+          <span className="sr-only">{t('common.close')}</span>
+        </DialogPrimitive.Close>
+      </DialogPrimitive.Content>
+    </DialogPortal>
+  );
+});
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
 const DialogContentWithoutClose = React.forwardRef<

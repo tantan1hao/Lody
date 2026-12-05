@@ -68,6 +68,7 @@ function SummaryCard({
 }
 
 function AttributionItem({ entry }: { entry: OpenSourceAttributionEntry }) {
+  const { t } = useTranslation();
   return (
     <div className="rounded-md border border-border/70 bg-card/60 p-3">
       <div className="flex flex-wrap items-start gap-2">
@@ -79,25 +80,29 @@ function AttributionItem({ entry }: { entry: OpenSourceAttributionEntry }) {
             </Badge>
             {entry.scope === 'bundled-theme' ? (
               <Badge variant="outline" className="rounded-md">
-                Theme
+                {t('settings.attributions.theme')}
               </Badge>
             ) : null}
             {entry.scope === 'vendored-icon-set' ? (
               <Badge variant="outline" className="rounded-md">
-                Icons
+                {t('settings.attributions.icons')}
               </Badge>
             ) : null}
           </div>
           {entry.versions?.length ? (
             <p className="mt-1 text-xs text-muted-foreground">
-              Versions: {entry.versions.join(', ')}
+              {t('settings.attributions.versions')} {entry.versions.join(', ')}
             </p>
           ) : null}
           {entry.assets?.length ? (
-            <p className="mt-1 text-xs text-muted-foreground">Assets: {entry.assets.join(', ')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t('settings.attributions.assets')} {entry.assets.join(', ')}
+            </p>
           ) : null}
           {entry.author ? (
-            <p className="mt-1 text-xs text-muted-foreground">Author: {entry.author}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t('settings.attributions.author')} {entry.author}
+            </p>
           ) : null}
           {entry.description ? (
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -105,7 +110,9 @@ function AttributionItem({ entry }: { entry: OpenSourceAttributionEntry }) {
             </p>
           ) : null}
           {entry.noticePath ? (
-            <p className="mt-1 text-xs text-muted-foreground">Notice file: {entry.noticePath}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {t('settings.attributions.noticeFile')} {entry.noticePath}
+            </p>
           ) : null}
         </div>
         {entry.homepage ? (
@@ -115,7 +122,7 @@ function AttributionItem({ entry }: { entry: OpenSourceAttributionEntry }) {
             rel="noreferrer"
             className="inline-flex items-center gap-1 rounded-md border border-border/70 px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-hover hover:text-hover-foreground"
           >
-            Source
+            {t('settings.attributions.source')}
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
         ) : null}

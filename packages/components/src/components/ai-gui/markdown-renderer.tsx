@@ -585,6 +585,7 @@ const createMarkdownComponents = ({
 });
 
 function TaskMarkdownImage(props: MarkdownImageProps) {
+  const { t } = useTranslation();
   const { node: _node, src, alt, ...rest } = props;
   const taskImageId = src ? parseTaskImageMarkdownUrl(src) : null;
   const tasksEnabled = useAtomValue(tasksFeatureEnabledAtom);
@@ -596,7 +597,7 @@ function TaskMarkdownImage(props: MarkdownImageProps) {
     return (
       <span
         role="img"
-        aria-label={alt || 'Task image'}
+        aria-label={alt || t('chat.taskImage')}
         className="my-2 block h-24 w-full max-w-sm animate-pulse rounded-md bg-muted"
       />
     );

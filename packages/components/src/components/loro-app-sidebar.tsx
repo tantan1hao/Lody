@@ -2779,14 +2779,6 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       connectionOffline: t('chat.mobileHome.connectionBanner.offline', 'Offline'),
       workspaceSyncing: t('sidebar.workspace.syncing', 'Syncing workspace…'),
       filter: filterLabels,
-      searchPlaceholder: t('sidebar.search.placeholder', 'Search chats'),
-      searchAriaLabel: t('sidebar.search.ariaLabel', 'Search chats'),
-      clearSearchAriaLabel: t('sidebar.search.clear', 'Clear search'),
-      searchEmptyTitle: t('sidebar.search.emptyTitle', 'No matching chats'),
-      searchEmptyDescription: t(
-        'sidebar.search.emptyDescription',
-        'Try a title, project, machine, or agent name.'
-      ),
     };
   }, [t, filterLabels]);
 

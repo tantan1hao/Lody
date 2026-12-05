@@ -401,6 +401,7 @@ function DesktopArchivedSessionItem({
   onEnterMultiSelect,
   owner,
 }: ArchivedSessionItemBaseProps) {
+  const { t } = useTranslation();
   const {
     title,
     relativeTime,
@@ -531,7 +532,7 @@ function DesktopArchivedSessionItem({
                 />
               </span>
             </TooltipTrigger>
-            <TooltipContent side="top">{owner.name ?? 'Unknown'}</TooltipContent>
+            <TooltipContent side="top">{owner.name ?? t('common.unknown')}</TooltipContent>
           </Tooltip>
         )}
       </div>
@@ -618,6 +619,7 @@ function MobileArchivedSessionItem({
   onEnterMultiSelect,
   owner,
 }: MobileArchivedSessionItemProps) {
+  const { t } = useTranslation();
   const {
     title,
     relativeTime,
@@ -717,7 +719,7 @@ function MobileArchivedSessionItem({
                     />
                   </span>
                 </TooltipTrigger>
-                <TooltipContent side="top">{owner.name ?? 'Unknown'}</TooltipContent>
+                <TooltipContent side="top">{owner.name ?? t('common.unknown')}</TooltipContent>
               </Tooltip>
             )}
           </div>
@@ -882,7 +884,9 @@ export function ArchivedSessionGroupSection({
     () => (showSessions ? buildArchivedSessionTree(group.sessions) : []),
     [group.sessions, showSessions]
   );
-  const visibleSessions = showAll ? sessionTree : sessionTree.slice(0, ARCHIVED_SESSION_PREVIEW_SIZE);
+  const visibleSessions = showAll
+    ? sessionTree
+    : sessionTree.slice(0, ARCHIVED_SESSION_PREVIEW_SIZE);
 
   return (
     <div className={cn('mb-4 w-full min-w-0', group.collapsed && showHeader ? 'mb-2' : '')}>

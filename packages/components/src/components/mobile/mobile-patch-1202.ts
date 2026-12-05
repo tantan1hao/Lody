@@ -42,12 +42,6 @@ export function mobileLinkHint(state: string): string | null {
   return null;
 }
 
-export const MOBILE_DRAWER_SEARCH_PLACEHOLDER = '搜索会话';
-
-export function drawerSearchPlaceholder(isMobile: boolean, desktopPlaceholder: string): string {
-  return isMobile ? MOBILE_DRAWER_SEARCH_PLACEHOLDER : desktopPlaceholder;
-}
-
 const JIANGONG_STATUS: Record<string, string> = {
   run: '在跑',
   wait: '等你',

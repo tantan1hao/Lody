@@ -1073,7 +1073,7 @@ function GithubProjectDetail({
             </TabsTrigger>
           </TabsList>
           <span className="rounded-sm bg-foreground/[0.06] px-2 py-0.5 text-[11px] text-muted-foreground">
-            {row.private ? t('workspace.projects.privateRepo', 'Private') : 'Public'}
+            {row.private ? t('workspace.projects.privateRepo', 'Private') : t('common.public')}
           </span>
         </div>
         <TabsContent

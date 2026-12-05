@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { ComponentType, ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/ui/skeleton';
@@ -35,14 +36,10 @@ const TREE_INDENT_PX = 8;
 const ROW_BASE_PADDING_PX = 8;
 
 export function FileTreeSkeleton({ className }: { className?: string }) {
+  const { t } = useTranslation();
   return (
-    <div
-      role="status"
-      aria-busy="true"
-      aria-live="polite"
-      className={cn('p-1', className)}
-    >
-      <span className="sr-only">Loading files…</span>
+    <div role="status" aria-busy="true" aria-live="polite" className={cn('p-1', className)}>
+      <span className="sr-only">{t('files.loading')}</span>
       {SKELETON_ROWS.map((row, index) => (
         <div
           key={index}

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   memo,
   useEffect,
@@ -106,6 +107,7 @@ export const TerminalComponent = memo(function TerminalComponent({
   headerExpanded,
   fontSize = DEFAULT_CONVERSATION_FONT_SIZE,
 }: TerminalComponentProps) {
+  const { t } = useTranslation();
   const outputRef = useRef<HTMLDivElement>(null);
   const [isFocused, setIsFocused] = useState(false);
   const activeVSCodeTheme = useActiveVSCodeTheme();
@@ -243,7 +245,7 @@ export const TerminalComponent = memo(function TerminalComponent({
                   type="button"
                   className="absolute inset-0 h-full cursor-pointer bg-transparent"
                   onClick={() => setIsFocused(true)}
-                  aria-label="Focus terminal output"
+                  aria-label={t('terminal.focusOutput')}
                 >
                   <div
                     className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-muted/90 to-transparent"

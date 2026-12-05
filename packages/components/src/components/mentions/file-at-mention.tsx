@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import { forEachAtTokenSpan, type HydratedMentions } from '@/components/mentions/mention-hydration';
 import { useAtomValue } from 'jotai';
@@ -501,6 +502,7 @@ function FileAtMentionMenu({
   status: 'idle' | 'loading' | 'ready' | 'refreshing' | 'error';
   error?: string;
 }) {
+  const { t } = useTranslation();
   const context = useMentionContext('FileAtMentionMenu');
 
   const term = context.filterStore.search;
@@ -555,17 +557,17 @@ function FileAtMentionMenu({
     <MentionContent className="w-max max-w-[min(var(--mention-input-width),calc(100vw-2rem))]">
       {!repoFullName ? (
         <div className="px-2 py-1.5 text-sm text-muted-foreground">
-          Select a repo to mention files.
+          {t('chat.fileMention.selectRepo')}
         </div>
       ) : status === 'loading' && !entry ? (
         <FileAtMentionLoadingSkeleton />
       ) : status === 'error' ? (
         <div className="px-2 py-1.5 text-sm text-destructive">
-          {error ?? 'Failed to load files.'}
+          {error ?? t('chat.fileMention.loadFailed')}
         </div>
       ) : entry && entry.truncated ? (
         <div className="px-2 pt-2 pb-1 text-xs text-muted-foreground">
-          Repo is very large; GitHub returned a truncated file list.
+          {t('chat.fileMention.truncated')}
         </div>
       ) : null}
 
@@ -586,7 +588,7 @@ function FileAtMentionMenu({
           })}
         </div>
       ) : repoFullName && status !== 'loading' ? (
-        <div className="px-2 py-1.5 text-sm text-muted-foreground">No results</div>
+        <div className="px-2 py-1.5 text-sm text-muted-foreground">{t('common.noResults')}</div>
       ) : null}
     </MentionContent>
   );
@@ -618,13 +620,15 @@ export const FileAtMentionTextarea = React.forwardRef<
       containerClassName,
       mentionValues: mentionValuesProp,
       onMentionValuesChange,
-      label = 'Message',
+      label: labelOverride,
       resetOnEmpty = true,
       className,
       ...props
     },
     ref
   ) => {
+    const { t } = useTranslation();
+    const label = labelOverride ?? t('chat.composer.message');
     const data = useRepoFilePaths(repoFullName);
     const entry = data.entry;
     const status = data.status;

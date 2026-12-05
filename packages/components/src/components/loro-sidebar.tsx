@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { SIDEBAR_MAX_SCROLL_HEIGHT, SidebarWindowingContext } from './sidebar-session-window';
 import {
   type ComponentPropsWithoutRef,
@@ -66,7 +67,6 @@ import {
   Radar,
 } from 'lucide-react';
 import { SidebarSearchInput } from '@/components/sidebar-search-input';
-import { drawerSearchPlaceholder } from '@/components/mobile/mobile-patch-1202';
 import {
   SessionList,
   type SessionListProps,
@@ -327,7 +327,7 @@ export interface LoroSidebarProps {
  */
 const COLLAPSE_DRAG_THRESHOLD = 160;
 
-const defaultLabels: LoroSidebarLabels = {
+const defaultLabels: Omit<LoroSidebarLabels, keyof SidebarSearchLabels> = {
   home: 'Home',
   mainBrain: '主脑',
   newMainBrainRound: '新开一轮',
@@ -367,12 +367,16 @@ const defaultLabels: LoroSidebarLabels = {
     emptyTitle: 'Nothing yet',
     emptyDescription: 'Start a chat or open a worktree to see it here.',
   },
-  searchPlaceholder: 'Search chats',
-  searchAriaLabel: 'Search chats',
-  clearSearchAriaLabel: 'Clear search',
-  searchEmptyTitle: 'No matching chats',
-  searchEmptyDescription: 'Try a title, project, or agent name.',
 };
+
+type SidebarSearchLabels = Pick<
+  LoroSidebarLabels,
+  | 'searchPlaceholder'
+  | 'searchAriaLabel'
+  | 'clearSearchAriaLabel'
+  | 'searchEmptyTitle'
+  | 'searchEmptyDescription'
+>;
 
 const SHOW_ALL_SEARCH_RESULTS = { all: true } as const;
 
@@ -854,9 +858,15 @@ export const LoroSidebar = memo(function LoroSidebar({
   collapsed = false,
   onRequestCollapse,
 }: LoroSidebarProps) {
+  const { t } = useTranslation();
   const isMobile = useIsMobile();
   const mergedLabels: LoroSidebarLabels = {
     ...defaultLabels,
+    searchPlaceholder: t('sidebar.search.placeholder'),
+    searchAriaLabel: t('sidebar.search.ariaLabel'),
+    clearSearchAriaLabel: t('sidebar.search.clear'),
+    searchEmptyTitle: t('sidebar.search.emptyTitle'),
+    searchEmptyDescription: t('sidebar.search.emptyDescription'),
     ...labels,
     filter: { ...defaultLabels.filter, ...(labels?.filter ?? {}) },
     updated: { ...defaultLabels.updated, ...(labels?.updated ?? {}) },
@@ -1280,7 +1290,7 @@ export const LoroSidebar = memo(function LoroSidebar({
           {!isMobile && onRequestCollapse ? (
             <button
               type="button"
-              aria-label="Collapse sidebar"
+              aria-label={t('sidebar.collapse')}
               onClick={() => onRequestCollapse()}
               className={cn(
                 'absolute right-1.5 flex h-7 w-7 items-center justify-center rounded-md',
@@ -1407,7 +1417,7 @@ export const LoroSidebar = memo(function LoroSidebar({
             <SidebarSearchInput
               value={searchQuery}
               onChange={onSearchQueryChange}
-              placeholder={drawerSearchPlaceholder(isMobile, mergedLabels.searchPlaceholder)}
+              placeholder={mergedLabels.searchPlaceholder}
               ariaLabel={mergedLabels.searchAriaLabel}
               clearAriaLabel={mergedLabels.clearSearchAriaLabel}
               inputRef={searchInputRef}
@@ -1635,14 +1645,14 @@ export const LoroSidebar = memo(function LoroSidebar({
 
         <div className={getLoroSidebarFooterClassName(isMobile)}>
           <div className="flex items-center gap-1">
-            <IconButton label="Settings" onClick={onSettingsClicked}>
+            <IconButton label={t('sidebar.settingsAction')} onClick={onSettingsClicked}>
               <Settings className="h-4 w-4" />
             </IconButton>
 
             {onDocsClicked || onJoinCommunityClicked || onFeedbackClicked || onBugReportClicked ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <IconButton label="Help">
+                  <IconButton label={t('sidebar.helpAction')}>
                     <CircleHelp className="h-4 w-4" />
                   </IconButton>
                 </DropdownMenuTrigger>
@@ -1675,7 +1685,7 @@ export const LoroSidebar = memo(function LoroSidebar({
               </DropdownMenu>
             ) : null}
 
-            <IconButton label="Archive" active={activeNav === 'archive'} onClick={onArchiveClicked}>
+            <IconButton label={t('sidebar.archiveAction')} active={activeNav === 'archive'} onClick={onArchiveClicked}>
               <Archive className="h-4 w-4" />
             </IconButton>
 

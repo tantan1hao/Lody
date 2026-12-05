@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslation } from 'react-i18next';
 import React, { useState } from 'react';
 
 import { Check, Copy } from 'lucide-react';
@@ -14,6 +15,7 @@ export const CopyButton = ({
   value: string;
   className?: string;
 } & React.ComponentProps<'button'>) => {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -35,20 +37,20 @@ export const CopyButton = ({
       className={cn('transition-opacity relative shrink-0', className)}
       onClick={handleCopy}
     >
-      <span className="sr-only">Copy</span>
+      <span className="sr-only">{t('common.copy')}</span>
       <Check
         className={cn(
           'w-2 h-2 absolute inset-0 m-auto transition-all duration-200',
           copied ? 'opacity-100 blur-0 scale-100' : 'opacity-0 blur-xs scale-75'
         )}
-        aria-label="Copied"
+        aria-label={t('common.copied')}
       />
       <Copy
         className={cn(
           'w-2 h-2 absolute inset-0 m-auto transition-all duration-200',
           !copied ? 'opacity-100 blur-0 scale-100' : 'opacity-0 blur-xs scale-75'
         )}
-        aria-label="Copy"
+        aria-label={t('common.copy')}
       />
     </Button>
   );

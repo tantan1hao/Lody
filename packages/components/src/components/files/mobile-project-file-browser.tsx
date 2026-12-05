@@ -347,6 +347,7 @@ function FilesBreadcrumb({
   readonly onNavigateRoot: () => void;
   readonly onNavigateSegment: (index: number) => void;
 }) {
+  const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   useEffect(() => {
@@ -363,7 +364,7 @@ function FilesBreadcrumb({
       <button
         type="button"
         onClick={onNavigateRoot}
-        aria-label="Root"
+        aria-label={t('files.root')}
         className="mr-0.5 flex shrink-0 items-center rounded p-1 active:bg-muted/50"
       >
         <Home className="h-3.5 w-3.5" aria-hidden="true" />

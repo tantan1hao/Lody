@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 import { PanelLeft } from 'lucide-react';
 import { Button } from '@/ui/button';
@@ -20,6 +21,7 @@ export function MobileChatLandingScreen({
   agentConfigHint,
   onOpenMobileDrawer,
 }: MobileChatLandingScreenProps) {
+  const { t } = useTranslation();
   return (
     <div
       className={cn(
@@ -39,7 +41,7 @@ export function MobileChatLandingScreen({
             onClick={onOpenMobileDrawer}
           >
             <PanelLeft />
-            <span className="sr-only">Open sidebar</span>
+            <span className="sr-only">{t('sidebar.open')}</span>
           </Button>
           <span className="sr-only">{title}</span>
         </div>

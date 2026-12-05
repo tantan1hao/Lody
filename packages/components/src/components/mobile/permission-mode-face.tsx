@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 import { Compass, Eye, PenLine, ShieldAlert, ShieldOff, type LucideIcon } from 'lucide-react';
 import { classifyPermissionModeFace, type PermissionModeFaceKind } from '@lody/shared';
@@ -29,12 +30,13 @@ export function PermissionModeFaceIndicator({
   modeId: string | null | undefined;
   className?: string;
 }): ReactNode {
+  const { t } = useTranslation();
   const face = classifyPermissionModeFace(modeId);
   if (face.kind === 'hidden') return null;
   if (face.render === 'auto-label') {
     return (
       <span className={cn('text-[11px] font-medium leading-none text-muted-foreground', className)}>
-        Auto
+        {t('chat.runConfig.autoLabel')}
       </span>
     );
   }
