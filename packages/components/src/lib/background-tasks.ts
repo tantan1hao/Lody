@@ -39,6 +39,7 @@ export type BackgroundTask = {
   agentId?: string;
   prompt?: string;
   description?: string;
+  isQuickQuery?: boolean;
   actor?: string;
   summary?: string;
   error?: string;
@@ -151,6 +152,39 @@ function firstLine(value: string | undefined): string | undefined {
 
 function toolNameOf(ref: Pick<ToolCallRef, 'toolName' | 'title'>): string | undefined {
   return (ref.toolName ?? ref.title)?.trim().toLowerCase();
+}
+
+function isReadOnlyShellQuery(command: string): boolean {
+  // Only recognize simple invocations and known flags. Complex shell syntax and
+  // unfamiliar options stay visible, even when the first command looks read-only.
+  if (!/^[^\r\n]+$/.test(command)) return false;
+  const parts = command.trim().match(/'[^']*'|[^\t ]+/g) ?? [];
+  if (parts.join(' ') !== command.trim().replace(/[\t ]+/g, ' ')) return false;
+  const [program, ...args] = parts;
+  const isSimpleArg = (arg: string) => /^(?:[\w./:@%+=,][\w./:@%+=,-]*|'[^'-][^']*')$/.test(arg);
+  switch (program) {
+    case 'git': {
+      const [subcommand, ...options] = args;
+      return (
+        subcommand === 'status' &&
+        options.every((arg) => /^(?:-s|--short|--porcelain|-b)$/.test(arg))
+      );
+    }
+    case 'ls':
+      return args.every((arg) => isSimpleArg(arg) || /^-[aAlhtrS1d]+$/.test(arg));
+    case 'rg':
+    case 'grep':
+      return args.every((arg) => isSimpleArg(arg) || /^-[niflcswFHIRE]+$/.test(arg));
+    case 'pwd':
+    case 'cat':
+    case 'head':
+    case 'tail':
+    case 'stat':
+    case 'wc':
+      return args.every((arg) => isSimpleArg(arg) || /^-[nclwLm]+$/.test(arg));
+    default:
+      return false;
+  }
 }
 
 export function isBackgroundShellToolCall(rawInput: Record<string, unknown>): boolean {
@@ -311,17 +345,27 @@ export function collectBackgroundTasks(
       endedAtMs = startedAtMs + task.usage.durationMs;
     }
     const actor = task.actor ?? task.subagentType ?? task.workflowName;
+    const description = asString(task.description) ?? asString(tool?.rawInput.description);
+    const durationMs =
+      startedAtMs !== undefined && endedAtMs !== undefined
+        ? endedAtMs - startedAtMs
+        : task.usage?.durationMs;
+    const isQuickQuery =
+      kind === 'shell' &&
+      status === 'completed' &&
+      durationMs !== undefined &&
+      durationMs >= 0 &&
+      durationMs < 30_000 &&
+      (task.taskType === 'local_bash' || (tool && toolNameOf(tool) === 'bash')) &&
+      command !== undefined &&
+      isReadOnlyShellQuery(command);
     tasks.push({
       id: task.taskId,
       kind,
       status,
       ...(task.rawStatus !== undefined ? { rawStatus: task.rawStatus } : {}),
       name:
-        firstLine(task.description) ??
-        firstLine(command) ??
-        firstLine(prompt) ??
-        actor ??
-        task.taskId,
+        firstLine(description) ?? firstLine(command) ?? firstLine(prompt) ?? actor ?? task.taskId,
       ...(command !== undefined ? { command } : {}),
       terminalOutput: declared ? undefined : tool?.terminalOutput,
       outputFile,
@@ -332,7 +376,8 @@ export function collectBackgroundTasks(
         : kind === 'subagent' && task.description
           ? { prompt: task.description }
           : {}),
-      ...(task.description !== undefined ? { description: task.description } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(isQuickQuery ? { isQuickQuery: true } : {}),
       ...(actor !== undefined ? { actor } : {}),
       ...(task.summary !== undefined ? { summary: task.summary } : {}),
       ...(task.error !== undefined ? { error: task.error } : {}),
