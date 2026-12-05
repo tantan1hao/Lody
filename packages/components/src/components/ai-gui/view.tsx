@@ -23,7 +23,7 @@ import {
   ZoomableImageViewer,
   type ImagePreviewPortalAnchorRef,
 } from '@/components/shared/zoomable-image-viewer';
-import { useIsMessageSendingVisible } from './message-send-status-context';
+import { RetryMessageSendContext, useIsMessageSendingVisible } from './message-send-status-context';
 import {
   getCopyTextFromMessageItems,
   getTextContentFromMessageItems,
@@ -32,7 +32,12 @@ import {
   hasTextContentFromMessageItems,
 } from './message-copy';
 import { useAtomValue } from 'jotai';
-import { getRpcDeliveredTurnKey, rpcDeliveredTurnsAtom } from '@/atoms/session-dispatch-delivery';
+import {
+  failedSessionSendsAtom,
+  getRpcDeliveredTurnKey,
+  retryingSessionSendsAtom,
+  rpcDeliveredTurnsAtom,
+} from '@/atoms/session-dispatch-delivery';
 import { selectAtom } from 'jotai/utils';
 import { Virtualizer, type VirtualizerHandle } from 'virtua';
 import {
@@ -2886,7 +2891,11 @@ const UserMessageRowView = ({
   // flip syncs back (the machine may run the whole turn before it can see the
   // entry to flip it).
   const rpcDeliveredTurns = useAtomValue(rpcDeliveredTurnsAtom);
-  const rpcDelivered = rpcDeliveredTurns.has(getRpcDeliveredTurnKey(sessionId, message.id));
+  const sendKey = getRpcDeliveredTurnKey(sessionId, message.id);
+  const rpcDelivered = rpcDeliveredTurns.has(sendKey);
+  const storedFailure = useAtomValue(failedSessionSendsAtom)[sendKey];
+  const isRetryingSend = useAtomValue(retryingSessionSendsAtom).has(sendKey);
+  const retryMessageSend = useContext(RetryMessageSendContext);
   const isPendingApply = message.status === 'pending_apply' && !rpcDelivered;
   const isDelivered = !isPendingApply && (isSessionHistoryDelivered(message) || rpcDelivered);
   // Missing-history recovery negatively acknowledged this exact turn
@@ -2900,9 +2909,10 @@ const UserMessageRowView = ({
     sessionMeta?.lastMissingHistoryUserMsgId,
     message
   );
+  const sendFailure = !isDelivered && !isUndelivered && !isPendingApply ? storedFailure : undefined;
   const pinCtx = useSessionPin();
   const showSendingSpinner =
-    useIsMessageSendingVisible(message.id) && !isDelivered && !isUndelivered;
+    useIsMessageSendingVisible(message.id) && !isDelivered && !isUndelivered && !sendFailure;
 
   const hasTextContent = hasTextContentFromMessageItems(message.items);
   const [didCopy, setDidCopy] = useState(false);
@@ -3010,7 +3020,7 @@ const UserMessageRowView = ({
           )}
         >
           {timestampLabel ? <span className="tabular-nums">{timestampLabel}</span> : null}
-          {isUndelivered ? (
+          {sendFailure ? null : isUndelivered ? (
             onResendUndelivered ? (
               <button
                 type="button"
@@ -3101,6 +3111,22 @@ const UserMessageRowView = ({
             </div>
           </div>
         </div>
+        {sendFailure ? (
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs text-destructive">
+            <span role="status">
+              <strong>{t('sessions.sendFailure.title')}</strong>{' '}
+              {t(`sessions.sendFailure.${sendFailure}`)}
+            </span>
+            <button
+              type="button"
+              className="shrink-0 rounded-sm underline underline-offset-2 disabled:opacity-60"
+              disabled={isRetryingSend || !retryMessageSend}
+              onClick={() => void retryMessageSend?.(message.id)}
+            >
+              {t(isRetryingSend ? 'sessions.sendFailure.retrying' : 'sessions.sendFailure.retry')}
+            </button>
+          </div>
+        ) : null}
         {/* While editing, the row's own actions (edit/pin/copy) would compete with
             the editor's Cancel / Save & resend — hide them until it closes. */}
         {hasTextContent && !isEditing ? (

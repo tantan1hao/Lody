@@ -1,4 +1,16 @@
 import { atom } from 'jotai';
+import { atomWithStorage } from 'jotai/utils';
+
+export type SessionSendFailure = 'offline' | 'rejected' | 'timeout';
+
+export const failedSessionSendsAtom = atomWithStorage<Record<string, SessionSendFailure>>(
+  'lody-session-send-failures',
+  {},
+  undefined,
+  { getOnInit: true }
+);
+
+export const retryingSessionSendsAtom = atom<ReadonlySet<string>>(new Set<string>());
 
 /**
  * User turns acked by the machine over the `session/dispatch-turn` RPC fast

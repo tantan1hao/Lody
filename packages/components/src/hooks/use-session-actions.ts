@@ -35,6 +35,7 @@ import {
   formatSessionQuotaRejection,
   isConvexUnauthenticatedError,
   isLoroRepoDocDeleted,
+  isSessionHistoryDelivered,
   normalizeSessionTurnInputConfig,
   readMachineFlockRowsFromFlock,
   sanitizeMessageTextSpans,
@@ -47,6 +48,7 @@ import { usePostHog } from '@posthog/react';
 import debug from 'debug';
 import { v4 as uuidv4 } from 'uuid';
 import { activeWorkspaceRuntimeAtom, type WorkspaceRuntime } from '@/atoms/runtime';
+import { browserOnlineAtom, lodyControlConnectionStateAtom } from '@/atoms/control-connection';
 import {
   setDocMetaByRoomIdAtom,
   sessionMetaCacheAtom,
@@ -56,6 +58,9 @@ import {
   addRpcDeliveredTurn,
   getRpcDeliveredTurnKey,
   rpcDeliveredTurnsAtom,
+  failedSessionSendsAtom,
+  retryingSessionSendsAtom,
+  type SessionSendFailure,
 } from '@/atoms/session-dispatch-delivery';
 import { resolveSessionCreateRepoFullName } from '@/lib/session-repo';
 import { collectSessionLifecycleIds } from '@/lib/session-lifecycle';
@@ -365,10 +370,15 @@ export type SessionActions = {
     history: Omit<SessionHistoryInput, 'id'>,
     options?: { dispatch?: boolean }
   ) => Promise<SessionHistory>;
+  retrySessionDispatch: (
+    sessionId: SessionId,
+    userTurnId: string,
+    machineId: MachineId
+  ) => Promise<void>;
   requestSessionDispatch: (
     sessionId: SessionId,
     userTurnId: string,
-    options?: { inputConfig?: SessionTurnInputConfig; machineId?: MachineId | null }
+    options?: DispatchRequestOptions
   ) => Promise<void>;
   requestSessionCancel: (sessionId: SessionId, turnId: string) => Promise<void>;
   requestSessionSteer: (
@@ -487,6 +497,12 @@ export async function touchSessionActivityMeta(
  * only accelerates dispatch — the durable `latestUserMsgId` pointer write
  * remains recovery truth.
  */
+type DispatchRequestOptions = {
+  inputConfig?: SessionTurnInputConfig;
+  machineId?: MachineId | null;
+  delivery?: 'track' | 'retry';
+};
+
 function fireSessionDispatchTurnRpc(
   runtime: WorkspaceRuntime,
   store: ReturnType<typeof useStore>,
@@ -497,9 +513,11 @@ function fireSessionDispatchTurnRpc(
     timestamp: string | undefined;
     inputConfig: SessionTurnInputConfig | undefined;
     dispatchUserId: string | undefined;
+    onDelivery?: (failure?: SessionSendFailure) => void;
   }
 ): Promise<boolean> | null {
-  const { sessionId, userTurnId, machineId, timestamp, inputConfig, dispatchUserId } = args;
+  const { sessionId, userTurnId, machineId, timestamp, inputConfig, dispatchUserId, onDelivery } =
+    args;
   // The Machine RPC fast path rides the facade's per-target routing: local
   // machines go over the local socket RPC, remote machines over the cloud
   // JSON stream.
@@ -530,8 +548,13 @@ function fireSessionDispatchTurnRpc(
         store.set(rpcDeliveredTurnsAtom, (previous) =>
           addRpcDeliveredTurn(previous, getRpcDeliveredTurnKey(sessionId, userTurnId))
         );
+        onDelivery?.();
         return true;
       }
+      const control = store.get(lodyControlConnectionStateAtom);
+      const connectionLost =
+        !store.get(browserOnlineAtom) || control === 'offline' || control === 'reconnecting';
+      onDelivery?.(connectionLost ? 'offline' : response ? 'rejected' : 'timeout');
       log(
         'session dispatch-turn rpc not accepted for %s/%s: %s',
         sessionId,
@@ -543,6 +566,7 @@ function fireSessionDispatchTurnRpc(
       return false;
     })
     .catch((error) => {
+      onDelivery?.('offline');
       log('session dispatch-turn rpc threw for %s/%s: %o', sessionId, userTurnId, error);
       return false;
     });
@@ -822,11 +846,7 @@ export function useSessionActions(): SessionActions {
   );
 
   const requestSessionDispatch = useCallback(
-    async (
-      sessionId: SessionId,
-      userTurnId: string,
-      options?: { inputConfig?: SessionTurnInputConfig; machineId?: MachineId | null }
-    ) => {
+    async (sessionId: SessionId, userTurnId: string, options?: DispatchRequestOptions) => {
       if (!runtime) {
         throw new Error('Runtime not ready');
       }
@@ -835,6 +855,25 @@ export function useSessionActions(): SessionActions {
           .getState()
           .history.find((item) => item.id === userTurnId && item.role === 'user')
       );
+      const deliveryKey = getRpcDeliveredTurnKey(sessionId, userTurnId);
+      const updateDelivery = (failure?: SessionSendFailure) => {
+        store.set(failedSessionSendsAtom, (previous) => {
+          if (failure) return { ...previous, [deliveryKey]: failure };
+          if (!(deliveryKey in previous)) return previous;
+          const next = { ...previous };
+          delete next[deliveryKey];
+          return next;
+        });
+      };
+      if (
+        options?.delivery === 'retry' &&
+        (!entry ||
+          isSessionHistoryDelivered(entry) ||
+          store.get(rpcDeliveredTurnsAtom).has(deliveryKey))
+      ) {
+        updateDelivery();
+        return;
+      }
       const inputConfig =
         options?.inputConfig ?? normalizeSessionTurnInputConfig(entry?.inputConfig);
       const dispatchUserId = entry?.userId?.trim();
@@ -848,6 +887,7 @@ export function useSessionActions(): SessionActions {
           timestamp: entry?.timestamp,
           inputConfig,
           dispatchUserId,
+          onDelivery: options?.delivery ? updateDelivery : undefined,
         });
       };
 
@@ -864,6 +904,13 @@ export function useSessionActions(): SessionActions {
           });
         });
       startDispatchTurnRpc(options?.machineId ?? null);
+      if (options?.delivery === 'retry') {
+        // The machine deduplicates the original turn ID across RPC and CRDT.
+        // Retrying an older bubble must not move the latest-user-turn pointer.
+        if (!rpcAcceptedPromise) updateDelivery('rejected');
+        await rpcAcceptedPromise;
+        return;
+      }
       const roomId = getSessionRoomId(sessionId);
       const existing = await runtime.repo.getDocMeta(roomId);
       if (isLoroRepoDocDeleted(existing)) {
@@ -895,6 +942,27 @@ export function useSessionActions(): SessionActions {
       }
     },
     [runtime, store]
+  );
+
+  const retrySessionDispatch = useCallback(
+    async (sessionId: SessionId, userTurnId: string, machineId: MachineId) => {
+      const key = getRpcDeliveredTurnKey(sessionId, userTurnId);
+      const inFlight = store.get(retryingSessionSendsAtom);
+      if (inFlight.has(key) || !store.get(failedSessionSendsAtom)[key]) return;
+      store.set(retryingSessionSendsAtom, new Set(inFlight).add(key));
+      try {
+        await requestSessionDispatch(sessionId, userTurnId, { machineId, delivery: 'retry' });
+      } catch (error) {
+        log('session dispatch retry failed for %s/%s: %o', sessionId, userTurnId, error);
+      } finally {
+        store.set(retryingSessionSendsAtom, (previous) => {
+          const next = new Set(previous);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [requestSessionDispatch, store]
   );
 
   const requestSessionCancel = useCallback(
@@ -1456,6 +1524,7 @@ export function useSessionActions(): SessionActions {
     startSession,
     addSessionHistory,
     requestSessionDispatch,
+    retrySessionDispatch,
     requestSessionCancel,
     requestSessionSteer,
     resolvePendingSessionSteer,
