@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+import { useStore } from 'jotai';
+import { dataSaverAtom } from '@/atoms/control-connection';
 import {
   BACKGROUND_TASK_OUTPUT_BYTES,
   type BackgroundTaskControlRequest,
@@ -19,7 +21,21 @@ export type RequestTaskControl = (
   request: BackgroundTaskControlRequest
 ) => Promise<BackgroundTaskControlResponse>;
 
-const POLL_MS = 2000;
+const POLL_MS = 2_000;
+const DATA_SAVER_POLL_MS = 10_000;
+
+function scheduleOutputPoll(store: ReturnType<typeof useStore>, poll: () => void) {
+  let timer: number;
+  const schedule = () => {
+    const interval = store.get(dataSaverAtom) ? DATA_SAVER_POLL_MS : POLL_MS;
+    timer = window.setTimeout(() => {
+      poll();
+      schedule();
+    }, interval);
+  };
+  schedule();
+  return () => window.clearTimeout(timer);
+}
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
@@ -38,6 +54,7 @@ export function useNativeBackgroundTaskOutput(
   request: RequestTaskControl | undefined,
   isVisible: () => boolean
 ) {
+  const store = useStore();
   const inFlight = useRef<Promise<void> | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<{
     sessionId: SessionId;
@@ -93,12 +110,12 @@ export function useNativeBackgroundTaskOutput(
     // A previous selection's request still owns the slot until it settles.
     if (inFlight.current) void inFlight.current.then(poll);
     else poll();
-    const timer = window.setInterval(poll, POLL_MS);
+    const stopPolling = scheduleOutputPoll(store, poll);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      stopPolling();
     };
-  }, [isVisible, request, sessionId, taskId]);
+  }, [isVisible, request, sessionId, store, taskId]);
 
   return snapshot?.sessionId === sessionId &&
     snapshot.taskId === taskId &&
@@ -182,6 +199,7 @@ export function useBackgroundTaskOutput(
   running: boolean,
   request: RequestBackgroundTaskOutputFile | undefined
 ) {
+  const store = useStore();
   const [snapshot, setSnapshot] = useState<{ path: string; text?: string; error?: string }>();
 
   useEffect(() => {
@@ -217,12 +235,12 @@ export function useBackgroundTaskOutput(
     };
 
     void read();
-    const timer = running ? window.setInterval(() => void read(), POLL_MS) : undefined;
+    const stopPolling = running ? scheduleOutputPoll(store, () => void read()) : undefined;
     return () => {
       active = false;
-      if (timer !== undefined) window.clearInterval(timer);
+      stopPolling?.();
     };
-  }, [path, request, running, sessionId]);
+  }, [path, request, running, sessionId, store]);
 
   return request && path && snapshot?.path === path ? snapshot : undefined;
 }

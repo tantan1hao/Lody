@@ -195,6 +195,7 @@ import {
 import { stripRecommended } from '@/components/shared/acp-selector-options';
 import { DiffViewer } from '@/ui/diff-viewer/diff-viewer';
 import { Skeleton } from '@/ui/skeleton';
+import { dataSaverAtom } from '@/atoms/control-connection';
 import { getSessionImageBlobUrl, getSessionImageDataUrl } from '@/lib/session-image-cache';
 import { SessionFileCard, SessionFileCardList } from './session-file-card';
 import {
@@ -4605,6 +4606,7 @@ function useImageBlobUrls(
 ) {
   const workspaceId = useAtomValue(currentWorkspaceIdAtom) as WorkspaceId | null;
   const authToken = useAtomValue(authTokenAtom);
+  const dataSaver = useAtomValue(dataSaverAtom);
   const [blobUrls, setBlobUrls] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
@@ -4616,7 +4618,7 @@ function useImageBlobUrls(
   }, [open]);
 
   useEffect(() => {
-    if (!open || activeIndex === -1 || !workspaceId) {
+    if (!open || activeIndex === -1 || !workspaceId || dataSaver) {
       return undefined;
     }
 
@@ -4657,7 +4659,7 @@ function useImageBlobUrls(
     return () => {
       active = false;
     };
-  }, [activeIndex, authToken, entries, open, workspaceId]);
+  }, [activeIndex, authToken, dataSaver, entries, open, workspaceId]);
 
   return blobUrls;
 }
@@ -4735,6 +4737,7 @@ const UserImageBlock = ({
   const previewPortalAnchorRef = useRef<HTMLDivElement>(null);
   const workspaceId = useAtomValue(currentWorkspaceIdAtom) as WorkspaceId | null;
   const authToken = useAtomValue(authTokenAtom);
+  const dataSaver = useAtomValue(dataSaverAtom);
   const [thumbnailBlobUrl, setThumbnailBlobUrl] = useState<string | null>(null);
   const [thumbnailLoadingError, setThumbnailLoadingError] = useState<string | null>(null);
   const [isThumbnailLoading, setIsThumbnailLoading] = useState(true);
@@ -4754,6 +4757,7 @@ const UserImageBlock = ({
   const imageLoadFailedLabel = t('sessions.imageLoadFailed', 'Failed to load image');
 
   useEffect(() => {
+    if (dataSaver) return undefined;
     let active = true;
 
     setLocalActiveImageKey(null);
@@ -4804,6 +4808,7 @@ const UserImageBlock = ({
     };
   }, [
     authToken,
+    dataSaver,
     entry.imageId,
     entry.sessionId,
     imageLoadFailedLabel,

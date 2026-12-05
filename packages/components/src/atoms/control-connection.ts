@@ -1,4 +1,5 @@
 import { atom } from 'jotai';
+import { atomEffect } from 'jotai-effect';
 
 export type LodyControlConnectionState =
   | 'idle'
@@ -70,3 +71,71 @@ export const lodyConnectionUiStateAtom = atom<LodyConnectionUiState>((get) =>
     browserOnline: get(browserOnlineAtom),
   })
 );
+
+export const lodyConnectionProbeUrlAtom = atom<string | null>(null);
+const slowNetworkAtom = atom(false);
+
+export const dataSaverAtom = atom(
+  (get) =>
+    get(browserOnlineAtom) && get(lodyConnectionUiStateAtom) === 'online' && get(slowNetworkAtom)
+);
+
+const PROBE_INTERVAL_MS = 2_000;
+const PROBE_TIMEOUT_MS = 8_000;
+const SLOW_ROUND_TRIP_MS = 1_500;
+const REQUIRED_SAMPLES = 3;
+
+export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
+  const url = get(lodyConnectionProbeUrlAtom);
+  const online = get(browserOnlineAtom);
+  set(slowNetworkAtom, false);
+  if (!url || !online) return;
+
+  const lifetime = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let consecutiveSlow = 0;
+  let consecutiveNormal = 0;
+
+  async function probe(endpoint: string) {
+    const request = new AbortController();
+    const cancel = () => request.abort();
+    lifetime.signal.addEventListener('abort', cancel, { once: true });
+    const timeout = setTimeout(cancel, PROBE_TIMEOUT_MS);
+    const started = performance.now();
+    try {
+      const response = await fetch(endpoint, {
+        cache: 'no-store',
+        redirect: 'error',
+        signal: request.signal,
+      });
+      await response.arrayBuffer();
+      if (request.signal.aborted) return;
+      if (!response.ok) {
+        consecutiveSlow = 0;
+        consecutiveNormal = 0;
+        return;
+      }
+      const slow = performance.now() - started > SLOW_ROUND_TRIP_MS;
+      consecutiveSlow = slow ? consecutiveSlow + 1 : 0;
+      consecutiveNormal = slow ? 0 : consecutiveNormal + 1;
+      if (consecutiveSlow === REQUIRED_SAMPLES) set(slowNetworkAtom, true);
+      if (consecutiveNormal === REQUIRED_SAMPLES) set(slowNetworkAtom, false);
+    } catch {
+      consecutiveSlow = 0;
+      consecutiveNormal = 0;
+      // Connection failures are handled by the existing connection state.
+    } finally {
+      clearTimeout(timeout);
+      lifetime.signal.removeEventListener('abort', cancel);
+      if (!lifetime.signal.aborted) {
+        timer = setTimeout(() => void probe(endpoint), PROBE_INTERVAL_MS);
+      }
+    }
+  }
+
+  void probe(url);
+  return () => {
+    clearTimeout(timer);
+    lifetime.abort();
+  };
+});
