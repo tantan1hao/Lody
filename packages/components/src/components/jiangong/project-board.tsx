@@ -13,6 +13,7 @@ import {
   PanelLeft,
   PauseCircle,
   Plus,
+  RotateCcw,
   Send,
   Square,
   User,
@@ -2100,7 +2101,7 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
 
 export function JiangongView() {
   const syncing = useAtomValue(boardSyncingAtom);
-  const { projectGroups, holds, openSession } = useJiangong();
+  const { projectGroups, hiddenGroups, holds, openSession } = useJiangong();
   const { t } = useTranslation();
   const location = useLocation({ select: (l) => ({ search: l.search, href: l.href }) });
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
@@ -2161,7 +2162,7 @@ export function JiangongView() {
   const nowSec = Math.floor(now.getTime() / 1000);
   const machines = useAtomValue(machineMetaCacheAtom);
 
-  const archive = useBoardArchive(projectGroups, nowSec);
+  const archive = useBoardArchive(projectGroups, nowSec, hiddenGroups);
   const { allGroups, visibleGroups, selectedProject, setSelectedProject, toggleProject } =
     useBoardProjects(projectGroups, holds, nowSec, archive.archived);
   const brain = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
@@ -2350,12 +2351,31 @@ export function JiangongView() {
 
   async function changeArchive(items: CardItem[], archived: boolean, restoredProject?: string) {
     try {
-      await archive.setArchived(items, archived);
-      if (archived) setSelectedNodeId(null);
-      else {
+      const changed = await archive.setArchived(items, archived);
+      if (changed === null) {
+        toast.info(t('jiangong.archiveSyncing', '看板正在同步，稍后再点'));
+        return;
+      }
+      if (archived) {
+        setSelectedNodeId(null);
+        if (changed > 0) {
+          toast.success(
+            changed === 1
+              ? t('jiangong.archivedOne', '已归档 {{title}}', { title: items[0].main.wf.title || items[0].card })
+              : t('jiangong.archivedMany', '已归档 {{count}} 张卡', { count: changed })
+          );
+        }
+      } else {
         setRestoreCount((count) => count + 1);
         if (selectedProject !== ALL_PROJECTS && restoredProject) setSelectedProject(restoredProject);
         setShowDone(true);
+        if (changed > 0) {
+          toast.success(
+            t('jiangong.restoredCard', '已恢复 {{title}} 到看板', {
+              title: items[0].main.wf.title || items[0].card,
+            })
+          );
+        }
       }
     } catch {
       toast.error(t('jiangong.archiveError', '归档状态保存失败'));
@@ -2368,10 +2388,12 @@ export function JiangongView() {
       <Button
         variant="ghost"
         size="sm"
-        className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs md:min-h-0"
+        className="min-h-11 shrink-0 gap-1 whitespace-nowrap px-2 text-xs md:min-h-0"
         disabled={!cards.length}
+        title={t('jiangong.archiveFinishedHint', '把已结束的卡一键归档，减轻看板噪音；在「已归档」里能恢复')}
         onClick={() => void changeArchive(cards, true)}
       >
+        <Archive className="h-3 w-3" />
         {t('jiangong.archiveFinished', '归档已结束')}
       </Button>
     );
@@ -2379,42 +2401,90 @@ export function JiangongView() {
 
   const archiveControls = (
     <>
-      {archiveFinishedButton()}
+      {archiveFinishedButton(selectedProject === ALL_PROJECTS ? undefined : selectedProject)}
       <Button
         variant="ghost"
         size="sm"
-        className="min-h-11 shrink-0 whitespace-nowrap px-2 text-xs md:min-h-0"
+        className={cn(
+          'min-h-11 shrink-0 gap-1 whitespace-nowrap px-2 text-xs md:min-h-0',
+          archiveOpen && !needsYouOnly && 'bg-selection text-foreground'
+        )}
         aria-expanded={archiveOpen && !needsYouOnly}
+        title={t('jiangong.archivedHint', '查看已归档任务卡并可一键恢复到看板')}
         onClick={() => {
+          const next = needsYouOnly || !archiveOpen;
           setNeedsYouOnly(false);
-          setArchiveOpen(needsYouOnly || !archiveOpen);
+          if (next) setSelectedNodeId(null);
+          setArchiveOpen(next);
         }}
       >
+        <Archive className="h-3 w-3" />
         {t('jiangong.archivedCount', '已归档 {{count}}', { count: archivedCount })}
       </Button>
     </>
   );
-  const archivePanel = archiveOpen ? (
-    <section aria-label={t('jiangong.archiveTitle', '已归档')} className="max-h-[45vh] shrink-0 overflow-y-auto border-b px-3 py-2">
+  const archiveList = (
+    <>
       {archive.archivedRows.length ? (
         <MobileJiangongCardList
           cards={archive.archivedRows.map(({ project, item }) => toMobileJiangongCard(project, item))}
           nowMs={now.getTime()}
           onOpen={openSession}
           archiveAction={(card) => (
-            <Button variant="ghost" onClick={() => {
-              const row = archive.archivedRows.find((row) => row.id === card.id);
-              if (row) void changeArchive([row.item], false, row.project);
-            }}>
+            <Button
+              variant="ghost"
+              className="gap-1"
+              title={t('jiangong.restoreHint', '恢复到监工看板')}
+              onClick={() => {
+                const row = archive.archivedRows.find((row) => row.id === card.id);
+                if (row) void changeArchive([row.item], false, row.project);
+              }}
+            >
+              <RotateCcw className="h-3 w-3" />
               {t('jiangong.unarchiveCard', '取消归档')}
             </Button>
           )}
         />
       ) : null}
       {archivedBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} compact />)}
-      {!archivedCount ? <p className="text-sm text-muted-foreground">{t('jiangong.archiveEmpty', '暂无归档卡片')}</p> : null}
+      {!archivedCount ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">{t('jiangong.archiveEmpty', '暂无归档卡片')}</p>
+      ) : null}
+    </>
+  );
+  // 手机：顶部展开的一段
+  const archivePanel = archiveOpen ? (
+    <section aria-label={t('jiangong.archiveTitle', '已归档')} className="max-h-[45vh] shrink-0 overflow-y-auto border-b px-3 py-2">
+      {archiveList}
     </section>
   ) : null;
+  // 桌面：右侧抽屉，和节点详情栏同一个位置
+  const archiveDrawer = archiveOpen ? (
+    <section
+      aria-label={t('jiangong.archiveTitle', '已归档')}
+      data-archive-drawer
+      className="flex h-full w-[360px] shrink-0 flex-col border-l border-border/60 bg-card"
+    >
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/50 px-3.5">
+        <div className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
+          <Archive className="h-3.5 w-3.5 text-muted-foreground" />
+          <span>{t('jiangong.archivedCount', '已归档 {{count}}', { count: archivedCount })}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setArchiveOpen(false)}
+          className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground"
+          aria-label={t('jiangong.archiveClose', '关闭已归档')}
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">{archiveList}</div>
+    </section>
+  ) : null;
+  useEffect(() => {
+    if (selectedNodeId) setArchiveOpen(false);
+  }, [selectedNodeId]);
 
   const needsYou = useMemo(
     () => needsYouCards(allGroups, archive.archived, nowSec),
@@ -2705,8 +2775,6 @@ export function JiangongView() {
     <div className={desktopClass}>
       {desktopHeader}
       {desktopSummary}
-
-      {archivePanel}
 
       {/* 项目冻结提示条（仅冻结时出现一行） */}
       {activeHold ? (
@@ -3373,8 +3441,8 @@ export function JiangongView() {
           ) : null}
         </div>
 
-        {/* 右侧固定详情栏：点画布节点即展开 */}
-        {selectedNode ? (
+        {/* 右侧固定栏：「已归档」抽屉，或点画布节点展开的详情 */}
+        {archiveDrawer ?? (selectedNode ? (
           <NodeInspector
             card={selectedNode.card}
             reviews={selectedNode.reviews}
@@ -3390,7 +3458,7 @@ export function JiangongView() {
             canArchive={archive.canArchive}
             fallbackMachine={fallbackMachine}
           />
-        ) : null}
+        ) : null)}
       </div>
       {staleDays ? brainLane : null}
     </div>

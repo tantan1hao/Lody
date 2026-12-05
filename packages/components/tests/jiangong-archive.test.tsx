@@ -82,7 +82,7 @@ function HomeFixture() {
 let root: ReturnType<typeof createRoot> | undefined;
 let container: HTMLDivElement;
 
-async function render(view: 'desktop' | 'mobile') {
+async function render(view: 'desktop' | 'mobile', extra: Record<string, unknown> = {}, extraCards: WfCardMeta[] = []) {
   await i18n.init({
     lng: 'zh_CN',
     keySeparator: false,
@@ -99,8 +99,9 @@ async function render(view: 'desktop' | 'mobile') {
       cliVersion: '0.0.1',
       os: 'darwin',
       sessions: [],
-      wfBoard: { cards, holds: [{ project: ' 心里 ' }, { project: 'pdrs' }] },
-    };
+      wfBoard: { cards: [...cards, ...extraCards], holds: [{ project: ' 心里 ' }, { project: 'pdrs' }] },
+      ...extra,
+    } as MachineMeta & { wfBoard: { cards: WfCardMeta[]; holds: { project: string }[] } };
   store.set(machineMetaCacheAtom, { fixture: machine });
   container = document.createElement('div');
   document.body.append(container);
@@ -178,3 +179,30 @@ it.each(['mobile', 'desktop'] as const)(
     expect(home.textContent).toBe(counts);
   }
 );
+
+it('shows cards hidden the old way (wfHidden) in the archived drawer, not on the board', async () => {
+  await render('desktop', { 'wfHidden:legacy-hidden': 'yes' }, [card('Lody', 'legacy-hidden', 3600)]);
+  expect(row('legacy-hidden')).toBeNull();
+  expect(container.querySelector('[data-archive-drawer]')).toBeNull();
+  await click(button('已归档 3'));
+  const drawer = container.querySelector('[data-archive-drawer]')!;
+  expect(drawer).not.toBeNull();
+  expect(row('legacy-hidden', drawer)).not.toBeNull();
+  expect(row('old-passed', drawer)).not.toBeNull();
+  expect(button('取消归档', row('legacy-hidden', drawer)!.closest('li')!)).toBeDefined();
+  await click(drawer.querySelector('button[aria-label="关闭已归档"]') as HTMLElement);
+  expect(container.querySelector('[data-archive-drawer]')).toBeNull();
+});
+
+it('archives only the selected project when a project tab is picked', async () => {
+  await render('desktop');
+  const tab = [...container.querySelectorAll('button')].find((node) => node.textContent?.trim().startsWith('Other'));
+  expect(tab, 'Other tab').toBeDefined();
+  await click(tab!);
+  await click(button('归档已结束'));
+  await click(button('已归档 3'));
+  const drawer = container.querySelector('[data-archive-drawer]')!;
+  expect(row('new-stopped', drawer)).not.toBeNull();
+  // 其他项目刚结束的卡不受影响
+  expect(row('recent-passed', drawer)).toBeNull();
+});

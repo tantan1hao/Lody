@@ -660,8 +660,9 @@ export function useJiangong() {
   const { sessions } = useVisibleSessionMetas();
   const { archivedSessions } = useVisibleArchivedSessionMetas();
   const machines = useAtomValue(machineMetaCacheAtom);
-  const { board, holds } = useMemo(() => {
+  const { board, hiddenBoard, holds } = useMemo(() => {
     const cardsOut: Array<WfCardMeta & { boardMachine?: string }> = [];
+    const hiddenOut: Array<WfCardMeta & { boardMachine?: string }> = [];
     const holdsMap = new Map<string, WfHoldInfo>();
     for (const m of Object.values(machines)) {
       const meta = m as unknown as {
@@ -677,8 +678,9 @@ export function useJiangong() {
       const cards = Array.isArray(meta.wfBoard?.cards) ? meta.wfBoard.cards : [];
       // boardMachine：这张卡挂在哪台机器的清单上，归档时往那台机器的隐藏列表里写
       for (const c of cards) {
-        if (c && typeof c.card === 'string' && !hidden.has(c.card)) {
-          cardsOut.push({ ...c, boardMachine: meta.id });
+        if (c && typeof c.card === 'string') {
+          if (hidden.has(c.card)) hiddenOut.push({ ...c, boardMachine: meta.id });
+          else cardsOut.push({ ...c, boardMachine: meta.id });
         }
       }
       const machineHolds = Array.isArray(meta.wfBoard?.holds) ? meta.wfBoard.holds : [];
@@ -688,7 +690,7 @@ export function useJiangong() {
         }
       }
     }
-    return { board: cardsOut, holds: Array.from(holdsMap.values()) };
+    return { board: cardsOut, hiddenBoard: hiddenOut, holds: Array.from(holdsMap.values()) };
   }, [machines]);
   const groups = useMemo(
     () => buildGroups(sessions, board, archivedSessions as unknown as SessionMeta[]),
@@ -698,6 +700,8 @@ export function useJiangong() {
     () => buildProjectGroups(sessions, board, archivedSessions as unknown as SessionMeta[]),
     [sessions, board, archivedSessions]
   );
+  // 旧做法收起的卡（wfHidden）：不上看板，但要能在「已归档」里看到、恢复
+  const hiddenGroups = useMemo(() => buildProjectGroups([], hiddenBoard), [hiddenBoard]);
   const total = groups.reduce((n, g) => n + countCards(g.cards), 0);
   const openSession = useCallback(
     (sessionId: string) => {
@@ -715,7 +719,7 @@ export function useJiangong() {
     },
     [router, workspaceSlug]
   );
-  return { groups, projectGroups, holds, total, openSession };
+  return { groups, projectGroups, hiddenGroups, holds, total, openSession };
 }
 
 function OwnerBadge({ group, compact }: { group: OwnerGroup; compact?: boolean }) {
