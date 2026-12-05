@@ -1,3 +1,4 @@
+import { pendingMainBrainMessageAtom } from '@/hooks/use-main-brain-session';
 import {
   startTransition,
   forwardRef,
@@ -4268,6 +4269,15 @@ export const SessionChatInterface = memo(
       },
       [dispatchInputBlocks]
     );
+
+    const [mainBrainMessage, setMainBrainMessage] = useAtom(pendingMainBrainMessageAtom);
+    useEffect(() => {
+      if (mainBrainMessage?.sessionId !== session.id || isVisible === false) return;
+      setMainBrainMessage(null);
+      void handleSendMessage([{ type: 'text', text: mainBrainMessage.text }]).then((accepted) => {
+        if (!accepted) inputAreaRef.current?.setInputText(mainBrainMessage.text);
+      });
+    }, [handleSendMessage, isVisible, mainBrainMessage, session.id, setMainBrainMessage]);
 
     useEffect(() => {
       if (typeof window === 'undefined') return undefined;

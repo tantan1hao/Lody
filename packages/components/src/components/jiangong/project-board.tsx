@@ -26,7 +26,7 @@ import { currentWorkspaceSlugAtom } from '@/atoms';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { sidebarCollapsedAtom } from '@/atoms/sidebar-state';
-import { useMainBrainSession } from '@/hooks/use-main-brain-session';
+import { pendingMainBrainMessageAtom, useMainBrainSession } from '@/hooks/use-main-brain-session';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { isMacOSElectronRenderer, useElectronFullscreen } from '@/lib/electron';
 import {
@@ -44,6 +44,7 @@ import {
 import { Button } from '@/ui/button';
 import {
   buildWfCardDragPayload,
+  DEFAULT_PROJECTS,
   flattenCards,
   hm,
   useJiangong,
@@ -72,23 +73,6 @@ import { mobileJiangongStatus } from '../mobile/mobile-patch-1202';
  * - 克制用色，仅关键阻断/未过结论使用暗红色（--status-fail）
  */
 
-const PM_BOTS: Record<string, string> = {
-  心里项目经理: '497471fd-400c-4d16-b536-a07955d6f286',
-  多Agent项目经理: '07eb58fb-b246-4523-ace7-44a15db81f7e',
-  PDRS项目助手: '8b40f338-b39d-49eb-a429-355360f27e62',
-  PDRS项目经理: 'dd1498c8-8b1f-4f5b-b7c4-18402d16beee',
-  agentCPM项目经理: 'dd1498c8-8b1f-4f5b-b7c4-18402d16beee',
-  投顾项目助手: '73067299-37ba-451c-9901-94a511c2bb22',
-};
-
-const DEFAULT_PROJECTS: Array<{ project: string; owner: string }> = [
-  { project: '心里', owner: '心里项目经理' },
-  { project: '多Agent', owner: '多Agent项目经理' },
-  { project: 'agentCPM', owner: 'agentCPM项目经理' },
-  { project: '投顾', owner: '投顾项目助手' },
-  { project: 'PDRS', owner: 'PDRS项目助手' },
-];
-
 const ALL_PROJECTS = '__all__';
 const PROJECT_ACTIVITY_SECONDS = 7 * 86400;
 
@@ -101,8 +85,8 @@ function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], no
   const allGroups = useMemo(() => {
     const holdByProject = new Map(holds.map((hold) => [hold.project.trim().toLowerCase(), hold]));
     const have = new Set(projectGroups.map((group) => group.project.toLowerCase()));
-    const extra = DEFAULT_PROJECTS.filter((group) => !have.has(group.project.toLowerCase())).map((group) => ({
-      ...group,
+    const extra = DEFAULT_PROJECTS.filter((project) => !have.has(project.toLowerCase())).map((project) => ({
+      project,
       cards: [],
     }));
 
@@ -213,7 +197,7 @@ const RUN_TEXT = 'text-status-running';
 const OK_TEXT = 'text-status-pass';
 const RED_STROKE = 'stroke-status-fail';
 
-type Action = 'stop' | 'resume' | 'redirect' | 'pm';
+type Action = 'stop' | 'resume' | 'redirect';
 
 type GraphNode = {
   id: string;
@@ -286,7 +270,6 @@ type GraphEdge = {
 
 type BoardEntry = {
   project: string;
-  owner: string;
   cards: CardItem[];
   showHistory: boolean;
   collapsed?: boolean;
@@ -296,7 +279,6 @@ type PmNode = {
   collapsed?: boolean;
   id: string;
   project: string;
-  owner: string;
   x: number;
   y: number;
   w: number;
@@ -430,7 +412,7 @@ function cardCritical(c: CardItem, nowSec: number): string {
   }
   if (w.blocker) return w.blocker;
   if (w.unverified && w.unverifiedWhy) return `没验全：${w.unverifiedWhy}`;
-  if (w.cbFail) return `回传失败：${w.callback || '通道异常'}`;
+  if (w.cbFail) return `结果没送到 cc：${w.callback || '通道异常'}`;
   if (c.tone === 'bad' || c.tone === 'wait' || c.tone === 'warn') {
     return w.detail || w.label || w.status || '异常';
   }
@@ -472,9 +454,11 @@ function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCa
     of: item.main.wf.of,
     project,
     title: item.main.wf.title || item.main.wf.goal || item.card,
-    status: item.main.wf.status === 'running' && !item.running
-      ? raw
-      : raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),
+    status: item.main.wf.cbFail
+      ? '结果没送到 cc'
+      : item.main.wf.status === 'running' && !item.running
+        ? raw
+        : raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),
     tone: item.tone,
     updatedAt: item.updatedAt > 0 ? item.updatedAt : undefined,
     sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
@@ -486,7 +470,7 @@ function cardBadge(c: CardItem): { label: string; isRed: boolean; isRun: boolean
   if (c.running) {
     return { label: w.rounds && w.rounds > 1 ? `在跑·R${w.rounds}` : '在跑', isRed: false, isRun: true, isOk: false };
   }
-  if (w.cbFail) return { label: '回传失败', isRed: true, isRun: false, isOk: false };
+  if (w.cbFail) return { label: '结果没送到', isRed: true, isRun: false, isOk: false };
   if (w.unverified) return { label: '没验全', isRed: true, isRun: false, isOk: false };
   if (w.autoFix === 'done') return { label: '已返修', isRed: false, isRun: false, isOk: false };
   const label = w.label || w.status || '—';
@@ -533,7 +517,7 @@ function reviewSummaryPill(reviews: CardItem[]): { text: string; isRun: boolean;
 }
 
 function isCompactNode(c: CardItem, reviews: CardItem[], compactDone: boolean): boolean {
-  if (!compactDone) return false;
+  if (!compactDone || wfOf(c).cbFail) return false;
   // 紧凑全览模式：正在跑的卡（含内嵌验收正在跑）保持常驻展开；其余已结束/历史卡统一收成 44px 紧凑卡，鼠标移上去原地浮层展开
   return !c.running && !reviews.some((r) => r.running);
 }
@@ -659,7 +643,6 @@ function layoutDAG(
       pmNodes.push({
         id: pmId,
         project: entry.project,
-        owner: entry.owner,
         collapsed: entry.collapsed,
         x: PAD_X,
         y: cursorY,
@@ -1188,7 +1171,6 @@ function layoutDAG(
       id: pmId,
       collapsed: entry.collapsed,
       project: entry.project,
-      owner: entry.owner,
       x: PAD_X,
       y: pmY,
       w: Math.max(taskCursorX - TASK_GAP - PAD_X, STEP_RAIL_W + NODE_W),
@@ -1243,7 +1225,7 @@ function useSendCommand() {
     }
   }, [machines, pending]);
   return useCallback(
-    async (machineId: string | undefined, label: string, cmd: { action: Action; card?: string; text?: string; ownerBot?: string }) => {
+    async (machineId: string | undefined, label: string, cmd: { action: Action; card?: string; text?: string }) => {
       if (!runtime) {
         toast.error('Lody 还没连上');
         return;
@@ -1271,11 +1253,13 @@ function SayBox({
   placeholder,
   onSend,
   onCancel,
+  sendLabel,
   autoFocus,
 }: {
   placeholder: string;
-  onSend: (text: string) => void;
+  onSend: (text: string) => void | Promise<boolean>;
   onCancel?: () => void;
+  sendLabel?: string;
   autoFocus?: boolean;
 }) {
   const [text, setText] = useState('');
@@ -1283,11 +1267,16 @@ function SayBox({
   useEffect(() => {
     if (autoFocus) ref.current?.focus();
   }, [autoFocus]);
-  const send = () => {
-    const t = text.trim();
-    if (!t) return;
-    onSend(t);
-    setText('');
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    const message = text.trim();
+    if (!message || sending) return;
+    setSending(true);
+    try {
+      if ((await onSend(message)) !== false) setText('');
+    } finally {
+      setSending(false);
+    }
   };
   return (
     <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
@@ -1302,8 +1291,8 @@ function SayBox({
         placeholder={placeholder}
         className="h-8 min-w-0 flex-1 rounded-xl border border-border/75 bg-background px-3 text-[12px] outline-none transition-colors focus:border-primary/50"
       />
-      <Button size="sm" className="h-8 gap-1 rounded-xl px-3 text-xs" disabled={!text.trim()} onClick={send}>
-        <Send className="h-3.5 w-3.5" />发
+      <Button size="sm" className="h-8 gap-1 rounded-xl px-3 text-xs" disabled={!text.trim() || sending} onClick={send}>
+        <Send className="h-3.5 w-3.5" />{sendLabel ?? '发'}
       </Button>
     </div>
   );
@@ -1787,7 +1776,6 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                   {pm.collapsed === true ? <ChevronRight aria-hidden className="size-3" /> : null}
                   {pm.collapsed === false ? <ChevronDown aria-hidden className="size-3" /> : null}
                   <span className="text-[13px] font-semibold text-foreground">{pm.project}</span>
-                  <span className="text-[11px] text-muted-foreground">· {pm.owner}</span>
                 </div>
                 <div className="flex items-center gap-2 text-[11px] tabular-nums">
                   {held ? <span className={RED_TEXT}>{t('jiangong.pausedShort', '停')}</span> : null}
@@ -2107,6 +2095,13 @@ export function JiangongView() {
   const isStandaloneWindow = isStandaloneJiangongSearch(location.search, location.href);
   const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
   const { openMainBrain } = useMainBrainSession();
+  const setMainBrainMessage = useSetAtom(pendingMainBrainMessageAtom);
+  const sendToMainBrain = async (text: string) => {
+    const sessionId = await openMainBrain();
+    if (!sessionId) return false;
+    setMainBrainMessage({ sessionId, text });
+    return true;
+  };
   const handleSendToMainBrain = useCallback(
     (card: CardItem, project?: string) => {
       const payload = buildWfCardDragPayload(card, project);
@@ -2307,7 +2302,7 @@ export function JiangongView() {
     };
   }, [panning]);
 
-  // 高亮与 hover 节点相连的整条上下游路径（含项目经理根节点）
+  // 高亮与 hover 节点相连的整条上下游路径（含项目根节点）
   const highlightedIds = useMemo(() => {
     const focus = hoveredId ?? selectedNodeId;
     if (!focus || !boxMap.has(focus)) return null;
@@ -2647,9 +2642,7 @@ export function JiangongView() {
     );
   }
 
-  // 选中单个项目时，底部给对应项目经理发话
   const activeProjectGroup = allGroups.find((g) => g.project === selectedProject);
-  const activePmBot = activeProjectGroup ? PM_BOTS[activeProjectGroup.owner] : undefined;
   const activeHold = activeProjectGroup?.hold;
 
   const desktopHeader = (
@@ -2978,7 +2971,7 @@ export function JiangongView() {
                   })}
                 </svg>
 
-                {/* 每个项目顶部：项目经理总控横条 */}
+                {/* 每个项目顶部：项目横条 */}
                 {layout.pmNodes.map((pm) => {
                   const held = allGroups.find((group) => group.project === pm.project)?.hold;
                   return (
@@ -2994,7 +2987,7 @@ export function JiangongView() {
                         else toggleProject(pm.project);
                         setSelectedNodeId(null);
                       }}
-                      title={pm.collapsed === undefined ? `点击聚焦「${pm.project}」并直接给${pm.owner}发话` : undefined}
+                      title={pm.collapsed === undefined ? `点击聚焦「${pm.project}」` : undefined}
                       className={cn(
                         'flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
                       )}
@@ -3008,10 +3001,7 @@ export function JiangongView() {
                           <ChevronDown aria-hidden className="size-4" />
                         )}
                       </span>
-                      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{pm.owner}</span>
-                      <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                        {pm.project}
-                      </span>
+                      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{pm.project}</span>
                       <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/80">
                         {!pm.collapsed && pm.totalCount > 0 ? <span>{pm.totalCount} 条任务线</span> : null}
                         {pm.runCount > 0 ? <span className="text-status-running">{pm.runCount} 在跑</span> : null}
@@ -3380,7 +3370,7 @@ export function JiangongView() {
             <div
               className={cn(
                 'pointer-events-auto absolute right-4 z-20 flex items-center rounded-full border border-border/60 bg-background/95 p-1 text-[11px] text-muted-foreground shadow-[0_6px_24px_-8px_rgba(28,24,18,0.14)]',
-                activeProjectGroup && activePmBot ? 'bottom-16' : 'bottom-4'
+                activeProjectGroup ? 'bottom-16' : 'bottom-4'
               )}
               onClick={(e) => e.stopPropagation()}
             >
@@ -3423,18 +3413,13 @@ export function JiangongView() {
             </div>
           ) : null}
 
-          {/* 底部单行项目经理输入框（仅选中具体项目时出现，不占画布空间） */}
-          {activeProjectGroup && activePmBot ? (
+          {/* 底部单行主脑输入框（仅选中具体项目时出现，不占画布空间） */}
+          {activeProjectGroup ? (
             <div className="shrink-0 border-t border-border/45 bg-card/95 px-4 py-2.5">
               <SayBox
-                placeholder={`跟${activeProjectGroup.owner}说（关于${activeProjectGroup.project}）…`}
-                onSend={(text) =>
-                  void send(fallbackMachine, `发给${activeProjectGroup.owner}`, {
-                    action: 'pm',
-                    ownerBot: activePmBot,
-                    text,
-                  })
-                }
+                sendLabel="发给主脑"
+                placeholder={`跟主脑说（关于${activeProjectGroup.project}）…`}
+                onSend={(text) => sendToMainBrain(`关于「${activeProjectGroup.project}」：${text}`)}
               />
             </div>
           ) : null}

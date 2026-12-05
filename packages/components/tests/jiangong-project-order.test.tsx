@@ -45,7 +45,7 @@ const cards = [
   card('dot-radar', 'radar-done', 5),
   card('wf', 'wf-running-a', 60, true),
   card('wf', 'wf-running-b', 80, true),
-  card('PDRS', 'held-history', 20 * day),
+  card('Held', 'held-history', 20 * day),
   card('Old', 'old-history', 7 * day + 1),
   card('Boundary', 'boundary-history', 7 * day),
 ];
@@ -71,7 +71,7 @@ async function render(view: 'sidebar' | 'desktop' | 'mobile', currentSessionId?:
       cliVersion: '0.0.1',
       os: 'darwin',
       sessions: [],
-      wfBoard: { cards, holds: [{ project: ' 心里 ' }, { project: 'pdrs' }] },
+      wfBoard: { cards, holds: [{ project: ' 心里 ' }, { project: 'held' }] },
     };
   store.set(machineMetaCacheAtom, { fixture: machine });
   container = document.createElement('div');
@@ -111,9 +111,9 @@ it('opens the sidebar on all projects with the busiest project first', async () 
     (button) => button.textContent === '全部'
   );
   expect(firstTab?.parentElement?.children[1]?.firstElementChild?.textContent).toBe('wf');
-  expect(container.textContent?.indexOf('wf PM')).toBeLessThan(
-    container.textContent!.indexOf('多Agent PM')
-  );
+  const rows = [...container.querySelectorAll('[data-jg-project]')];
+  expect(rows[0]?.getAttribute('data-jg-project')).toBe('wf');
+  expect(rows[1]?.getAttribute('data-jg-project')).toBe('多Agent');
 });
 
 it.each(['sidebar', 'desktop', 'mobile'] as const)(
@@ -137,7 +137,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
       'Old',
       '投顾',
       '心里',
-      'PDRS',
+      'Held',
     ]);
     expect(
       [...container.querySelectorAll('[data-jg-project]')].map((row) =>
@@ -152,7 +152,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
       'Old',
       '投顾',
       '心里',
-      'PDRS',
+      'Held',
     ]);
   }
 );
@@ -163,7 +163,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
     await render(view);
     for (const [project, title] of [
       ['心里', 'held-recent'],
-      ['PDRS', 'held-history'],
+      ['Held', 'held-history'],
       ['Old', 'old-history'],
     ]) {
       const row = container.querySelector<HTMLButtonElement>(
@@ -207,7 +207,7 @@ it('focuses the current session project in the sidebar and lets the user return 
     [...container.querySelectorAll('[data-jg-project]')].map((row) =>
       row.getAttribute('data-jg-project')
     );
-  expect(projects()).toEqual(['PDRS']);
+  expect(projects()).toEqual(['Held']);
   expect(container.textContent).toContain('held-history');
 
   const all = [...container.querySelectorAll('button')].find(
@@ -215,7 +215,7 @@ it('focuses the current session project in the sidebar and lets the user return 
   );
   await act(async () => all!.click());
   expect(projects()[0]).toBe('wf');
-  expect(container.querySelector('[data-jg-project="PDRS"]')?.getAttribute('aria-expanded')).toBe(
+  expect(container.querySelector('[data-jg-project="Held"]')?.getAttribute('aria-expanded')).toBe(
     'false'
   );
 });
