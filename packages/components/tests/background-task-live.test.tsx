@@ -208,7 +208,7 @@ it('refreshes a reported output file every two seconds and shows its last 200 li
   const output = Array.from({ length: 201 }, (_, index) => `file line ${index}\n`).join('');
   try {
     await writeFile(path, output);
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     renderTask('shell', 'historical terminal text', undefined, { path, workspace });
     openTask();
     await act(async () => {
