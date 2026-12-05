@@ -54,6 +54,7 @@ import {
   type SessionStatus,
   type WorkspaceId,
   type WfCardMeta,
+  projectSidebarWfInput,
 } from '@lody/shared';
 import { useTranslation } from 'react-i18next';
 import { cloudOperations } from '@/lib/cloud-api-operations';
@@ -3266,8 +3267,8 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       if (data?.ccRulings) Object.assign(rulings, data.ccRulings);
       return Array.isArray(data?.cards) ? data.cards : [];
     });
-    const grouped = groupSidebarWorthSeeing(
-      sessions.flatMap((session) => {
+    const projected = projectSidebarWfInput({
+      sessions: sessions.flatMap((session) => {
         const item = items.get(session.id);
         if (!item || session.id === mainBrainSession?.id) return [];
         const project = session.project;
@@ -3277,8 +3278,12 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         return [{ ...session, wf: workflowMeta.get(session.id), directory: directory ?? item.subtitle ?? undefined }];
       }),
       board,
-      workflowNow.getTime(),
-      rulings
+      rulings,
+    });
+    const grouped = groupSidebarWorthSeeing(
+      projected.sessions,
+      projected.board,
+      workflowNow.getTime()
     );
     if (!grouped.hasWorkflowSessions) return null;
     const reviewLabels = {

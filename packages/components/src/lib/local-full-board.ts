@@ -3,6 +3,7 @@ import { atom, useAtomValue, useSetAtom } from 'jotai';
 import {
   getMachineRoomId,
   getSessionRoomId,
+  projectWfBoardCards,
   type MachineId,
   type MachineMeta,
   type SessionId,
@@ -21,6 +22,8 @@ type LocalBoardFile = {
     cards?: unknown;
     holds?: unknown;
     ccRulings?: Record<string, string | null>;
+    /** result.json objects. Projected into `cards` before the sidebar groups them. */
+    runs?: unknown;
     seedSessions?: boolean;
   };
 };
@@ -46,6 +49,21 @@ function hasVisibleMainBrain(sessions: Record<string, SessionMeta>): boolean {
   return Object.values(sessions).some(
     (session) => !session.isArchived && !session.parentSessionId && session.title?.trim() === '主脑'
   );
+}
+
+function materializeBoard(board: LocalWfBoard): LocalWfBoard {
+  const runs = Array.isArray(board.runs) ? board.runs : [];
+  const rulings = board.ccRulings;
+  const hasRuling = Boolean(rulings && Object.keys(rulings).length > 0);
+  if (runs.length === 0 && !hasRuling) return board;
+  return {
+    ...board,
+    cards: projectWfBoardCards({
+      cards: Array.isArray(board.cards) ? board.cards : [],
+      runs,
+      ccRulings: rulings,
+    }),
+  };
 }
 
 function applyLocalFullBoard(
@@ -129,9 +147,10 @@ export function useLocalFullBoard(): void {
   const seedsReady = boardSeedsReady(sessions, loadedBoard);
 
   const publish = (board: LocalWfBoard) => {
-    const rulings = board.ccRulings;
+    const materialized = materializeBoard(board);
+    const rulings = materialized.ccRulings;
     if (rulings && typeof rulings === 'object' && !Array.isArray(rulings)) setRulings(rulings);
-    applyLocalFullBoard(board, userId, setMachines, setSessions);
+    applyLocalFullBoard(materialized, userId, setMachines, setSessions);
   };
 
   useEffect(() => {
@@ -143,8 +162,8 @@ export function useLocalFullBoard(): void {
       })
       .then((body) => {
         if (cancelled || !body?.wfBoard || typeof body.wfBoard !== 'object') return;
-        loadedBoard = body.wfBoard;
-        publish(body.wfBoard);
+        loadedBoard = materializeBoard(body.wfBoard);
+        publish(loadedBoard);
       })
       .catch(() => undefined);
     return () => {
