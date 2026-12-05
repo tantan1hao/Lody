@@ -2,7 +2,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getMachineFlockDocId,
   getSessionRoomId,
@@ -120,7 +120,10 @@ const createAcpCapability = (): AcpCapabilityCacheEntry => ({
 });
 
 describe('session command helpers', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it('uses one hard Meta read across request validation and accepted create materialization', async () => {
+    vi.stubEnv('LODY_PLATFORM', 'self-hosted');
     const syncMetaOrThrow = vi.fn(async () => undefined);
     const manager = { syncMetaOrThrow };
     const workspaceId = 'workspace-id' as WorkspaceId;
@@ -818,6 +821,7 @@ describe('session command helpers', () => {
   });
 
   it('confirms workspace meta after the dispatch doc sync succeeds, without warning', async () => {
+    vi.stubEnv('LODY_PLATFORM', 'self-hosted');
     const waitUntilSynced = vi.fn(async () => true);
     const waitUntilMetaSynced = vi.fn(async () => true);
     const warn = vi.fn();
@@ -836,6 +840,7 @@ describe('session command helpers', () => {
   });
 
   it('does not start workspace meta confirmation before dispatch doc confirmation settles', async () => {
+    vi.stubEnv('LODY_PLATFORM', 'self-hosted');
     let resolveDocSync!: (synced: boolean) => void;
     const waitUntilSynced = vi.fn(
       async () =>
@@ -859,6 +864,7 @@ describe('session command helpers', () => {
   });
 
   it('does not throw when workspace meta sync is not confirmed', async () => {
+    vi.stubEnv('LODY_PLATFORM', 'self-hosted');
     const waitUntilSynced = vi.fn(async () => true);
     const waitUntilMetaSynced = vi.fn(async () => false);
     const warn = vi.fn();

@@ -2561,10 +2561,18 @@ export function JiangongView() {
 
   const isMobile = useIsMobile();
   const router = useRouter();
+  const continuedFrom = new Set<string>();
+  for (const group of visibleGroups) {
+    for (const item of group.flat) {
+      const from = item.main.wf.from?.trim();
+      if (from) continuedFrom.add(from);
+    }
+  }
   const mobileCards = visibleGroups.flatMap((group) =>
     group.flat.map((item) => ({
       ...toMobileJiangongCard(group.project, item),
       folded: group.collapsed,
+      superseded: continuedFrom.has(item.card),
     }))
   );
   const projectTabs = (

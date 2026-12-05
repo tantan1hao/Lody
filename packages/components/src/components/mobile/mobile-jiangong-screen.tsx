@@ -166,11 +166,9 @@ export function MobileJiangongScreen({
     setLastRestored(restoreCount);
     setPicked('all');
   }
-  const current = latestWfCards(allCards, (card) => card.updatedAt ?? 0);
-  const cards = archiveAction ? allCards : current;
-  const visible = cards.filter((card) => !card.folded);
-  const mode = picked ?? (hasActive(visible) ? 'focus' : 'all');
-  const counts = { ...countCards(current), all: cards.length };
+  const cards = latestWfCards(allCards, (card) => card.updatedAt ?? 0);
+  const mode = picked ?? (hasActive(cards) ? 'focus' : 'all');
+  const counts = countCards(cards);
 
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden bg-background text-foreground">
@@ -197,7 +195,7 @@ export function MobileJiangongScreen({
         {beforeCards}
         {cards.length ? (
           <MobileJiangongCardList
-            cards={visible}
+            cards={cards}
             archiveAction={archiveAction}
             mode={mode}
             nowMs={clock}
@@ -280,7 +278,8 @@ export function MobileJiangongCardList({
 }) {
   const clock = nowMs ?? Date.now();
   const filtered = applyMode(cards, mode);
-  const aged = mode === 'all' && !archiveAction ? splitByAge(filtered, clock, showOlder) : { shown: filtered, olderCount: 0 };
+  const aged =
+    mode === 'all' ? splitByAge(filtered, clock, showOlder) : { shown: filtered, olderCount: 0 };
 
   return (
     <div className="min-w-0">

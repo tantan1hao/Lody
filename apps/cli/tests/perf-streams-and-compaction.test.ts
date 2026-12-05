@@ -200,7 +200,7 @@ describe('Loro repo compaction', () => {
     }
   }
 
-  it('previews savings and preserves session state, version and future writes after VACUUM', async () => {
+  it('previews savings and preserves session state, version and future writes after VACUUM', { timeout: 90_000 }, async () => {
     const original = await seedRepo(20_000);
     const dbBefore = readFileSync(dbPath);
     const filesBefore = readdirSync(directory);

@@ -23,8 +23,10 @@ import {
   type ClientContext,
 } from '../../../apps/cli/node_modules/@agentclientprotocol/sdk';
 import { query } from '../../../apps/cli/node_modules/@anthropic-ai/claude-agent-sdk';
-import { registerClaudeSubagentCancel } from '../../acp-extension-claude/src/subagent-cancel';
-import { Pushable } from '../../acp-extension-claude/src/utils';
+import {
+  Pushable,
+  registerClaudeSubagentCancel,
+} from './fixtures/claude-subagent-stand-in';
 import { BackgroundTasksView } from '../src/components/sessions/background-tasks-panel';
 
 const sessionId = 'test-session' as SessionId;

@@ -183,7 +183,7 @@ describe('MessageHandler turn history gate (RPC fast path ordering)', () => {
     }
   });
 
-  it('releases output after the gate timeout when the user entry never syncs', async () => {
+  it('keeps output held after the diagnostic timeout until the user entry syncs', async () => {
     const sessionId = 's-gate-2' as SessionId;
     const userTurnId = 'user-turn-2';
     const { repo, doc, handler } = await createHandlerHarness(sessionId);
@@ -199,8 +199,16 @@ describe('MessageHandler turn history gate (RPC fast path ordering)', () => {
 
       await vi.advanceTimersByTimeAsync(DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
 
+      expect(await doc.getHistory()).toHaveLength(0);
+      await doc.updateHistory((history) => [...history, userEntry(userTurnId)]);
+      await vi.advanceTimersByTimeAsync(200);
+
       const history = await doc.getHistory();
-      expect(history.map((entry) => [entry.role, entry.id])).toEqual([['assistant', turnId]]);
+      expect(history.map((entry) => [entry.role, entry.id])).toEqual([
+        ['user', userTurnId],
+        ['assistant', turnId],
+      ]);
+      expect(history[1]?.items).toEqual([{ type: 'text', text: 'stalled sync' }]);
     } finally {
       await destroyRepoOnRealTimers(repo);
     }

@@ -162,7 +162,7 @@ export function getContextWindowUsageData(
 
 export function canShowSubscriptionRateLimits({
   cliType,
-  agentType: _agentType,
+  agentType,
   config,
 }: {
   cliType: AgentConfigCliType;
@@ -175,6 +175,8 @@ export function canShowSubscriptionRateLimits({
   // when the machine has windows for that agentType.
   if (cliType === 'custom') return false;
   if (!config) return true;
+  if (agentType === 'claude' && config.env.ANTHROPIC_BASE_URL?.trim()) return false;
+  if (agentType === 'codex' && config.env.OPENAI_BASE_URL?.trim()) return false;
   return !resolveAgentBrandId({ brandId: config.brandId, env: config.env });
 }
 

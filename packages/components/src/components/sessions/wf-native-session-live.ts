@@ -137,7 +137,7 @@ function parseNativeSessionLine(
   return kind === 'codex' ? parseCodexRow(row as Record<string, unknown>) : parseGrokRow(row as Record<string, unknown>);
 }
 
-function parseCodexRow(row: Record<string, unknown>): Array<Omit<NativeLiveEntry, 'id'>> {
+export function parseCodexRow(row: Record<string, unknown>): Array<Omit<NativeLiveEntry, 'id'>> {
   if (row.type !== 'response_item' || !row.payload || typeof row.payload !== 'object') return [];
   const payload = row.payload as Record<string, unknown>;
   if (payload.type === 'message') {

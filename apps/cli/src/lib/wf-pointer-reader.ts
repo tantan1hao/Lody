@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { parseCodexRow } from '../../../../packages/components/src/components/sessions/wf-native-session-live';
+
 export type WfSessionPointer = {
   kind: 'wf-session-pointer';
   provider: 'codex' | 'grok' | 'cursor';
@@ -33,6 +35,7 @@ type NativeRow = Record<string, unknown>;
 type PositionedEntries = { position: number; entries: WfPointerEntry[] };
 
 const BLOCK_SIZE = 64 * 1024;
+const GROK_ARRAY_SCAN_BLOCK_SIZE = 1024 * 1024;
 const DEFAULT_LIMIT = 40;
 
 export function createWfSessionPointer(
@@ -240,35 +243,40 @@ function findGrokArray(fd: number, size: number): [number, number] | undefined {
   // closing bracket once, then carry the byte bounds in the older-page cursor.
   let depth = 0;
   let quoteStart = -1;
-  let slashAt = -2;
-  let escaped = false;
+  let trailingSlashes = 0;
   let key: unknown;
   let arrayDepth = 0;
   let arrayStart = 0;
   let lastCompleteRow = 0;
-  for (let start = 0; start < size; start += BLOCK_SIZE) {
-    const text = readBytes(fd, start, Math.min(start + BLOCK_SIZE, size)).toString('latin1');
-    for (const match of text.matchAll(/["\\\[\]{}]/g)) {
-      const token = match[0];
-      const position = start + match.index;
+  for (let start = 0; start < size; start += GROK_ARRAY_SCAN_BLOCK_SIZE) {
+    const end = Math.min(start + GROK_ARRAY_SCAN_BLOCK_SIZE, size);
+    const bytes = readBytes(fd, start, end);
+    for (let index = 0; index < bytes.length; index++) {
       if (quoteStart >= 0) {
-        if (token === '\\') {
-          escaped = slashAt === position - 1 ? !escaped : true;
-          slashAt = position;
-        } else if (token === '"' && !(slashAt === position - 1 && escaped)) {
-          if (!arrayDepth && depth === 1) {
-            key =
-              position - quoteStart <= 80
-                ? parseJson(readBytes(fd, quoteStart, position + 1).toString('utf8'))
-                : undefined;
-          }
-          quoteStart = -1;
+        const quote = bytes.indexOf(0x22, index);
+        if (quote < 0) break;
+        let prior = quote - 1;
+        while (bytes[prior] === 0x5c) prior--;
+        const slashes = quote - prior - 1 + (prior < 0 ? trailingSlashes : 0);
+        index = quote;
+        if (slashes % 2 !== 0) continue;
+        const position = start + quote;
+        if (!arrayDepth && depth === 1) {
+          key =
+            position - quoteStart <= 80
+              ? parseJson(readBytes(fd, quoteStart, position + 1).toString('utf8'))
+              : undefined;
         }
-      } else if (token === '"') {
+        quoteStart = -1;
+        continue;
+      }
+      const token = bytes[index];
+      const position = start + index;
+      if (token === 0x22) {
         quoteStart = position;
-      } else if (token === '[' || token === '{') {
+      } else if (token === 0x5b || token === 0x7b) {
         if (
-          token === '[' &&
+          token === 0x5b &&
           (depth === 0 ||
             (depth === 1 &&
               (key === 'messages' ||
@@ -280,15 +288,18 @@ function findGrokArray(fd: number, size: number): [number, number] | undefined {
           arrayStart = position + 1;
         }
         depth += 1;
-      } else {
-        if (token === ']' && arrayDepth && depth === arrayDepth) return [arrayStart, position];
-        if (token === '}' && arrayDepth && depth === arrayDepth + 1) {
+      } else if (token === 0x5d || token === 0x7d) {
+        if (token === 0x5d && arrayDepth && depth === arrayDepth) return [arrayStart, position];
+        if (token === 0x7d && arrayDepth && depth === arrayDepth + 1) {
           lastCompleteRow = position + 1;
         }
         depth -= 1;
         if (depth === 1) key = undefined;
       }
     }
+    let suffix = bytes.length;
+    while (bytes[suffix - 1] === 0x5c) suffix--;
+    trailingSlashes = bytes.length - suffix + (suffix === 0 ? trailingSlashes : 0);
   }
   return lastCompleteRow > arrayStart ? [arrayStart, lastCompleteRow] : undefined;
 }
@@ -439,13 +450,14 @@ function parseEntries(
   position: number
 ): WfPointerEntry[] {
   if (!native) return [];
-  const row =
-    provider === 'codex'
-      ? native.type === 'response_item'
-        ? asRecord(native.payload)
-        : undefined
-      : native;
-  if (!row || row.type === 'system' || row.type === 'reasoning') return [];
+  if (provider === 'codex') {
+    return parseCodexRow(native).map((entry, index) => ({
+      ...entry,
+      id: `codex:${position}:${index}`,
+    }));
+  }
+  const row = native;
+  if (row.type === 'system' || row.type === 'reasoning') return [];
   const entries: WfPointerEntry[] = [];
   const add = (role: WfPointerEntry['role'], text: string, toolName: string | null = null) => {
     if (text)

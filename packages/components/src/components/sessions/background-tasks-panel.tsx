@@ -155,14 +155,16 @@ export function BackgroundTasksView({
     requestTaskControl,
     isDetailVisible
   );
-  const { failed, running, recent, historyTasks, quickQueries } = useMemo(() => {
+  const { failed, stopped, running, recent, historyTasks, quickQueries } = useMemo(() => {
     const failed: BackgroundTask[] = [];
+    const stopped: BackgroundTask[] = [];
     const running: BackgroundTask[] = [];
     const recent: BackgroundTask[] = [];
     const historyTasks: BackgroundTask[] = [];
     const quickQueries: BackgroundTask[] = [];
     for (const task of tasks) {
       if (task.status === 'failed') failed.push(task);
+      else if (task.status === 'stopped') stopped.push(task);
       else if (task.status === 'running') running.push(task);
       else if (task.isQuickQuery) quickQueries.push(task);
       else if (
@@ -173,7 +175,7 @@ export function BackgroundTasksView({
         recent.push(task);
       else historyTasks.push(task);
     }
-    return { failed, running, recent, historyTasks, quickQueries };
+    return { failed, stopped, running, recent, historyTasks, quickQueries };
   }, [tasks, windowMs]);
 
   const jump = (historyId: string) => {
@@ -245,6 +247,15 @@ export function BackgroundTasksView({
             })}
           >
             {failed.map(renderTask)}
+          </TaskGroup>
+        ) : null}
+        {stopped.length > 0 ? (
+          <TaskGroup
+            title={t('sessions.backgroundTasks.groupStopped', 'Stopped ({{count}})', {
+              count: stopped.length,
+            })}
+          >
+            {stopped.map(renderTask)}
           </TaskGroup>
         ) : null}
         {running.length > 0 ? (
