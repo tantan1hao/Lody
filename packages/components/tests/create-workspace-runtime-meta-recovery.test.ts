@@ -713,6 +713,37 @@ describe('createWorkspaceRuntime meta recovery lifecycle', () => {
     await runtime.dispose();
   });
 
+  it('leaves Web metadata timing to the download and retains the cursor on retry', async () => {
+    const firstSync = Promise.withResolvers<void>();
+    mocks.joinMetaRoom
+      .mockResolvedValueOnce(createMetaSub(firstSync.promise))
+      .mockResolvedValueOnce(createMetaSub(Promise.resolve()));
+
+    const runtime = await createWorkspaceRuntime({
+      workspaceSlug: 'workspace',
+      workspaceId: 'workspace-1' as WorkspaceId,
+      apiBaseUrl: 'https://api.example.test',
+      token: 'auth-token',
+      selfHostedStreams: { baseUrl: 'https://control.example.test', token: 'fixture-token' },
+    });
+
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(1);
+    expect(mocks.remoteCursorDelete).not.toHaveBeenCalled();
+
+    firstSync.reject(new TypeError('metadata download stalled'));
+    await flushPromises();
+    await vi.runOnlyPendingTimersAsync();
+    await flushPromises();
+
+    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(2);
+    expect(mocks.remoteCursorDelete).not.toHaveBeenCalled();
+    const [first, retry] = mocks.streamsTransportConstructors.mock.calls;
+    expect(first?.[0].metaFetch).toBeTypeOf('function');
+    expect(retry?.[0].metaFetch).toBe(first?.[0].metaFetch);
+    await runtime.dispose();
+  });
+
   it('keeps the durable transport attached when the auth token rotates', async () => {
     mocks.joinMetaRoom.mockResolvedValueOnce(createMetaSub(Promise.resolve()));
 

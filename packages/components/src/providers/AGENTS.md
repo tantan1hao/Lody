@@ -41,3 +41,12 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
   projection and disables queries, Machine Flock, sharing, and eager-sync inputs. Provider-
   external consumers such as `RuntimeProvider` retain their existing default behavior. Explicit
   `workspaceId` / `enabled` options remain fenced by the route scope and cannot reopen stale work.
+
+## Web OSS metadata download
+
+- Finite metadata reads use an idle timeout that renews on body bytes. The
+  outer first-sync wait follows the transport outcome for Web OSS.
+- A reconnect keeps durable metadata cursors. An interrupted multipart
+  bootstrap can reuse a complete snapshot at its advertised snapshot offset.
+  Its remaining increments always go through normal Streams catch-up and the
+  repo persistence barrier before a cursor advances.

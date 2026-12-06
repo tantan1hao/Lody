@@ -1,5 +1,8 @@
 import { useCallback, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
+import { useTranslation } from 'react-i18next';
+import { workspaceMetaSyncBytesAtom } from '@/atoms/control-connection';
+import { toIntlLocaleOrEn } from '@/lib/intl-locale';
 import { useRouter } from '@tanstack/react-router';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { currentWorkspaceSlugAtom } from '@/atoms';
@@ -45,6 +48,19 @@ export function MobileHomeDashboard({
   onHandToBrain: (sentence: string) => void;
 }) {
   const router = useRouter();
+  const { t, i18n } = useTranslation();
+  const downloaded = useAtomValue(workspaceMetaSyncBytesAtom);
+  const downloadStatus = downloaded > 0 && (
+    <span role="status" aria-live="polite" data-meta-sync-bytes={downloaded}>
+      {t('jiangong.dataSyncDownloaded', 'Syncing… {{amount}} downloaded', {
+        amount: new Intl.NumberFormat(toIntlLocaleOrEn(i18n.resolvedLanguage ?? i18n.language), {
+          style: 'unit',
+          unit: 'megabyte',
+          maximumFractionDigits: 1,
+        }).format(downloaded / 1_000_000),
+      })}
+    </span>
+  );
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
   const syncing = useAtomValue(boardSyncingAtom);
   const { machines, isLoading } = useVisibleMachineMetas({ includeMachineFlock: false });
@@ -92,9 +108,7 @@ export function MobileHomeDashboard({
             <BoardSyncingText />
           </p>
           <section className="mobile-home-glance" data-home-glance>
-            <p className="mobile-action-empty">
-              <BoardSyncingText />
-            </p>
+            <p className="mobile-action-empty">{downloadStatus || <BoardSyncingText />}</p>
           </section>
         </div>
       ) : (
@@ -106,7 +120,9 @@ export function MobileHomeDashboard({
           onOpenCard={openCard}
           onHandToBrain={onHandToBrain}
           onOpenGlance={openJiangong}
-          glanceStatus={<BoardFreshness machines={Object.values(machineMeta)} now={now} />}
+          glanceStatus={
+            downloadStatus || <BoardFreshness machines={Object.values(machineMeta)} now={now} />
+          }
         />
       )}
     </section>

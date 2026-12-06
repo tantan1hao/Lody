@@ -96,6 +96,7 @@ import {
 import type { LodyControlConnectionState } from '@/atoms/control-connection';
 import { createManagedStoreCache } from './store-ref-tracker';
 import { startStateReconciliation } from './state-reconciliation';
+import { createMetaSyncFetch } from './meta-sync-fetch';
 import { waitForRoomToSync } from './room-sync';
 import {
   createLocalReconnectLoop,
@@ -174,6 +175,7 @@ type RuntimeDeps = {
   syncMode?: PlatformSyncMode;
   selfHostedStreams?: SelfHostedStreamsConfig;
   onWorkspaceMetaReadyChange?: (ready: boolean) => void;
+  onWorkspaceMetaSyncBytes?: (bytes: number) => void;
   onControlConnectionStateChange?: (state: LodyControlConnectionState) => void;
   onDocMetaPatch?: (roomId: string, patch: unknown) => void;
   onPresenceSnapshot?: (states: LodyPresenceStateMap) => void;
@@ -466,6 +468,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   // False only on the local-only platform: no Streams member, no token
   // provider, no cloud presence/RPC — zero cloud I/O by construction.
   const cloudPlaneEnabled = syncMode !== 'local';
+  const useMetaDownloadIdleTimeout =
+    eagerSyncSurface === 'web' && syncMode === 'cloud' && deps.selfHostedStreams !== undefined;
+
   let notifyTargetRouteChange = (): void => {};
   const targetRouter = new WorkspaceTargetRouter({
     repo,
@@ -497,6 +502,33 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   let initialMetaSyncFailed = false;
   let metaFirstSyncRecovery: Promise<void> | null = null;
   let metaRemoteCursorInvalidated = false;
+  let metaSyncBytes = 0;
+  let publishedMetaSyncBytes = 0;
+  let metaDownloadGeneration = 0;
+  let workspaceMetaFetch: ReturnType<typeof createMetaSyncFetch> | undefined;
+  const resetMetaSyncBytes = () => {
+    metaSyncBytes = 0;
+    publishedMetaSyncBytes = 0;
+    deps.onWorkspaceMetaSyncBytes?.(0);
+  };
+  const createWorkspaceMetaFetch = () => {
+    const generation = ++metaDownloadGeneration;
+    return createMetaSyncFetch({
+      idleMs: META_FIRST_SYNC_TIMEOUT_MS,
+      onBytes: (delta) => {
+        if (disposePromise || generation !== metaDownloadGeneration || initialMetaSyncCompleted) {
+          return;
+        }
+        metaSyncBytes = Math.max(0, metaSyncBytes + delta);
+        // Limit React updates on fast connections while counting every byte for the watchdog.
+        const displayBytes = Math.floor(metaSyncBytes / 100_000) * 100_000;
+        if (displayBytes !== publishedMetaSyncBytes) {
+          publishedMetaSyncBytes = displayBytes;
+          deps.onWorkspaceMetaSyncBytes?.(displayBytes);
+        }
+      },
+    });
+  };
   const metaSyncState = (): RoomSyncState => metaTracker?.getSyncState() ?? 'idle';
 
   // workspaceId is required and provided at initialization
@@ -685,7 +717,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   const invalidateMetaRemoteCursor = async (reason: string, error: unknown): Promise<void> => {
     // Remote cursors only exist for the Streams plane; the local-only
     // platform has neither the cursor rows nor a provider to derive URLs from.
-    if (!cloudPlaneEnabled) {
+    // The Web download watchdog reports link failure. Streams already handles
+    // an expired or incomplete cursor using its protocol recovery paths.
+    if (!cloudPlaneEnabled || useMetaDownloadIdleTimeout) {
       return;
     }
     markMetaRemoteCursorBypass(reason);
@@ -2660,6 +2694,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     initialMetaSyncFailed = false;
     metaFirstSyncRecovery = null;
     metaRemoteCursorInvalidated = false;
+    if (invalidateTokenProvider) {
+      metaDownloadGeneration++;
+      workspaceMetaFetch = undefined;
+    }
     clearReconnectingStatusTimer();
     reconnectingStatusVisible = false;
     localReconnectLoop?.stop();
@@ -2682,6 +2720,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       await repo.removeTransport('cloud', { close: true }).catch(() => undefined);
       transportAttached = false;
     }
+    resetMetaSyncBytes();
     localLoroTransport = null;
     localMachineMonitorTransport?.stop();
     localMachineMonitorTransport = null;
@@ -2815,6 +2854,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       auth: activeStreamsTokenProvider.createAuthCallback(),
       remoteCursorStore,
       snapshotCodec: streamsSnapshotCodec,
+      // Keep the complete snapshot across a reconnect in the same workspace.
+      metaFetch: useMetaDownloadIdleTimeout
+        ? (workspaceMetaFetch ??= createWorkspaceMetaFetch())
+        : undefined,
       baseUrl: streamsBaseUrl,
       shardUrls: getLoroStreamsShardUrls(
         streamsBaseUrl,
@@ -3076,15 +3119,18 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       console.info('createWorkspaceRuntime: waiting for repo meta room first remote sync', {
         workspaceId,
         status: currentMetaSub.status,
-        timeoutMs: META_FIRST_SYNC_TIMEOUT_MS,
+        ...(useMetaDownloadIdleTimeout
+          ? { downloadIdleTimeoutMs: META_FIRST_SYNC_TIMEOUT_MS }
+          : { timeoutMs: META_FIRST_SYNC_TIMEOUT_MS }),
       });
-      void firstSyncPromise
+      const observeFirstSync = firstSyncPromise
         .then(() => {
           if (disposePromise || metaSub !== currentMetaAggregate) {
             return;
           }
           initialMetaSyncCompleted = true;
           initialMetaSyncFailed = false;
+          resetMetaSyncBytes();
           currentMetaTracker.markFirstSynced();
           clearMetaRemoteCursorBypass();
           // Claim the single-outcome slot on success so a later transient
@@ -3132,6 +3178,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           void invalidateMetaRemoteCursor(failureMessage, error);
           notifyConnectionStateInputsChanged();
         });
+
+      if (useMetaDownloadIdleTimeout) {
+        return observeFirstSync;
+      }
 
       // Liveness invariant: meta room remote sync must either complete or enter
       // a reconnectable state within a bounded time. The local task list may be

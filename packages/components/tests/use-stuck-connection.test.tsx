@@ -8,6 +8,7 @@ import { Provider, createStore } from 'jotai';
 import {
   browserOnlineAtom,
   lodyControlConnectionStateAtom,
+  workspaceMetaSyncBytesAtom,
   type LodyControlConnectionState,
 } from '../src/atoms/control-connection';
 import { authTokenAtom } from '../src/atoms/runtime';
@@ -79,6 +80,21 @@ describe('useStuckConnectionHint', () => {
     advance(STUCK_CONNECTION_HINT_DELAY_MS - 1);
     expect(latest.stuck).toBe(false);
 
+    advance(1);
+    expect(latest.stuck).toBe(true);
+  });
+
+  it('waits a full hint delay after the last visible metadata download progress', () => {
+    mount();
+    const interval = STUCK_CONNECTION_HINT_DELAY_MS - 1;
+    advance(interval);
+    act(() => store.set(workspaceMetaSyncBytesAtom, 8_000_000));
+    advance(interval);
+    expect(latest.stuck).toBe(false);
+
+    act(() => store.set(workspaceMetaSyncBytesAtom, 16_000_000));
+    advance(interval);
+    expect(latest.stuck).toBe(false);
     advance(1);
     expect(latest.stuck).toBe(true);
   });
