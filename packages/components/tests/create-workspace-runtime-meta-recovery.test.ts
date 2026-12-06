@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
   const flush = vi.fn(async () => {});
   const destroy = vi.fn(async () => {});
   const reconnect = vi.fn(async () => {});
+  const sync = vi.fn(async () => ({ outcome: 'synced' }));
   const listDoc = vi.fn(async () => []);
   const watch = vi.fn(() => ({ unsubscribe: vi.fn() }));
   const joinMetaRoom = vi.fn();
@@ -47,6 +48,7 @@ const mocks = vi.hoisted(() => {
     flush,
     destroy,
     reconnect,
+    sync,
     listDoc,
     watch,
     joinMetaRoom,
@@ -164,6 +166,7 @@ vi.mock('loro-repo', () => ({
       flush: mocks.flush,
       destroy: mocks.destroy,
       reconnect: mocks.reconnect,
+      sync: mocks.sync,
       listDoc: mocks.listDoc,
       watch: mocks.watch,
     })),
@@ -329,6 +332,7 @@ describe('createWorkspaceRuntime meta recovery lifecycle', () => {
     mocks.flush.mockClear();
     mocks.destroy.mockClear();
     mocks.reconnect.mockClear();
+    mocks.sync.mockClear();
     mocks.listDoc.mockClear();
     mocks.watch.mockClear();
     mocks.joinMetaRoom.mockReset();
@@ -710,6 +714,90 @@ describe('createWorkspaceRuntime meta recovery lifecycle', () => {
     expect(mocks.presenceStop).toHaveBeenCalledTimes(presenceStopCallsAfterInitialAttach);
     expectNoPresenceStopAfterStart();
 
+    await runtime.dispose();
+  });
+
+  it('bounds a blocked Web metadata flush after download and rejects late persistence completion', async () => {
+    const firstSync = Promise.withResolvers<void>();
+    const blockedFlush = Promise.withResolvers<void>();
+    mocks.flush.mockImplementationOnce(() => blockedFlush.promise);
+    mocks.joinMetaRoom
+      .mockResolvedValueOnce(createMetaSub(firstSync.promise))
+      .mockResolvedValueOnce(createMetaSub(Promise.resolve()));
+    let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                body = controller;
+              },
+            })
+          )
+      )
+    );
+
+    const runtime = await createWorkspaceRuntime({
+      workspaceSlug: 'workspace',
+      workspaceId: 'workspace-1' as WorkspaceId,
+      apiBaseUrl: 'https://api.example.test',
+      token: 'auth-token',
+      selfHostedStreams: { baseUrl: 'https://control.example.test', token: 'fixture-token' },
+    });
+
+    const options = mocks.streamsTransportConstructors.mock.calls[0]?.[0];
+    const response: Response = await options.metaFetch(
+      'https://control.example.test/ds/lody/workspace-1%3Ameta/bootstrap'
+    );
+    const bytes = response.arrayBuffer();
+    await vi.advanceTimersByTimeAsync(80_000);
+    body?.enqueue(new Uint8Array(4096));
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(mocks.sync).not.toHaveBeenCalled();
+    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(1);
+    body?.close();
+    await bytes;
+
+    const persist: Promise<void> = options.onPersistMeta();
+    const lateRejected = expect(persist).rejects.toThrow('processing progress');
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_001);
+    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(2);
+    expect(mocks.remoteCursorDelete).not.toHaveBeenCalled();
+
+    blockedFlush.resolve();
+    await lateRejected;
+    firstSync.resolve();
+    await runtime.dispose();
+  });
+
+  it('discards the Web metadata cursor after three failed joins without new bytes', async () => {
+    const firstSyncs = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    for (const firstSync of firstSyncs) {
+      mocks.joinMetaRoom.mockResolvedValueOnce(createMetaSub(firstSync.promise));
+    }
+    mocks.joinMetaRoom.mockResolvedValueOnce(createMetaSub(Promise.resolve()));
+
+    const runtime = await createWorkspaceRuntime({
+      workspaceSlug: 'workspace',
+      workspaceId: 'workspace-1' as WorkspaceId,
+      apiBaseUrl: 'https://api.example.test',
+      token: 'auth-token',
+      selfHostedStreams: { baseUrl: 'https://control.example.test', token: 'fixture-token' },
+    });
+
+    for (const [index, firstSync] of firstSyncs.entries()) {
+      firstSync.reject(new Error('Failed to join meta room: unknown'));
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(index + 2);
+      expect(mocks.remoteCursorDelete).toHaveBeenCalledTimes(index === 2 ? 1 : 0);
+    }
+    expect(mocks.remoteCursorDelete).toHaveBeenCalledWith(
+      'https://control.example.test/ds/lody/workspace-1%3Ameta'
+    );
     await runtime.dispose();
   });
 
