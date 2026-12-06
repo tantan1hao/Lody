@@ -1,3 +1,5 @@
+import { runningProjectTasks, type BrainLive } from './brain-live';
+import type { BrainTask } from './brain-tasks';
 import type { ReactNode } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -19,6 +21,7 @@ const blockedStatuses = new Set([
 type SummaryProject = {
   project: string;
   flat: CardItem[];
+  hasCards?: boolean;
   latest: number;
   hold?: WfHoldInfo;
 };
@@ -63,6 +66,7 @@ export function JiangongBoardSummary({
   onProject,
   onAttention,
   onSession,
+  brainOwners,
 }: {
   groups: SummaryProject[];
   attention: ReadonlySet<string>;
@@ -76,6 +80,7 @@ export function JiangongBoardSummary({
   onProject: (project: string) => void;
   onAttention: () => void;
   onSession: (sessionId: string) => void;
+  brainOwners?: { tasks: readonly BrainTask[]; live: BrainLive; open: (task: BrainTask) => void };
 }) {
   const { t } = useTranslation();
   const nowSec = now.getTime() / 1000;
@@ -159,8 +164,19 @@ export function JiangongBoardSummary({
           (card) => card.card === receiptCardId || card.main.wf.of === receiptCardId
         )
       : [];
+    const archivedIds = new Set(
+      group.flat.flatMap(({ main, others }) =>
+        [main, ...others].filter(({ session }) => session.isArchived).map(({ session }) => session.id)
+      )
+    );
+    const brainOwner = brainOwners
+      ? runningProjectTasks(brainOwners.tasks, brainOwners.live, group.project)[0]
+      : undefined;
+    const hasCards = group.hasCards ?? group.flat.length > 0;
     return {
-      ownerSession: findWfOwnerSession(group.flat),
+      onOpenBrainOwner: brainOwner && brainOwners ? () => brainOwners.open(brainOwner) : undefined,
+      ownerReason: t(hasCards ? 'jiangong.ownerArchived' : 'jiangong.ownerNoWork'),
+      ownerSession: findWfOwnerSession(group.flat, archivedIds),
       receiptOwnerSession: findWfOwnerSession(receiptCards),
       project: group.project,
       latest: Math.max(group.latest, group.hold?.at ?? 0),
@@ -245,7 +261,7 @@ export function JiangongBoardSummary({
               data-jg-project={row.project}
               aria-expanded={false}
               onClick={() => onProject(row.project)}
-              className="grid min-h-14 min-w-0 flex-1 grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-2 text-left hover:bg-hover sm:grid-cols-[7rem_minmax(0,1fr)_5rem_6rem_auto] sm:gap-x-3"
+              className="grid min-h-14 min-w-0 flex-1 grid-cols-[minmax(0,auto)_auto_minmax(0,1fr)_auto] items-center gap-x-2 px-3 py-2 text-left hover:bg-hover sm:grid-cols-[7rem_minmax(0,1fr)_5rem_6rem_auto] sm:gap-x-3"
             >
               <span className="col-start-1 row-start-1 truncate text-sm font-semibold">
                 {row.project}
@@ -284,7 +300,12 @@ export function JiangongBoardSummary({
                 className="col-start-4 row-span-2 row-start-1 size-4 text-muted-foreground sm:col-start-5 sm:row-span-1"
               />
             </button>
-            <TalkToOwnerButton sessionId={row.ownerSession} onOpen={onSession} />
+            <TalkToOwnerButton
+              sessionId={row.ownerSession}
+              onOpen={onSession}
+              onOpenTask={row.onOpenBrainOwner}
+              unavailableReason={row.ownerReason}
+            />
             {row.link ? (
               <div className="flex shrink-0 flex-col items-stretch border-l border-border/60 sm:flex-row">
                 <a

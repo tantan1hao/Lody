@@ -291,7 +291,8 @@ describe('supervisor board summary counts', () => {
         project: 'verify',
         flat: oldCards.map((wf, index) => ({
           card: wf.card,
-          main: { wf },
+          main: { wf, session: { id: `wf-card-${index}`, isArchived: false } },
+          others: [],
           running: wf.status === 'running',
           updatedAt: wf.updatedAt ?? 0,
           sessionIds: [`wf-card-${index}`],

@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { Brain, ChevronDown, ChevronRight } from 'lucide-react';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { cn } from '@/lib/utils';
+import { getMachineRoomId, type MachineId } from '@lody/shared';
+import { useBrainTaskDetails } from './brain-task-detail';
 import { TONE_STYLE, type Tone } from './jiangong-view';
 import { brainLedgerStaleDays, brainTaskIsArchived, countBrainTasks, fmtBrainTime, pickBrainTasks, type BrainTask, type BrainTasksBoard } from './brain-tasks';
 
@@ -23,22 +25,28 @@ function useMinuteNow(): Date {
   return now;
 }
 
-export function BrainTaskCard({ task, now, compact }: { task: BrainTask; now: Date; compact?: boolean }) {
+export function BrainTaskCard({ task, now, compact, onOpen, firstRunning }: { task: BrainTask; now: Date; compact?: boolean; onOpen?: (task: BrainTask) => void; firstRunning?: boolean }) {
   const digest = task.kind === 'digest';
   const tone = TONE_STYLE[digest ? 'off' : toneOfBrain(task.status)];
   const when = fmtBrainTime(task.updatedAt ?? task.startedAt, now);
+  const Tag = onOpen ? 'button' : 'div';
   return (
-    <div
+    <Tag
+      type={onOpen ? 'button' : undefined}
+      onClick={onOpen ? () => onOpen(task) : undefined}
+      aria-haspopup={onOpen ? 'dialog' : undefined}
       data-brain-task={task.id}
+      data-brain-first-running={firstRunning || undefined}
       className={cn(
         'flex min-w-0 flex-col gap-1 rounded-lg border px-2.5 py-2',
         tone.card,
-        compact ? 'w-full' : 'w-[260px] shrink-0',
+        compact ? 'w-full' : 'w-full shrink-0 sm:w-[260px]',
+        onOpen && 'cursor-pointer text-left hover:border-primary/50',
         task.status === '已完成' && 'opacity-70'
       )}
       title={task.note ? `${task.title}\n${task.note}` : task.title}
     >
-      <div className="flex min-w-0 items-center gap-1.5">
+      <span className="flex min-w-0 items-center gap-1.5">
         <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium', tone.badge)}>
           {digest ? '每晚汇总' : task.status}
         </span>
@@ -51,18 +59,18 @@ export function BrainTaskCard({ task, now, compact }: { task: BrainTask; now: Da
             期限 {task.deadline}
           </span>
         ) : null}
-      </div>
-      {task.note ? <div className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{task.note}</div> : null}
+      </span>
+      {task.note ? <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{task.note}</span> : null}
       {task.product ? (
-        <div data-brain-product={task.id} className="truncate text-[11px] leading-snug text-muted-foreground">
+        <span data-brain-product={task.id} className="block truncate text-[11px] leading-snug text-muted-foreground">
           成品在哪：{task.product}
-        </div>
+        </span>
       ) : null}
-      <div className="flex items-center gap-1.5 text-[10.5px] tabular-nums text-muted-foreground">
+      <span className="flex items-center gap-1.5 text-[10.5px] tabular-nums text-muted-foreground">
         {task.owner ? <span className="truncate">{task.owner}</span> : null}
         {when ? <span className="ml-auto shrink-0">更新 {when}</span> : null}
-      </div>
-    </div>
+      </span>
+    </Tag>
   );
 }
 
@@ -76,18 +84,32 @@ export function BrainLane({ variant = 'board' }: { variant?: 'board' | 'panel' }
   const machines = useAtomValue(machineMetaCacheAtom);
   const data = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
   const now = useMinuteNow();
+  const details = useBrainTaskDetails(data, data?.machineId ? machines[getMachineRoomId(data.machineId as MachineId)] : undefined, now);
   if (!data) return null;
-  return <BrainLaneContent key={Boolean(brainLedgerStaleDays(data, now.getTime())).toString()} data={data} now={now} variant={variant} />;
+  return (
+    <>
+      <BrainLaneContent key={Boolean(brainLedgerStaleDays(data, now.getTime())).toString()} data={data} now={now} variant={variant} onOpen={details.open} />
+      {details.dialog}
+    </>
+  );
 }
 
 export function BrainLaneContent({
   data,
   now,
   variant,
-}: { data: BrainTasksBoard; now: Date; variant: 'board' | 'panel' }) {
+  onOpen,
+  focusRunning = false,
+}: {
+  data: BrainTasksBoard;
+  now: Date;
+  variant: 'board' | 'panel';
+  onOpen?: (task: BrainTask) => void;
+  focusRunning?: boolean;
+}) {
   const { t } = useTranslation();
   const staleDays = brainLedgerStaleDays(data, now.getTime());
-  const [open, setOpen] = useState(!staleDays);
+  const [open, setOpen] = useState(!staleDays || focusRunning);
   const [showDone, setShowDone] = useState(false);
   const tasks = data.tasks.filter((task) => !brainTaskIsArchived(task, now.getTime()));
   const digest = tasks.filter((task) => task.kind === 'digest');
@@ -96,6 +118,21 @@ export function BrainLaneContent({
   const active = rest.filter((t) => t.status !== '已完成');
   const done = rest.filter((t) => t.status === '已完成');
   const shown = showDone ? [...active, ...done, ...digest] : [...active, ...digest];
+  const firstRunningId = shown.find((task) => task.status === '进行中' && task.kind !== 'digest')?.id;
+  const listRef = useRef<HTMLDivElement>(null);
+  const jumped = useRef(false);
+  useEffect(() => {
+    if (!focusRunning) {
+      jumped.current = false;
+      return;
+    }
+    if (jumped.current || !firstRunningId) return;
+    const card = listRef.current?.querySelector('[data-brain-first-running]');
+    if (card) {
+      card.scrollIntoView({ block: 'center', inline: 'nearest' });
+      jumped.current = true;
+    }
+  }, [focusRunning, firstRunningId]);
   const panel = variant === 'panel';
   const syncedAt = fmtBrainTime(data.updatedAt, now);
 
@@ -143,6 +180,7 @@ export function BrainLaneContent({
           </div>
         ) : (
           <div
+            ref={listRef}
             data-brain-lane-list
             className={cn(
               'pt-2',
@@ -152,7 +190,7 @@ export function BrainLaneContent({
             )}
           >
             {shown.map((t) => (
-              <BrainTaskCard key={t.id} task={t} now={now} compact={panel} />
+              <BrainTaskCard key={t.id} task={t} now={now} compact={panel} onOpen={onOpen} firstRunning={t.id === firstRunningId} />
             ))}
           </div>
         )
