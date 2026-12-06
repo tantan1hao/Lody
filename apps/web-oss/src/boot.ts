@@ -1,6 +1,29 @@
 import { renderBootFailure } from '../../../packages/components/src/lib/boot-failure';
+import { DOWNLOAD_RETRY_KEY } from './lib/boot-download-retry-key';
 
 const TIMEOUT_MS = 20_000;
+const DOWNLOAD_RETRY_DELAYS_MS = [350, 1000];
+
+function reserveDownloadRetry(): number | undefined {
+  try {
+    const retries = Number(sessionStorage.getItem(DOWNLOAD_RETRY_KEY) ?? 0);
+    const delay = DOWNLOAD_RETRY_DELAYS_MS[retries];
+    if (delay === undefined) return;
+    sessionStorage.setItem(DOWNLOAD_RETRY_KEY, String(retries + 1));
+    return delay;
+  } catch {
+    // Do not reload when the retry count cannot survive navigation.
+    return undefined;
+  }
+}
+
+function clearDownloadRetries(): void {
+  try {
+    sessionStorage.removeItem(DOWNLOAD_RETRY_KEY);
+  } catch {
+    // Storage may be unavailable even though the app can start.
+  }
+}
 
 declare global {
   var __lodyStartupWasm: Map<string, Promise<ArrayBuffer>> | undefined;
@@ -103,6 +126,7 @@ async function boot(root: HTMLElement): Promise<void> {
     stopped = true;
     window.clearTimeout(timer);
     abort.abort();
+    clearDownloadRetries();
     renderBootFailure(root, error ?? message, {
       message: `${message}，已下载 ${downloaded} 字节，已等 ${Math.floor((Date.now() - started) / 1000)} 秒`,
       labels: {
@@ -116,6 +140,20 @@ async function boot(root: HTMLElement): Promise<void> {
         reloading: '正在重新加载…',
       },
     });
+  }
+
+  function reloadWhenOnline(): void {
+    if (stopped) return;
+    if (!navigator.onLine) {
+      if (status) status.textContent = '应用资源下载中断，正在等待网络恢复…';
+      window.addEventListener('online', reloadWhenOnline, { once: true, signal: abort.signal });
+      return;
+    }
+    stopped = true;
+    window.clearTimeout(timer);
+    abort.abort();
+    // Reload the module graph. The inline bootstrap gives the entry a fresh URL.
+    location.reload();
   }
 
   async function start(): Promise<void> {
@@ -172,9 +210,19 @@ async function boot(root: HTMLElement): Promise<void> {
   try {
     await start();
     window.clearTimeout(timer);
+    if (!stopped) clearDownloadRetries();
   } catch (error) {
     if (stopped) return;
-    if (startup.stage !== 'start' && !navigator.onLine) {
+    if (startup.stage === 'download') {
+      const delay = reserveDownloadRetry();
+      if (delay !== undefined) {
+        interrupted = error;
+        armWatchdog();
+        window.setTimeout(reloadWhenOnline, delay);
+        return;
+      }
+    }
+    if (startup.stage === 'session' && !navigator.onLine) {
       interrupted = error;
       return;
     }
@@ -182,8 +230,10 @@ async function boot(root: HTMLElement): Promise<void> {
   }
 }
 
-// Rollup also reuses this module's preload helper from application chunks.
-if (import.meta.env.DEV || new URL(import.meta.url).pathname === location.pathname) {
+// Start from the inline document or the dev entry in index.html. Rollup also
+// imports a copy of this module for its preload helper, even in non-production builds.
+const bootPath = new URL(import.meta.url).pathname;
+if (bootPath === location.pathname || bootPath === '/src/boot.ts') {
   const root = document.getElementById('root');
   if (root) void boot(root);
 }

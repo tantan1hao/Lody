@@ -183,8 +183,13 @@ export async function withColdStartFixture({ dist }, drive) {
   }
 }
 
-export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
-  return withColdStartFixture({ dist }, async (origin) => {
+export async function assertColdStartSessionSubscription({ dist, bootAssets, entry, screenshot }) {
+  return withColdStartFixture({ dist }, async (fixtureOrigin) => {
+    const origin = 'https://lody-oss.test';
+    const slug = 'hosted-fixture';
+    const configPath = '/.well-known/lody-oss.json';
+    let entryServed = false;
+    let configRequestedBeforeEntry = false;
     const browser = await chromium.launch({ headless: true });
     try {
       const context = await browser.newContext({
@@ -194,9 +199,29 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
         hasTouch: true,
         serviceWorkers: 'block',
       });
-      await context.route('**/*', (route) =>
-        new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
-      );
+      assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
+      // Keep a production-shaped HTTPS origin in the browser and use only the
+      // isolated fixture for its responses. There is no local board to fall back to.
+      await context.route('**/*', async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === '/.well-known/lody-board.json') return route.fulfill({ status: 404 });
+        // The HTTP relay buffers responses. Leave live subscriptions pending;
+        // bootstrap and session history still read from the real Streams server.
+        if (url.searchParams.get('live') === 'sse') return;
+        if (url.pathname === configPath && !entryServed) configRequestedBeforeEntry = true;
+        const response = await route.fetch({
+          url: new URL(url.pathname + url.search, fixtureOrigin).href,
+          maxRedirects: 0,
+        });
+        if (url.pathname === entry) entryServed = true;
+        if (url.pathname !== configPath) return route.fulfill({ response });
+        assert.equal(response.status(), 200);
+        const config = await response.json();
+        config.controlOrigin = origin;
+        config.workspace.slug = slug;
+        return route.fulfill({ response, json: config });
+      });
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
       await cdp.send('Network.enable');
@@ -229,9 +254,16 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
         timeout: 20_000,
       });
       await Promise.all([page.goto(origin), firstMetaSync]);
+      await expect(page).toHaveURL(`${origin}/${slug}/chat`);
       for (const task of homeTasks) {
         await expect(page.locator(`[data-home-glance-row="${task.id}"]`)).toContainText(task.title);
       }
+      if (screenshot) await page.screenshot({ path: screenshot });
+      assert.equal(
+        configRequestedBeforeEntry,
+        false,
+        'only the app should request workspace configuration'
+      );
       for (const path of bootAssets) {
         assert.equal(assetRequests.get(path), 1, `${path} must load once with HTTP cache disabled`);
       }
@@ -253,7 +285,7 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
       assert.deepEqual(sidebarRequests, [], 'sidebar requested session streams before an open');
 
       const streamId = sessionStreamId(mainBrain.id);
-      const sessionUrl = `${origin}/local/sessions/${mainBrain.id}`;
+      const sessionUrl = `${origin}/${slug}/sessions/${mainBrain.id}`;
       const history = page.getByText(mainBrain.text, { exact: true });
       try {
         await mainBrainRow.click();
@@ -277,6 +309,7 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
         [streamId]
       );
       return {
+        configRequestedBeforeEntry,
         homeRequests: homeRequests.length,
         sidebarRequests: sidebarRequests.length,
         openedRequests: requestedStreams,

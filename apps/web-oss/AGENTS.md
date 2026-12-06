@@ -22,10 +22,21 @@ and keep `gzip_static on`. Avoid on-the-fly gzip for wasm.
 The tiny boot module is inlined with its CSP hash so it can report failures
 before any application module downloads. Feed both `/` and `/login` the built
 HTML and expose `/session/status` through the same session gate as the Streams API.
+Only the HTML's boot entry starts the watchdog. The emitted copy that Rollup
+uses as a preload helper must stay inert under every `NODE_ENV`.
+
+Startup asset failures get at most two automatic document reloads per boot,
+tracked in session storage. A same-document import can reuse Safari's failed
+module entry, and a reload can reuse the failed URL. The final retry uses a
+fresh entry URL for preload, dynamic import, and imports from lazy chunks.
+The idle watchdog still reports stalled downloads, and the boot
+failure screen resets the retry budget for the user's next attempt.
 Start the entry module and both WASM downloads after session validation. The
 WASM loaders consume the bytes already read by boot. JS and CSS use native
 loading. Startup must stay within budget with HTTP cache reuse disabled.
 On the authenticated mobile home route, start loading the board after session
-validation alongside the entry and WASM. The cold browser check waits for the
-home navigation and task overview, budgets all HTTP requests and encoded
-response bytes up to that point, and rejects chunks for unopened features.
+validation alongside the entry and WASM. The self-hosted platform provider
+owns the workspace configuration fetch. The cold hosted browser check opens
+the workspace on an HTTPS origin with empty site storage, then opens a session.
+The slow-network fixture budgets HTTP requests and encoded response bytes up to
+the home task overview and rejects chunks for unopened features.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import {
   assertColdStartSessionSubscription,
   measureColdStartFixture,
 } from './cold-start-session-browser.mjs';
+import { assertPartialEntryRecovery, webKitExecutable } from './cold-start-webkit-browser.mjs';
 
 const dist = process.env.LODY_COLD_START_DIST ?? fileURLToPath(new URL('./dist', import.meta.url));
 const html = await readFile(resolve(dist, 'index.html'), 'utf8');
@@ -87,11 +89,22 @@ test('preloaded assets fit the release transfer budget with deployable gzip side
   assert.ok(transferred <= transferBudget);
 });
 
-test('home downloads startup assets once and the sidebar opens session streams only on click', async (context) => {
-  const { homeRequests, sidebarRequests, streamResponses, visibleHistory } =
-    await assertColdStartSessionSubscription({ dist, bootAssets });
+test('a new device opens the hosted workspace and reads session history on click', async (context) => {
+  const scratch = process.env.FLOW_SCRATCH;
+  const {
+    configRequestedBeforeEntry,
+    homeRequests,
+    sidebarRequests,
+    streamResponses,
+    visibleHistory,
+  } = await assertColdStartSessionSubscription({
+    dist,
+    bootAssets,
+    entry,
+    screenshot: scratch && resolve(scratch, 'cold-hosted-workspace.png'),
+  });
   context.diagnostic(
-    `home s: requests ${homeRequests}, sidebar ${sidebarRequests}; ` +
+    `config requested before app entry: ${configRequestedBeforeEntry}; session requests on home: ${homeRequests}, sidebar: ${sidebarRequests}; ` +
       `opened stream responses ${JSON.stringify(streamResponses)}; visible history: ${visibleHistory}`
   );
 });
@@ -127,6 +140,40 @@ test('cold phone home fits the time, transfer and request budgets before opening
     'board, entry and both WASM downloads must overlap'
   );
 });
+
+test('the entry retry bypasses a URL that stays unusable after a mid-download reset', async (t) => {
+  const scratch = process.env.FLOW_SCRATCH;
+  t.diagnostic(
+    JSON.stringify(
+      await assertPartialEntryRecovery({
+        dist,
+        log: scratch && resolve(scratch, 'cached-entry-rst.jsonl'),
+        emulateCachedFailure: true,
+      })
+    )
+  );
+});
+
+test(
+  'WebKit reaches home after an entry download is reset midway',
+  {
+    skip:
+      !existsSync(webKitExecutable) && process.env.LODY_REQUIRE_WEBKIT !== '1'
+        ? 'Playwright WebKit is not installed'
+        : false,
+  },
+  async (t) => {
+    const scratch = process.env.FLOW_SCRATCH;
+    t.diagnostic(
+      JSON.stringify(
+        await assertPartialEntryRecovery({
+          dist,
+          log: scratch && resolve(scratch, 'webkit-entry-rst.jsonl'),
+        })
+      )
+    );
+  }
+);
 
 test('inline watchdog allows 60 seconds of progress and fails after 20 seconds idle', async (t) => {
   const wasmAssets = bootAssets.filter((url) => url.endsWith('.wasm'));
