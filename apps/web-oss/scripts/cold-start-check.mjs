@@ -8,22 +8,37 @@ const viewport = { width: 390, height: 844 };
 const latencyMs = 100;
 const downloadBytesPerSecond = 190_000;
 const budgetMs = 20_000;
-const budgetBytes = (downloadBytesPerSecond * budgetMs) / 1000;
+const budgetBytes = 3_000_000;
+const budgetRequests = 110;
+const deferredAsset =
+  /^\/assets\/(?:agent-role-editor-dialog|chat-composer|chat-landing-view|desktop-run-config-menu|mobile-inline-picker|mobile-new-chat-sheet|session-chat-input-area|session-usage-popover|session-detail|use-composer-cycle-commands|terminal-dock|visual-annotation-comments-overlay|mermaid)-/i;
 const observationTimeoutMs = 45_000;
 
 function observeTransfers(cdp) {
   let documentRequest;
   const transfers = new Map();
-  cdp.on('Network.requestWillBeSent', ({ requestId, request, type, timestamp, wallTime }) => {
-    if (!documentRequest && type === 'Document') documentRequest = { timestamp, wallTime };
-    if (!/^https?:/.test(request.url)) return;
-    transfers.set(requestId, {
-      path: new URL(request.url).pathname,
-      timestamp,
-      chunks: [],
-      arrived: 0,
-    });
-  });
+  const redirected = [];
+  cdp.on(
+    'Network.requestWillBeSent',
+    ({ requestId, request, type, timestamp, wallTime, redirectResponse }) => {
+      if (!documentRequest && type === 'Document') documentRequest = { timestamp, wallTime };
+      if (!/^https?:/.test(request.url)) return;
+      const previous = transfers.get(requestId);
+      if (previous && redirectResponse) {
+        previous.status = redirectResponse.status;
+        previous.finished = timestamp;
+        const remainder = redirectResponse.encodedDataLength - previous.arrived;
+        if (remainder > 0) previous.chunks.push([timestamp, remainder]);
+        redirected.push(previous);
+      }
+      transfers.set(requestId, {
+        path: new URL(request.url).pathname,
+        timestamp,
+        chunks: [],
+        arrived: 0,
+      });
+    }
+  );
   cdp.on('Network.responseReceived', ({ requestId, response, timestamp }) => {
     const transfer = transfers.get(requestId);
     if (!transfer) return;
@@ -56,7 +71,7 @@ function observeTransfers(cdp) {
   return (wallMs) => {
     if (!documentRequest) return [];
     const cutoff = documentRequest.timestamp + wallMs / 1000 - documentRequest.wallTime;
-    return [...transfers.values()]
+    return [...redirected, ...transfers.values()]
       .filter((transfer) => transfer.timestamp <= cutoff)
       .map(({ path, status, encoding, error, timestamp, chunks, finished }) => ({
         path,
@@ -134,13 +149,19 @@ async function measure(url) {
             : visible(root?.querySelector('[data-home-glance-empty]'))
               ? 'empty-board'
               : undefined;
+          const visibleTabs = Array.from(root?.querySelectorAll('[role="tab"]') ?? [])
+            .filter(visible)
+            .map((tab) => tab.textContent.trim());
+          const homeNavigation =
+            visibleTabs.some((label) => /^(Home|首页)$/.test(label)) &&
+            visibleTabs.some((label) => /^(Chat|对话)$/.test(label));
           const login = root?.querySelector('input[type="password"]');
           const type =
             visible(failure) && /启动失败|Boot failed/.test(failure.innerText)
               ? 'boot-failed'
               : visible(login)
                 ? 'login-required'
-                : home
+                : home && homeNavigation
                   ? 'home-content'
                   : undefined;
           return (
@@ -161,6 +182,9 @@ async function measure(url) {
       navigationError = error.name;
     }
     const transfers = transfersAt(firstScreen?.wallMs ?? Date.now());
+    const unexpectedRequests = transfers
+      .filter(({ path }) => deferredAsset.test(path))
+      .map(({ path }) => path);
     const screenshot = process.env.LODY_COLD_START_SCREENSHOT;
     if (screenshot) await page.screenshot({ path: screenshot, timeout: 5000 });
     const result = {
@@ -170,10 +194,13 @@ async function measure(url) {
       downloadBytesPerSecond,
       budgetMs,
       budgetBytes,
+      budgetRequests,
       homeContentMs: firstScreen?.type === 'home-content' ? firstScreen.timeMs : null,
       home: firstScreen?.home,
       observedAtMs: firstScreen?.timeMs ?? null,
       downloadedBytes: transfers.reduce((sum, transfer) => sum + transfer.bytes, 0),
+      requestCount: transfers.length,
+      unexpectedRequests,
       detail: firstScreen?.detail,
       navigationError,
       pageErrors,
@@ -183,7 +210,9 @@ async function measure(url) {
     if (
       result.homeContentMs === null ||
       result.homeContentMs > budgetMs ||
-      result.downloadedBytes > budgetBytes
+      result.downloadedBytes > budgetBytes ||
+      result.requestCount > budgetRequests ||
+      result.unexpectedRequests.length > 0
     ) {
       process.exitCode = 1;
     }

@@ -31,7 +31,9 @@ function showLogin(root: HTMLElement): void {
     button.disabled = true;
     const data = new FormData(form);
     try {
-      const credentials = new TextEncoder().encode(`${data.get('username')}:${data.get('password')}`);
+      const credentials = new TextEncoder().encode(
+        `${data.get('username')}:${data.get('password')}`
+      );
       const response = await fetch('/session', {
         credentials: 'include',
         redirect: 'error',
@@ -138,6 +140,14 @@ async function boot(root: HTMLElement): Promise<void> {
 
     startup.stage = 'download';
     progress();
+    if (location.pathname === '/' || location.pathname.endsWith('/chat')) {
+      globalThis.__lodyStartupBoard = fetch('/.well-known/lody-board.json', {
+        cache: 'no-store',
+        signal: abort.signal,
+      })
+        .then((response) => (response.ok ? response.json() : null))
+        .catch(() => null);
+    }
     const assets = document.querySelector<HTMLTemplateElement>('#boot-assets');
     const wasm = new Map<string, Promise<ArrayBuffer>>();
     if (assets) {

@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { assertColdStartSessionSubscription } from './cold-start-session-browser.mjs';
+import {
+  assertColdStartSessionSubscription,
+  measureColdStartFixture,
+} from './cold-start-session-browser.mjs';
 
 const dist = process.env.LODY_COLD_START_DIST ?? fileURLToPath(new URL('./dist', import.meta.url));
 const html = await readFile(resolve(dist, 'index.html'), 'utf8');
@@ -90,6 +93,38 @@ test('home downloads startup assets once and the sidebar opens session streams o
   context.diagnostic(
     `home s: requests ${homeRequests}, sidebar ${sidebarRequests}; ` +
       `opened stream responses ${JSON.stringify(streamResponses)}; visible history: ${visibleHistory}`
+  );
+});
+
+test('cold phone home fits the time, transfer and request budgets before opening any editor', async (t) => {
+  const scratch = process.env.FLOW_SCRATCH;
+  const { code, result } = await measureColdStartFixture({
+    dist,
+    screenshot: scratch && resolve(scratch, 'cold-home-budget.png'),
+  });
+  const { transfers, ...summary } = result;
+  t.diagnostic(JSON.stringify(summary));
+  if (scratch) {
+    await writeFile(
+      resolve(scratch, 'home-transfer-budget.json'),
+      JSON.stringify(result, null, 2) + '\n'
+    );
+  }
+  assert.equal(code, 0, 'the cold browser release check must pass');
+  assert.equal(result.home, 'task-rows');
+  const board = transfers.filter(({ path }) => path === '/.well-known/lody-board.json');
+  assert.equal(board.length, 1, 'home only requests the board once');
+  assert.equal(board[0].status, 200);
+  const primary = transfers.filter(
+    ({ path, bytes }) =>
+      bytes > 0 && (path === entry || /\/(?:loro|flock)_wasm_bg-.*\.wasm$/.test(path))
+  );
+  assert.equal(primary.length, 3);
+  assert.ok(primary.every(({ status, encoding }) => status === 200 && encoding === 'gzip'));
+  const firstFinish = Math.min(...primary.map(({ endMs }) => endMs));
+  assert.ok(
+    Math.max(...primary.map(({ startMs }) => startMs), board[0].startMs) < firstFinish,
+    'board, entry and both WASM downloads must overlap'
   );
 });
 

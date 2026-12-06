@@ -36,7 +36,33 @@ export const localFullCcRulingsAtom = atom<Readonly<Record<string, string | null
  */
 type LocalWfBoard = NonNullable<LocalBoardFile['wfBoard']>;
 
+declare global {
+  var __lodyStartupBoard: Promise<unknown> | undefined;
+}
+
 let loadedBoard: LocalWfBoard | null = null;
+let boardRequest: Promise<LocalWfBoard | null> | undefined;
+
+function readLocalBoard(): Promise<LocalWfBoard | null> {
+  if (boardRequest) return boardRequest;
+  const startupBoard = globalThis.__lodyStartupBoard;
+  globalThis.__lodyStartupBoard = undefined;
+  boardRequest = (
+    startupBoard ??
+    fetch(LOCAL_FULL_BOARD_URL, { cache: 'no-store' }).then((response) =>
+      response.ok ? response.json() : null
+    )
+  )
+    .then((value: unknown) => {
+      const board = (value as LocalBoardFile | null)?.wfBoard;
+      return board && typeof board === 'object' ? board : null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      boardRequest = undefined;
+    });
+  return boardRequest;
+}
 
 function machineHasBoard(machines: Record<string, MachineMeta>): boolean {
   const current = machines[getMachineRoomId(LOCAL_FULL_MACHINE_ID)] as
@@ -155,14 +181,10 @@ export function useLocalFullBoard(): void {
 
   useEffect(() => {
     let cancelled = false;
-    void fetch(LOCAL_FULL_BOARD_URL, { cache: 'no-store' })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return (await response.json()) as LocalBoardFile;
-      })
-      .then((body) => {
-        if (cancelled || !body?.wfBoard || typeof body.wfBoard !== 'object') return;
-        loadedBoard = materializeBoard(body.wfBoard);
+    void readLocalBoard()
+      .then((board) => {
+        if (cancelled || !board) return;
+        loadedBoard = materializeBoard(board);
         publish(loadedBoard);
       })
       .catch(() => undefined);
@@ -177,7 +199,10 @@ export function useLocalFullBoard(): void {
   }, [boardReady, brainReady, seedsReady, setMachines, setRulings, setSessions, userId]);
 }
 
-function boardSeedsReady(sessions: Record<string, SessionMeta>, board: LocalWfBoard | null): boolean {
+function boardSeedsReady(
+  sessions: Record<string, SessionMeta>,
+  board: LocalWfBoard | null
+): boolean {
   if (!board?.seedSessions || !Array.isArray(board.cards)) return true;
   return board.cards.every((entry) => {
     if (!entry || typeof entry !== 'object') return true;

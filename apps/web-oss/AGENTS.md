@@ -25,3 +25,7 @@ HTML and expose `/session/status` through the same session gate as the Streams A
 Start the entry module and both WASM downloads after session validation. The
 WASM loaders consume the bytes already read by boot. JS and CSS use native
 loading. Startup must stay within budget with HTTP cache reuse disabled.
+On the authenticated mobile home route, start loading the board after session
+validation alongside the entry and WASM. The cold browser check waits for the
+home navigation and task overview, budgets all HTTP requests and encoded
+response bytes up to that point, and rejects chunks for unopened features.

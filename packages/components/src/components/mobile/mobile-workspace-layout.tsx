@@ -9,7 +9,7 @@ import { MobileConnectionStatus } from './mobile-connection-status';
 import { watchMobileGlassMode } from './mobile-glass';
 import { ErrorBoundary } from '../error-boundary';
 import { MobileSidebarDrawer } from './mobile-sidebar-drawer';
-import { TerminalDockHost } from '../terminal-dock-host';
+import { isElectronRenderer } from '@/lib/electron';
 import {
   getMobileMainLayoutContentClassName,
   getMobileMainLayoutRootClassName,
@@ -25,6 +25,9 @@ const MobileWorkspaceStack = lazy(() =>
 );
 const LoroAppSidebar = lazy(() =>
   import('../loro-app-sidebar').then((module) => ({ default: module.LoroAppSidebar }))
+);
+const TerminalDockHost = lazy(() =>
+  import('../terminal-dock-host').then((module) => ({ default: module.TerminalDockHost }))
 );
 
 /* The legacy `MobileBottomNavigation` (chat / archive / settings / more)
@@ -119,7 +122,11 @@ export function MobileWorkspaceLayout({
             {children}
           </ErrorBoundary>
         </div>
-        <TerminalDockHost />
+        {isElectronRenderer() ? (
+          <Suspense fallback={null}>
+            <TerminalDockHost />
+          </Suspense>
+        ) : null}
         {/* The home header has its own pill; the session view gets this one. */}
         {onSessionRoute ? (
           <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 flex justify-center px-16">

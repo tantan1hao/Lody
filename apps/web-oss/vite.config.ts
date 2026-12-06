@@ -22,6 +22,11 @@ import { defineBuildInfo, getBuildInfo } from '../../packages/components/vite-bu
 
 const buildInfo = getBuildInfo();
 
+// Icons shared by the workspace shell, home and sidebar are small enough to
+// travel together when HTTP cache is disabled.
+const workspaceIcons =
+  /\/lucide-react\/dist\/esm\/icons\/(?:arrow-up|arrow-up-right|circle-check|circle-question-mark|clock|folder|hand|laptop|layout-grid|list-todo|message-circle|messages-square|minus|monitor-smartphone|panel-left|user|users|zap)\.js$/;
+
 function webBuildMetadata(): Plugin {
   return {
     name: 'lody-web-build-metadata',
@@ -173,7 +178,9 @@ export default defineConfig({
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
-          return isMermaidRuntimeDependency(id) ? 'mermaid-deps' : undefined;
+          if (isMermaidRuntimeDependency(id)) return 'mermaid-deps';
+          if (workspaceIcons.test(id)) return 'workspace-icons';
+          return undefined;
         },
       },
     },
