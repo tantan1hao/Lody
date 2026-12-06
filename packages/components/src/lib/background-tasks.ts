@@ -1,31 +1,22 @@
 import {
   parseClaudeBackgroundTaskExitCode,
   parseClaudeBackgroundTaskResult,
+  parseClaudeCommandLaunch,
   parseClaudeTaskNotifications,
   type ClaudeTaskNotificationRecord,
   SubagentTaskPayloadSchema,
   type SubagentTaskPayload,
 } from '@lody/shared';
 
-/**
- * Derive the "后台任务 / Background tasks" side panel rows purely from the session history
- * that is already synced to this client. Nothing is persisted.
- *
- * Sources, in priority order:
- *  1. `subagent_task` items — the provider-neutral lifecycle record (Claude Task/background
- *     Bash via `_meta.lody.task`, Codex collab agents, Kimi). Merged by `taskId` across
- *     entries; their status is authoritative.
- *  2. `tool_call` items that start background work but have no lifecycle record (older
- *     history, agents that don't publish one):
- *       - Bash calls that declare a Claude task output, or shell calls with a background flag
- *       - subagent dispatch calls (`Task` / `Agent`, or `subagent_type` + `prompt` input)
- *     Their status is best-effort: a failed tool call is failed, a finished subagent call is
- *     completed, and anything else is "running" while the owning turn is live and "unknown"
- *     after it ended (we cannot see whether the background process exited).
- */
-
-export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
-export type BackgroundTaskKind = 'shell' | 'subagent' | 'scheduled';
+/** Derive panel rows from synced history without mutating the session. */
+export type BackgroundTaskStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'stopped'
+  | 'ended'
+  | 'unknown';
+export type BackgroundTaskKind = 'shell' | 'subagent' | 'monitor' | 'scheduled';
 
 export type BackgroundTask = {
   /** `taskId` for lifecycle tasks, `toolCallId` otherwise. */
@@ -34,6 +25,7 @@ export type BackgroundTask = {
   status: BackgroundTaskStatus;
   /** Provider status before normalization (e.g. `killed`). */
   rawStatus?: string;
+  stopReason?: 'requested' | 'time_limit' | 'session_restart' | 'reported';
   name: string;
   command?: string;
   terminalOutput?: string;
@@ -50,7 +42,9 @@ export type BackgroundTask = {
   exitCode?: number;
   modelId?: string;
   startedAtMs?: number;
+  startIsTurnTime?: boolean;
   endedAtMs?: number;
+  endIsTurnTime?: boolean;
   usage?: SubagentTaskPayload['usage'];
   lastToolName?: string;
   /** History entry that spawned the task — the "jump back" target. */
@@ -73,7 +67,6 @@ export interface BackgroundTaskHistoryEntry {
 }
 
 const SUBAGENT_TOOL_NAMES = new Set(['task', 'agent', 'spawn_agent', 'subagent']);
-const NAME_MAX = 80;
 
 type ToolCallRef = {
   toolCallId: string;
@@ -90,6 +83,8 @@ type ToolCallRef = {
   rawInput: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
   declaredOutput?: ReturnType<typeof parseClaudeBackgroundTaskResult>;
+  commandLaunch?: ReturnType<typeof parseClaudeCommandLaunch>;
+  monitorId?: string;
   meta?: Record<string, unknown>;
   entry: BackgroundTaskHistoryEntry;
 };
@@ -158,7 +153,7 @@ function firstLine(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const line = value.trim().split('\n')[0]?.trim();
   if (!line) return undefined;
-  return line.length > NAME_MAX ? `${line.slice(0, NAME_MAX - 1)}…` : line;
+  return line;
 }
 
 type ClaudeTaskNotificationHit = {
@@ -181,7 +176,7 @@ function firstLaunchTextBlock(tool: ToolCallRef): string | undefined {
     if (!value) continue;
     if (
       parseClaudeBackgroundTaskResult(value) ||
-      value.startsWith('Command running in background with ID:') ||
+      parseClaudeCommandLaunch(value) ||
       value.startsWith('Async agent launched successfully.')
     ) {
       continue;
@@ -189,52 +184,6 @@ function firstLaunchTextBlock(tool: ToolCallRef): string | undefined {
     return value;
   }
   return undefined;
-}
-
-/**
- * Fold parsed <task-notification> records back onto the collected rows. Tool-call
- * rows are the pre-machine-parse representation, so the notification is
- * authoritative there; lifecycle rows keep their status but accept the end time
- * and exit code that older machines did not record.
- */
-function applyClaudeTaskNotifications(
-  tasks: BackgroundTask[],
-  byTaskId: Map<string, ClaudeTaskNotificationHit>,
-  byToolUseId: Map<string, ClaudeTaskNotificationHit>
-): void {
-  for (let index = 0; index < tasks.length; index++) {
-    const task = tasks[index];
-    const hit =
-      (task.nativeTaskId !== undefined ? byTaskId.get(task.nativeTaskId) : undefined) ??
-      (task.toolCallId !== undefined ? byToolUseId.get(task.toolCallId) : undefined) ??
-      (task.source === 'lifecycle' ? byTaskId.get(task.id) : undefined);
-    if (!hit) continue;
-    const { record, atMs } = hit;
-    const exitCode = parseClaudeBackgroundTaskExitCode(record.summary);
-    if (task.source === 'tool_call') {
-      const status = notificationStatus(record.status);
-      tasks[index] = {
-        ...task,
-        status,
-        rawStatus: record.status,
-        ...(exitCode !== undefined ? { exitCode } : {}),
-        ...(record.summary !== undefined ? { summary: record.summary } : {}),
-        ...(task.outputFile === undefined && record.outputFile !== undefined
-          ? { outputFile: record.outputFile }
-          : {}),
-        ...(task.endedAtMs === undefined && atMs !== undefined ? { endedAtMs: atMs } : {}),
-      };
-      continue;
-    }
-    tasks[index] = {
-      ...task,
-      ...(task.endedAtMs === undefined && atMs !== undefined ? { endedAtMs: atMs } : {}),
-      ...(task.exitCode === undefined && exitCode !== undefined ? { exitCode } : {}),
-      ...(task.summary === undefined && record.summary !== undefined
-        ? { summary: record.summary }
-        : {}),
-    };
-  }
 }
 
 function toolNameOf(ref: Pick<ToolCallRef, 'toolName' | 'title'>): string | undefined {
@@ -326,14 +275,242 @@ function parseLifecycleItem(item: Record<string, unknown>): SubagentTaskPayload 
   return { ...task, ...(outputFile ? { outputFile } : {}) };
 }
 
+type Lifecycle = {
+  task: SubagentTaskPayload;
+  entry: BackgroundTaskHistoryEntry;
+  sessionId?: string;
+};
+
+function readTaskStopId(tool: ToolCallRef): string | undefined {
+  if (toolNameOf(tool) !== 'taskstop' || tool.status !== 'completed') return undefined;
+  const structuredId = asString(tool.rawOutput?.task_id);
+  if (structuredId) return structuredId;
+  for (const text of [tool.terminalOutput, ...tool.contentText]) {
+    if (!text) continue;
+    try {
+      const id = asString(asRecord(JSON.parse(text))?.task_id);
+      if (id) return id;
+    } catch {
+      // Old TaskStop results can contain plain text.
+    }
+  }
+  return undefined;
+}
+
+function classifyBackgroundTask({
+  lifecycle,
+  tool,
+  notification,
+  stopped,
+  confirmedStopAt,
+}: {
+  lifecycle?: Lifecycle;
+  tool?: ToolCallRef;
+  notification?: ClaudeTaskNotificationHit;
+  stopped?: boolean;
+  confirmedStopAt?: number;
+}): BackgroundTask | undefined {
+  const task = lifecycle?.task;
+  const id = task?.taskId ?? tool?.toolCallId;
+  const anchor = tool?.entry ?? lifecycle?.entry;
+  if (!id || !anchor || task?.skipTranscript) return undefined;
+
+  const toolName = tool && toolNameOf(tool);
+  const command = tool?.command;
+  const launch = tool?.commandLaunch;
+  const declared = tool?.declaredOutput;
+  const monitorId = tool?.monitorId;
+  const scheduled = task?.taskKind === 'scheduled';
+  const kind: BackgroundTaskKind | undefined = scheduled
+    ? 'scheduled'
+    : toolName === 'monitor'
+      ? 'monitor'
+      : task?.taskType === 'local_bash' ||
+          task?.actor === 'local_bash' ||
+          toolName === 'bash' ||
+          command !== undefined
+        ? 'shell'
+        : task || (tool && isSubagentDispatchToolCall(tool))
+          ? 'subagent'
+          : undefined;
+  if (!kind) return undefined;
+
+  const nativeId = launch?.taskId ?? monitorId ?? declared?.taskId;
+  const matchedLaunch =
+    nativeId !== undefined && (!task || nativeId === id || declared?.agentId === id);
+  const rawOutputFile =
+    !task || matchedLaunch ? (declared?.outputFile ?? launch?.outputFile) : undefined;
+  const record = notification?.record;
+  const outputFile = task?.outputFile ?? rawOutputFile ?? record?.outputFile;
+  const backgroundFlag = !!tool && isBackgroundShellToolCall(tool.rawInput);
+  const terminalResult = tool?.terminalOutput !== undefined;
+  const unfinishedCall = tool?.status === 'pending' || tool?.status === 'in_progress';
+  const interruptedCall = unfinishedCall && !terminalResult && !isTurnLive(anchor);
+  if (kind === 'monitor' && !matchedLaunch && !outputFile) return undefined;
+  if (kind === 'shell') {
+    if (toolName === 'bash' && terminalResult && !matchedLaunch && !outputFile && !backgroundFlag)
+      return undefined;
+    if (!task && !matchedLaunch && !backgroundFlag && !record) return undefined;
+  }
+
+  const summary = task?.summary ?? record?.summary;
+  const rawStatus = task?.rawStatus ?? (!task ? (record?.status ?? tool?.status) : undefined);
+  const restart = /^Background agent "(.+)" didn't finish before the previous session ended$/.exec(
+    summary ?? ''
+  );
+  const timeLimit =
+    /^Background command ".+" was stopped after reaching its background time limit$/.test(
+      summary ?? ''
+    );
+  const monitorExit = /^Monitor ".+" script failed \(exit (\d+)\)$/.exec(summary ?? '')?.[1];
+  const exitCode =
+    monitorExit === undefined
+      ? (parseClaudeBackgroundTaskExitCode(summary) ??
+        parseClaudeBackgroundTaskExitCode(record?.summary))
+      : Number(monitorExit);
+  const raw = rawStatus?.trim().toLowerCase();
+  const rawStopped =
+    raw === 'stopped' || raw === 'killed' || raw === 'cancelled' || raw === 'canceled';
+  const rawFailed = raw === 'failed' || raw === 'error';
+  const sameAsDescription = !!summary && summary === task?.description && !task?.error;
+  const legacyClaude = matchedLaunch || task?.actor === 'Claude task' || kind === 'monitor';
+  let status = task
+    ? normalizeLifecycleStatus(task.status)
+    : record
+      ? notificationStatus(record.status)
+      : matchedLaunch && tool?.status !== 'failed'
+        ? 'running'
+        : deriveToolCallStatus(
+            kind === 'subagent' ? 'subagent' : 'shell',
+            tool?.status,
+            isTurnLive(anchor)
+          );
+  let stopReason: BackgroundTask['stopReason'];
+  if (status === 'running' && interruptedCall && !matchedLaunch && !outputFile) status = 'unknown';
+  if (confirmedStopAt !== undefined && (status === 'running' || status === 'unknown')) {
+    status = 'stopped';
+    stopReason = 'requested';
+  } else if (status === 'completed' && kind === 'monitor') {
+    status = 'ended';
+  } else if (status === 'failed' || status === 'stopped') {
+    if (rawStopped) stopReason = 'reported';
+    else if (!rawStatus && restart) stopReason = 'session_restart';
+    else if (!rawStatus && timeLimit) stopReason = 'time_limit';
+    else if (
+      !rawStatus &&
+      !task?.error &&
+      exitCode === undefined &&
+      (stopped || (sameAsDescription && kind !== 'monitor'))
+    ) {
+      stopReason = 'requested';
+    }
+
+    if (stopReason) status = 'stopped';
+    else if (kind === 'monitor' && !rawStatus && exitCode === undefined && !task?.error)
+      status = 'ended';
+    else if (legacyClaude && !rawFailed && exitCode === undefined && !task?.error)
+      status = 'unknown';
+  }
+
+  const startedAt =
+    task?.startedAtEpochSeconds === undefined
+      ? tool?.startedAtMs
+      : task.startedAtEpochSeconds * 1000;
+  const startedAtMs = startedAt ?? entryStartMs(anchor);
+  const turnEnd =
+    !task && tool && kind === 'subagent' && status === 'completed'
+      ? finite(tool.entry.endedAt)
+      : undefined;
+  const explicitEnd =
+    task?.endedAtEpochSeconds === undefined ? notification?.atMs : task.endedAtEpochSeconds * 1000;
+  const confirmedEnd = status === 'stopped' ? confirmedStopAt : undefined;
+  const inferredEnd =
+    status !== 'running' && startedAtMs !== undefined && task?.usage?.durationMs !== undefined
+      ? startedAtMs + task.usage.durationMs
+      : undefined;
+  const endedAtMs = explicitEnd ?? confirmedEnd ?? turnEnd ?? inferredEnd;
+
+  const description =
+    asString(task?.description) ??
+    asString(tool?.rawOutput?.description) ??
+    asString(tool?.rawInput.description) ??
+    restart?.[1] ??
+    (tool && kind === 'shell' ? firstLaunchTextBlock(tool) : undefined) ??
+    (kind === 'subagent' && declared && tool?.title !== tool?.toolName ? tool?.title : undefined);
+  const prompt =
+    asString(tool?.rawInput.prompt) ??
+    (kind === 'subagent' ? ((tool && firstLaunchTextBlock(tool)) ?? task?.description) : undefined);
+  const actor =
+    task?.actor ??
+    task?.subagentType ??
+    task?.workflowName ??
+    asString(tool?.rawInput.subagent_type);
+  const duration =
+    task?.usage?.durationMs ??
+    (startedAt !== undefined && endedAtMs !== undefined ? endedAtMs - startedAt : undefined);
+  const isQuickQuery =
+    kind === 'shell' &&
+    status === 'completed' &&
+    duration !== undefined &&
+    duration >= 0 &&
+    duration < 30_000 &&
+    command !== undefined &&
+    (task?.taskType === 'local_bash' || toolName === 'bash') &&
+    isReadOnlyShellQuery(command);
+  return {
+    id,
+    kind,
+    status,
+    rawStatus,
+    stopReason,
+    name: firstLine(description) ?? firstLine(command) ?? firstLine(prompt) ?? actor ?? id,
+    command,
+    terminalOutput:
+      matchedLaunch && (launch?.source === 'notice' || declared || monitorId)
+        ? undefined
+        : tool?.terminalOutput,
+    outputFile,
+    nativeTaskId: matchedLaunch
+      ? nativeId
+      : outputFile
+        ? parseClaudeBackgroundTaskResult(task)?.taskId
+        : undefined,
+    agentId: matchedLaunch ? declared?.agentId : undefined,
+    prompt,
+    description,
+    isQuickQuery,
+    actor,
+    summary,
+    error:
+      status === 'failed' && kind === 'subagent' && summary !== description
+        ? (task?.error ?? summary)
+        : status === 'failed' || status === 'stopped'
+          ? task?.error
+          : undefined,
+    exitCode,
+    modelId: task?.modelId,
+    startedAtMs,
+    startIsTurnTime: startedAt === undefined,
+    endedAtMs,
+    endIsTurnTime:
+      explicitEnd === undefined &&
+      confirmedEnd === undefined &&
+      (turnEnd !== undefined || (startedAt === undefined && inferredEnd !== undefined)),
+    usage: task?.usage,
+    lastToolName: task?.lastToolName,
+    historyId: anchor.id,
+    toolCallId: tool?.toolCallId ?? task?.toolUseId,
+    sessionId: lifecycle?.sessionId ?? (tool && readToolChildSessionId(tool)),
+    source: task ? 'lifecycle' : 'tool_call',
+  };
+}
+
 export function collectBackgroundTasks(
-  history: readonly BackgroundTaskHistoryEntry[]
+  history: readonly BackgroundTaskHistoryEntry[],
+  getConfirmedStopAt?: (taskId: string) => number | undefined
 ): BackgroundTask[] {
   const toolCalls = new Map<string, ToolCallRef>();
-  const lifecycle = new Map<
-    string,
-    { task: SubagentTaskPayload; entry: BackgroundTaskHistoryEntry; sessionId?: string }
-  >();
+  const lifecycle = new Map<string, Lifecycle>();
   const notificationsByTaskId = new Map<string, ClaudeTaskNotificationHit>();
   const notificationsByToolUseId = new Map<string, ClaudeTaskNotificationHit>();
 
@@ -359,21 +536,19 @@ export function collectBackgroundTasks(
         const toolCallId = asString(item.toolCallId);
         if (!toolCallId) continue;
         const content: readonly unknown[] = Array.isArray(item.content) ? item.content : [];
-        const terminalOutput = content.length
-          ? content
-              .flatMap((value: unknown) => {
-                const block = asRecord(value);
-                return block?.type === 'terminal_output' && typeof block.output === 'string'
-                  ? [block.output]
-                  : [];
-              })
-              .join('\n')
-          : undefined;
+        const terminalBlocks = content.flatMap((value) => {
+          const block = asRecord(value);
+          return block?.type === 'terminal_output' && typeof block.output === 'string'
+            ? [block.output]
+            : [];
+        });
+        const terminalOutput = terminalBlocks.length ? terminalBlocks.join('\n') : undefined;
         const rawInput = asRecord(item.rawInput) ?? {};
         const ref = { toolName: asString(item.toolName), title: asString(item.title), rawInput };
         const name = toolNameOf(ref);
         const declaredOutput =
-          item.status !== 'failed' && (name === 'bash' || name === 'agent' || name === 'task')
+          item.status !== 'failed' &&
+          (name === 'bash' || name === 'agent' || name === 'task' || name === 'monitor')
             ? parseClaudeBackgroundTaskResult([item.rawOutput, item.content])
             : undefined;
         const terminalCommand = content
@@ -395,6 +570,14 @@ export function collectBackgroundTasks(
           }),
           rawOutput: asRecord(item.rawOutput),
           declaredOutput,
+          commandLaunch:
+            name === 'bash' || name === 'monitor'
+              ? parseClaudeCommandLaunch([item.rawOutput, item.content])
+              : undefined,
+          monitorId:
+            name === 'monitor'
+              ? /^Monitor started \(task ([\w-]+),/.exec(terminalOutput ?? '')?.[1]
+              : undefined,
           meta: asRecord(item._meta),
           entry,
         });
@@ -414,168 +597,49 @@ export function collectBackgroundTasks(
 
   const tasks: BackgroundTask[] = [];
   const linkedToolCallIds = new Set<string>();
-
-  for (const { task, entry, sessionId: lifecycleSessionId } of lifecycle.values()) {
-    if (task.toolUseId) linkedToolCallIds.add(task.toolUseId);
-    if (task.skipTranscript) continue;
-    const tool = task.toolUseId ? toolCalls.get(task.toolUseId) : undefined;
-    const sessionId = lifecycleSessionId ?? (tool ? readToolChildSessionId(tool) : undefined);
-    const command = tool?.command;
-    const prompt = tool ? asString(tool.rawInput.prompt) : undefined;
-    const kind: BackgroundTaskKind =
-      task.taskKind === 'scheduled'
-        ? 'scheduled'
-        : task.taskType === 'local_bash' ||
-            (tool && toolNameOf(tool) === 'bash') ||
-            command !== undefined
-          ? 'shell'
-          : 'subagent';
-    const bashOutputNotice =
-      tool && toolNameOf(tool) === 'bash'
-        ? tool.terminalOutput?.match(
-            /^Command running in background with ID: ([\w-]+)\. Output is being written to: ([^\r\n]+)\.\s*$/
-          )
-        : undefined;
-    const declared =
-      kind === 'scheduled'
-        ? undefined
-        : tool?.declaredOutput?.taskId === task.taskId
-          ? tool.declaredOutput
-          : parseClaudeBackgroundTaskResult(task);
-    const outputFile =
-      declared?.outputFile ??
-      task.outputFile ??
-      (bashOutputNotice?.[1] === task.taskId ? asString(bashOutputNotice[2]) : undefined);
-    const status =
-      task.status === 'failed' &&
-        (task.rawStatus?.toLowerCase() === 'stopped' || task.rawStatus?.toLowerCase() === 'killed')
-        ? 'stopped'
-        : normalizeLifecycleStatus(task.status);
-    const anchor = tool?.entry ?? entry;
-    const startedAtMs =
-      task.startedAtEpochSeconds !== undefined
-        ? task.startedAtEpochSeconds * 1000
-        : (tool?.startedAtMs ?? entryStartMs(anchor));
-    let endedAtMs =
-      task.endedAtEpochSeconds !== undefined ? task.endedAtEpochSeconds * 1000 : undefined;
-    if (
-      endedAtMs === undefined &&
-      status !== 'running' &&
-      startedAtMs !== undefined &&
-      task.usage?.durationMs !== undefined
-    ) {
-      endedAtMs = startedAtMs + task.usage.durationMs;
+  const launches = new Map<string, ToolCallRef>();
+  const stoppedIds = new Set<string>();
+  for (const tool of toolCalls.values()) {
+    const nativeId = tool.commandLaunch?.taskId ?? tool.monitorId ?? tool.declaredOutput?.taskId;
+    for (const id of [nativeId, tool.declaredOutput?.agentId]) {
+      if (id && !launches.has(id)) launches.set(id, tool);
     }
-    const actor = task.actor ?? task.subagentType ?? task.workflowName;
-    const description = asString(task.description) ?? asString(tool?.rawInput.description);
-    const durationMs =
-      startedAtMs !== undefined && endedAtMs !== undefined
-        ? endedAtMs - startedAtMs
-        : task.usage?.durationMs;
-    const isQuickQuery =
-      kind === 'shell' &&
-      status === 'completed' &&
-      durationMs !== undefined &&
-      durationMs >= 0 &&
-      durationMs < 30_000 &&
-      (task.taskType === 'local_bash' || (tool && toolNameOf(tool) === 'bash')) &&
-      command !== undefined &&
-      isReadOnlyShellQuery(command);
-    tasks.push({
-      id: task.taskId,
-      kind,
-      status,
-      ...(task.rawStatus !== undefined ? { rawStatus: task.rawStatus } : {}),
-      name:
-        firstLine(description) ?? firstLine(command) ?? firstLine(prompt) ?? actor ?? task.taskId,
-      ...(command !== undefined ? { command } : {}),
-      terminalOutput: declared ? undefined : tool?.terminalOutput,
-      outputFile,
-      nativeTaskId: declared?.taskId,
-      agentId: declared?.agentId,
-      ...(prompt !== undefined
-        ? { prompt }
-        : kind === 'subagent' && task.description
-          ? { prompt: task.description }
-          : {}),
-      ...(description !== undefined ? { description } : {}),
-      ...(isQuickQuery ? { isQuickQuery: true } : {}),
-      ...(actor !== undefined ? { actor } : {}),
-      ...(task.summary !== undefined ? { summary: task.summary } : {}),
-      ...(task.error !== undefined ? { error: task.error } : {}),
-      ...(parseClaudeBackgroundTaskExitCode(task.summary) !== undefined
-        ? { exitCode: parseClaudeBackgroundTaskExitCode(task.summary) }
-        : {}),
-      ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
-      ...(startedAtMs !== undefined ? { startedAtMs } : {}),
-      ...(endedAtMs !== undefined ? { endedAtMs } : {}),
-      ...(task.usage !== undefined ? { usage: task.usage } : {}),
-      ...(task.lastToolName !== undefined ? { lastToolName: task.lastToolName } : {}),
-      historyId: anchor.id,
-      ...(task.toolUseId !== undefined ? { toolCallId: task.toolUseId } : {}),
-      ...(sessionId !== undefined ? { sessionId } : {}),
-      source: 'lifecycle',
+    const stopId = readTaskStopId(tool);
+    if (stopId) stoppedIds.add(stopId);
+  }
+
+  for (const life of lifecycle.values()) {
+    const { task } = life;
+    const linked = task.toolUseId ? toolCalls.get(task.toolUseId) : undefined;
+    const tool = launches.get(task.taskId) ?? linked;
+    if (task.toolUseId) linkedToolCallIds.add(task.toolUseId);
+    if (tool) linkedToolCallIds.add(tool.toolCallId);
+    const row = classifyBackgroundTask({
+      lifecycle: life,
+      tool,
+      notification:
+        notificationsByTaskId.get(task.taskId) ??
+        (task.toolUseId ? notificationsByToolUseId.get(task.toolUseId) : undefined),
+      stopped: stoppedIds.has(task.taskId),
+      confirmedStopAt: getConfirmedStopAt?.(task.taskId),
     });
+    if (row) tasks.push(row);
   }
 
   for (const tool of toolCalls.values()) {
     if (linkedToolCallIds.has(tool.toolCallId)) continue;
-    const declared = tool.declaredOutput;
-    const kind =
-      (declared && toolNameOf(tool) === 'bash') || isBackgroundShellToolCall(tool.rawInput)
-        ? 'shell'
-        : isSubagentDispatchToolCall(tool)
-          ? 'subagent'
-          : null;
-    if (!kind) continue;
-    const command = tool.command;
-    const prompt =
-      asString(tool.rawInput.prompt) ??
-      (kind === 'subagent' ? firstLaunchTextBlock(tool) : undefined);
-    const description =
-      asString(asRecord(tool.rawOutput)?.description) ??
-      asString(tool.rawInput.description) ??
-      (kind === 'shell' ? firstLaunchTextBlock(tool) : undefined) ??
-      (kind === 'subagent' && declared && tool.title !== tool.toolName ? tool.title : undefined);
-    const actor = asString(tool.rawInput.subagent_type);
-    const sessionId = readToolChildSessionId(tool);
-    const status =
-      declared && tool.status !== 'failed'
-        ? 'running'
-        : deriveToolCallStatus(kind, tool.status, isTurnLive(tool.entry));
-    const startedAtMs = tool.startedAtMs ?? entryStartMs(tool.entry);
-    const endedAtMs =
-      kind === 'subagent' && status === 'completed' ? finite(tool.entry.endedAt) : undefined;
-    tasks.push({
-      id: tool.toolCallId,
-      kind,
-      status,
-      ...(tool.status !== undefined ? { rawStatus: tool.status } : {}),
-      name:
-        firstLine(description) ??
-        firstLine(command) ??
-        firstLine(prompt) ??
-        actor ??
-        (declared && tool.title !== tool.toolName ? firstLine(tool.title) : undefined) ??
-        tool.toolCallId,
-      ...(command !== undefined ? { command } : {}),
-      terminalOutput: declared ? undefined : tool.terminalOutput,
-      outputFile: declared?.outputFile,
-      nativeTaskId: declared?.taskId,
-      agentId: declared?.agentId,
-      ...(prompt !== undefined ? { prompt } : {}),
-      ...(description !== undefined ? { description } : {}),
-      ...(actor !== undefined ? { actor } : {}),
-      ...(startedAtMs !== undefined ? { startedAtMs } : {}),
-      ...(endedAtMs !== undefined ? { endedAtMs } : {}),
-      historyId: tool.entry.id,
-      toolCallId: tool.toolCallId,
-      ...(sessionId !== undefined ? { sessionId } : {}),
-      source: 'tool_call',
+    const nativeId = tool.commandLaunch?.taskId ?? tool.monitorId ?? tool.declaredOutput?.taskId;
+    if ([nativeId, tool.declaredOutput?.agentId].some((id) => id && lifecycle.has(id))) continue;
+    const row = classifyBackgroundTask({
+      tool,
+      notification:
+        (nativeId ? notificationsByTaskId.get(nativeId) : undefined) ??
+        notificationsByToolUseId.get(tool.toolCallId),
+      stopped: nativeId !== undefined && stoppedIds.has(nativeId),
+      confirmedStopAt: getConfirmedStopAt?.(tool.toolCallId),
     });
+    if (row) tasks.push(row);
   }
-
-  applyClaudeTaskNotifications(tasks, notificationsByTaskId, notificationsByToolUseId);
 
   return sortBackgroundTasks(tasks);
 }
@@ -599,9 +663,13 @@ export function sortBackgroundTasks(tasks: readonly BackgroundTask[]): Backgroun
 
 /** Elapsed time; a running task keeps counting against `nowMs`. */
 export function backgroundTaskDurationMs(
-  task: Pick<BackgroundTask, 'status' | 'startedAtMs' | 'endedAtMs' | 'usage'>,
+  task: Pick<
+    BackgroundTask,
+    'status' | 'startedAtMs' | 'endedAtMs' | 'usage' | 'startIsTurnTime' | 'endIsTurnTime'
+  >,
   nowMs: number
 ): number | undefined {
+  if (task.startIsTurnTime || task.endIsTurnTime) return undefined;
   if (task.startedAtMs !== undefined && task.endedAtMs !== undefined) {
     return Math.max(0, task.endedAtMs - task.startedAtMs);
   }
