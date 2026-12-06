@@ -801,8 +801,12 @@ try {
     });
     await expect(page.getByRole('button', { name: /已删甲（已移除）/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /已删乙（已移除）/ })).toBeVisible();
-    for (const name of ['在册项目', '已删甲（已移除）', '已删乙（已移除）']) {
-      const label = page.getByText(name, { exact: true });
+    for (const [name, group] of [
+      ['在册项目', /^在册项目 \/work\/在册项目/],
+      ['已删甲（已移除）', /^已删甲（已移除）/],
+      ['已删乙（已移除）', /^已删乙（已移除）/],
+    ]) {
+      const label = page.getByRole('button', { name: group }).getByText(name, { exact: true });
       await expect(label).toBeVisible();
       const fits = await label.evaluate((element) => element.scrollWidth <= element.clientWidth);
       expect(fits, tag + ' shows the complete archive group name ' + name).toBe(true);
