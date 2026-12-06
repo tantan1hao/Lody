@@ -62,6 +62,7 @@ import { UserAvatar } from '@/components/user-avatar';
 import { MobileArchiveScreen } from '@/components/mobile/mobile-archive-screen';
 import { WebArchiveScreen } from './web-archive-screen';
 import {
+  getMachineFlockDeleteLocalProjectEntries,
   getMachineFlockLocalProjects,
   getSessionLaunchConfigLegacyFields,
   getSessionPullRequestLegacyFields,
@@ -71,6 +72,11 @@ import {
   type SessionId,
   type SessionMeta,
 } from '@lody/shared';
+import {
+  formatArchiveLocalGroupName,
+  resolveArchiveProjectName,
+  type ArchiveProjectNameSource,
+} from './archive-project-name';
 import { useMachineFlockRowsByMachineIds } from '@/hooks/use-machine-flock-rows';
 import { buildArchivedSessionTree } from '@/lib/archived-session-tree';
 
@@ -242,6 +248,10 @@ function groupSessionsForArchive({
     const project = session.project;
     if (project?.kind === 'local') {
       const key = `local:${session.machineId}:${project.localProjectId}`;
+      if (!localProjectLabelByKey.has(key)) {
+        noRepoSessions.push(session);
+        continue;
+      }
       const existing = localGroups.get(key);
       if (existing) existing.push(session);
       else localGroups.set(key, [session]);
@@ -934,13 +944,22 @@ export function ArchivedSessionGroupSection({
           {isLocal ? (
             <span className="min-w-0 flex-1 truncate text-left">
               <span className="flex min-w-0 items-baseline gap-2">
-                <span className="max-w-[40%] shrink-0 truncate">{group.local?.name ?? label}</span>
                 <span
-                  className="min-w-0 flex-1 truncate font-normal text-muted-foreground/60 [direction:rtl] [unicode-bidi:plaintext]"
-                  title={group.local?.title ?? undefined}
+                  className={cn(
+                    'shrink-0 truncate',
+                    group.local?.path ? 'max-w-[40%]' : 'min-w-0 flex-1'
+                  )}
                 >
-                  {group.local?.path ?? label}
+                  {group.local?.name ?? label}
                 </span>
+                {group.local?.path ? (
+                  <span
+                    className="min-w-0 flex-1 truncate font-normal text-muted-foreground/60 [direction:rtl] [unicode-bidi:plaintext]"
+                    title={group.local?.title ?? undefined}
+                  >
+                    {group.local.path}
+                  </span>
+                ) : null}
               </span>
             </span>
           ) : (
@@ -1053,12 +1072,11 @@ export function ArchiveView() {
   );
   const machineFlockRowsByMachineId = useMachineFlockRowsByMachineIds(
     archivedLocalSessionMachineIds,
-    { families: ['localProject'] }
+    { families: ['localProject', 'deleteLocalProjectCommand'] }
   );
 
   const now = useMemo(() => new Date(), []);
   const removedProjectLabel = t('archive.localProject.removed', 'Project removed');
-  const removedProjectGroupLabel = t('archive.localProject.removedGroup', 'Removed local project');
   const restoreUnavailableLabel = t(
     'archive.localProject.restoreUnavailable',
     'Re-add this local project to restore its conversations.'
@@ -1113,6 +1131,44 @@ export function ArchiveView() {
   }, [archivedSessions, archiveScope, localMachineId, machineMetaMap, user?.id]);
 
   const localProjectLabelByKey = useMemo(() => {
+    const sources = new Map<string, ArchiveProjectNameSource>();
+
+    for (const session of scopedArchivedSessions) {
+      const project = session.project;
+      if (!project || project.kind !== 'local') continue;
+      const key = `local:${session.machineId}:${project.localProjectId}`;
+      const source = sources.get(key) ?? {};
+      const machineMeta = machineMetaMap.get(session.machineId);
+      const machineFlockRows = machineFlockRowsByMachineId.get(session.machineId as MachineId);
+      const localProjects = {
+        ...(machineMeta?.localProjects ?? {}),
+        ...(machineFlockRows ? getMachineFlockLocalProjects(machineFlockRows) : {}),
+      };
+      const projectMeta = localProjects[project.localProjectId];
+      if (!source.catalog && projectMeta) {
+        source.catalog = { name: projectMeta.name, rootPath: projectMeta.rootPath };
+      }
+      if (!source.removal && machineFlockRows) {
+        const removal = getMachineFlockDeleteLocalProjectEntries(machineFlockRows).find(
+          ([localProjectId]) => localProjectId === project.localProjectId
+        );
+        if (removal) {
+          source.removal = {
+            projectName: removal[1].projectName,
+            originalRootPath: removal[1].originalRootPath,
+          };
+        }
+      }
+      if (!source.wfProject && session.wf?.project) source.wfProject = session.wf.project;
+      const workspacePath = machineMeta?.workspacePaths?.[session.id];
+      if (!source.workspacePath && workspacePath) source.workspacePath = workspacePath;
+      if (!source.githubRepoFullName && project.githubRepoFullName) {
+        source.githubRepoFullName = project.githubRepoFullName;
+      }
+      if (!source.repoFullName && session.repoFullName) source.repoFullName = session.repoFullName;
+      sources.set(key, source);
+    }
+
     const map = new Map<
       string,
       {
@@ -1122,41 +1178,21 @@ export function ArchiveView() {
         available: boolean;
       }
     >();
-
-    for (const session of scopedArchivedSessions) {
-      const project = session.project;
-      if (!project || project.kind !== 'local') continue;
-      const key = `local:${session.machineId}:${project.localProjectId}`;
-      if (map.has(key)) continue;
-
-      const machineMeta = machineMetaMap.get(session.machineId);
-      const machineFlockRows = machineFlockRowsByMachineId.get(session.machineId as MachineId);
-      const localProjects = {
-        ...(machineMeta?.localProjects ?? {}),
-        ...(machineFlockRows ? getMachineFlockLocalProjects(machineFlockRows) : {}),
-      };
-      const projectMeta = localProjects[project.localProjectId];
-      const name = projectMeta?.name || removedProjectGroupLabel;
-      const rootPath =
-        typeof projectMeta?.rootPath === 'string' && projectMeta.rootPath.trim()
-          ? projectMeta.rootPath.trim()
-          : null;
-
+    for (const [key, source] of sources) {
+      const identity = resolveArchiveProjectName(source);
+      const name = formatArchiveLocalGroupName(identity, (projectName) =>
+        t('archive.localProject.removedNamed', '{{name}} (removed)', { name: projectName })
+      );
+      if (!name || identity.kind === 'unknown') continue;
       map.set(key, {
         name,
-        path: rootPath,
-        title: rootPath,
-        available: Boolean(projectMeta),
+        path: identity.path,
+        title: identity.path,
+        available: identity.kind === 'present',
       });
     }
-
     return map;
-  }, [
-    machineFlockRowsByMachineId,
-    machineMetaMap,
-    removedProjectGroupLabel,
-    scopedArchivedSessions,
-  ]);
+  }, [machineFlockRowsByMachineId, machineMetaMap, scopedArchivedSessions, t]);
 
   const canRestoreArchivedSession = useCallback(
     (session: SessionMeta): boolean => {
@@ -1187,7 +1223,7 @@ export function ArchiveView() {
     }).map((group) => {
       if (groupMode === 'flat') return group;
       if (group.kind !== 'chat') return group;
-      return { ...group, label: t('archive.chats', 'Chats') };
+      return { ...group, label: t('archive.noProjectInfo', 'No project info') };
     });
   }, [filteredArchivedSessions, groupMode, localProjectLabelByKey, sortMode, t]);
 
@@ -1434,7 +1470,7 @@ export function ArchiveView() {
   const deleteLabel = t('archive.delete', 'Delete permanently');
   const deleteButtonLabel = t('common.delete', 'Delete');
   const deleteActionLabel = t('common.delete', 'Delete');
-  const chatLabel = t('archive.chats', 'Chats');
+  const chatLabel = t('archive.noProjectInfo', 'No project info');
   const emptyLabel = normalizedSearchQuery
     ? t('archive.emptySearch', 'No matching archived sessions')
     : t('archive.empty', 'No archived sessions');

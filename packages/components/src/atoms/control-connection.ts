@@ -84,12 +84,46 @@ export const dataSaverAtom = atom(
 
 const PROBE_INTERVAL_MS = 2_000;
 const PROBE_TIMEOUT_MS = 8_000;
-// Once the bar is already up, a probe stuck behind the session page's
-// long-lived streams must not hold the bar for a full 8s timeout. Three of
-// those shorter waits still fit inside the 10s recovery budget.
-const RECOVERY_PROBE_TIMEOUT_MS = 1_500;
+// Longer than a slow round trip, so a latched probe still records a real
+// 1700 ms response. Shorter than the idle timeout, so three probes that
+// never leave the browser still finish inside the 10s recovery budget.
+const RECOVERY_PROBE_TIMEOUT_MS = 2_500;
+const RECOVERY_INTERVAL_MS = 50;
 const SLOW_ROUND_TRIP_MS = 1_500;
 const REQUIRED_SAMPLES = 3;
+
+function findProbeEntry(token: string): PerformanceResourceTiming | null {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+    return null;
+  }
+  const entries = performance.getEntriesByType('resource');
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (!entry || !entry.name.includes(token)) continue;
+    if (!('requestStart' in entry) || !('fetchStart' in entry)) return null;
+    return entry;
+  }
+  return null;
+}
+
+// Socket queue time is not link latency. The session page holds the HTTP/1.1
+// connection pool, so a probe can wait longer than the slow threshold without
+// the server ever seeing it.
+function roundTripExcludingQueue(token: string, elapsedMs: number): number {
+  const entry = findProbeEntry(token);
+  if (!entry) return elapsedMs;
+  const { requestStart, fetchStart } = entry;
+  if (requestStart <= 0 || fetchStart <= 0) return elapsedMs;
+  const queue = requestStart - fetchStart;
+  if (queue <= 0 || queue >= elapsedMs) return elapsedMs;
+  return elapsedMs - queue;
+}
+
+function probeNeverSent(token: string): boolean {
+  const entry = findProbeEntry(token);
+  if (!entry) return true;
+  return entry.requestStart <= 0;
+}
 
 function recentFastTransfer(now: number): boolean {
   if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
@@ -135,13 +169,18 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
   }
 
   async function probe(endpoint: string) {
+    const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const probed = `${endpoint}${endpoint.includes('?') ? '&' : '?'}lodyProbe=${token}`;
     const request = new AbortController();
     const cancel = () => request.abort();
     lifetime.signal.addEventListener('abort', cancel, { once: true });
-    const timeout = setTimeout(cancel, slowLatched ? RECOVERY_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS);
+    const timeout = setTimeout(
+      cancel,
+      slowLatched ? RECOVERY_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS
+    );
     const started = performance.now();
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetch(probed, {
         cache: 'no-store',
         redirect: 'error',
         signal: request.signal,
@@ -153,14 +192,20 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
         consecutiveNormal = 0;
         return;
       }
-      noteSample(performance.now() - started > SLOW_ROUND_TRIP_MS);
+      const roundTrip = roundTripExcludingQueue(token, performance.now() - started);
+      noteSample(roundTrip > SLOW_ROUND_TRIP_MS);
     } catch {
       if (lifetime.signal.aborted) return;
-      // A probe that never gets a connection on the session page is not
-      // evidence the link is still slow. Three fast transfers elsewhere
-      // clear the bar, same sample count as a fast probe.
+      // Still in the socket queue: the session streams are holding every
+      // HTTP/1.1 slot. That wait is not a slow round trip.
+      if (slowLatched && probeNeverSent(token)) {
+        noteSample(false);
+        return;
+      }
       if (slowLatched && recentFastTransfer(performance.now())) {
         noteSample(false);
+      } else if (slowLatched) {
+        noteSample(true);
       } else {
         consecutiveSlow = 0;
         consecutiveNormal = 0;
@@ -169,7 +214,10 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
       clearTimeout(timeout);
       lifetime.signal.removeEventListener('abort', cancel);
       if (!lifetime.signal.aborted) {
-        timer = setTimeout(() => void probe(endpoint), PROBE_INTERVAL_MS);
+        timer = setTimeout(
+          () => void probe(endpoint),
+          slowLatched ? RECOVERY_INTERVAL_MS : PROBE_INTERVAL_MS
+        );
       }
     }
   }
