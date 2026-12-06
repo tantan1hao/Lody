@@ -1600,7 +1600,15 @@ export function MobileHomeScreen({
                   className="flex h-9 w-9 items-center justify-center rounded-full border border-border/50 bg-muted text-foreground dark:border-white/12 dark:bg-white/10"
                   data-workspace-identity
                 >
-                  <HomeWorkspaceAvatar workspace={workspace} size="sm" />
+                  {overviewOnly && workspace.avatarUrl ? (
+                    <img
+                      className="h-7 w-7 rounded-full"
+                      src={workspace.avatarUrl}
+                      alt={workspace.name}
+                    />
+                  ) : (
+                    <HomeWorkspaceAvatar workspace={workspace} size="sm" />
+                  )}
                 </div>
               )}
             </div>

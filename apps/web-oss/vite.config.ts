@@ -200,6 +200,12 @@ function webBootAssets(): Plugin {
           preloads.push(`<link rel="${rel}" crossorigin href="/${name}" data-lody-home>`);
         }
       }
+      const workspaceIcon = Object.keys(bundle).find((file) =>
+        /^assets\/lody-icon-.+\.webp$/.test(file)
+      );
+      if (workspaceIcon) {
+        preloads.push(`<link rel="preload" as="image" href="/${workspaceIcon}" data-lody-home>`);
+      }
       const directory = output.dir!;
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');

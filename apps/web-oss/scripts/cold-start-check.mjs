@@ -144,6 +144,9 @@ async function measure(url) {
             return bottom > 0 && right > 0 && top < innerHeight && left < innerWidth;
           }
           const root = document.getElementById('root');
+          const workspaceIcon = root?.querySelector(
+            '.mobile-home-shell > header [data-workspace-identity] > img'
+          );
           const failure = root?.querySelector('[data-role="status"]')?.closest('[role="alert"]');
           const home = ['decide', 'run'].every((row) => {
             const element = root?.querySelector(`[data-home-glance-row="${row}"]`);
@@ -177,6 +180,7 @@ async function measure(url) {
               homeComplete:
                 type === 'home-content' &&
                 visible(root?.querySelector('.mobile-home-shell > header')) &&
+                (!workspaceIcon || (visible(workspaceIcon) && workspaceIcon.naturalWidth > 0)) &&
                 Array.from(
                   root?.querySelectorAll('.mobile-workspace-dock [role="tablist"] [role="tab"]') ??
                     []
