@@ -2,14 +2,16 @@ import { renderBootFailure } from '../../../packages/components/src/lib/boot-fai
 
 const TIMEOUT_MS = 20_000;
 
-type Stage = 'session' | 'script' | 'start';
+type Stage = 'session' | 'download' | 'script' | 'start';
 const waiting: Record<Stage, string> = {
   session: '会话检查没返回',
-  script: '脚本还没下完',
+  download: '下载应用资源',
+  script: '加载应用模块',
   start: '应用还没启动',
 };
 const failed: Record<Stage, string> = {
   session: '连不上服务或会话检查失败',
+  download: '应用资源下载失败',
   script: '脚本加载失败',
   start: '应用启动失败',
 };
@@ -59,12 +61,39 @@ async function boot(root: HTMLElement): Promise<void> {
   const abort = new AbortController();
   let stage: Stage = 'session';
   let stopped = false;
+  let downloaded = 0;
+  let timer: number | undefined;
+  const status = root.querySelector('#boot-status');
+
+  function progress(bytes = 0): void {
+    if (stopped) return;
+    downloaded += bytes;
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => failure(`加载超时：${waiting[stage]}`), TIMEOUT_MS);
+    if (status) status.textContent = `正在加载 Lody OSS… ${downloaded} 字节`;
+  }
+
+  async function download(url: string): Promise<void> {
+    const response = await fetch(url, { mode: 'cors', signal: abort.signal });
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}: ${url}`);
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value.byteLength > 0) progress(value.byteLength);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
 
   function failure(message: string, error?: unknown): void {
     stopped = true;
+    window.clearTimeout(timer);
     abort.abort();
     renderBootFailure(root, error ?? message, {
-      message: `${message}，已等 ${Math.floor((Date.now() - started) / 1000)} 秒`,
+      message: `${message}，已下载 ${downloaded} 字节，已等 ${Math.floor((Date.now() - started) / 1000)} 秒`,
       labels: {
         kicker: '启动失败',
         title: 'Lody OSS 无法启动',
@@ -78,7 +107,7 @@ async function boot(root: HTMLElement): Promise<void> {
     });
   }
 
-  const timer = window.setTimeout(() => failure(`加载超时：${waiting[stage]}`), TIMEOUT_MS);
+  progress();
   try {
     const response = await fetch('/session/status', {
       cache: 'no-store',
@@ -99,10 +128,18 @@ async function boot(root: HTMLElement): Promise<void> {
       return;
     }
 
+    stage = 'download';
+    progress();
+    const preloads = document.querySelectorAll<HTMLLinkElement>('link[data-lody-boot]');
+    await Promise.all(Array.from(preloads, (link) => download(link.href)));
+    if (stopped) return;
+
     stage = 'script';
+    progress();
     const { mountApp } = await import('./main');
     if (stopped) return;
     stage = 'start';
+    progress();
     mountApp(root);
   } catch (error) {
     if (!stopped) failure(failed[stage], error);

@@ -44,6 +44,28 @@ function webBootAssets(): Plugin {
       if (!entry || entry.type !== 'chunk' || entry.imports.length !== 0) {
         throw new Error('Web boot must be a self-contained entry');
       }
+      const app = entry.dynamicImports.map((name) => bundle[name]).find(
+        (asset) => asset?.type === 'chunk' && asset.exports.includes('mountApp')
+      );
+      if (!app || app.type !== 'chunk') throw new Error('Missing Web application entry');
+      const assets = new Set<string>();
+      function addScript(name: string) {
+        const chunk = bundle[name];
+        if (chunk?.type !== 'chunk' || chunk === entry || assets.has(name)) return;
+        assets.add(name);
+        chunk.imports.forEach(addScript);
+      }
+      addScript(app.fileName);
+      for (const prefix of ['loro_wasm_bg-', 'flock_wasm_bg-']) {
+        const name = Object.keys(bundle).find(
+          (file) => file.startsWith(`assets/${prefix}`) && file.endsWith('.wasm')
+        );
+        if (!name) throw new Error(`Missing Web startup asset ${prefix}`);
+        assets.add(name);
+      }
+      const preloads = Array.from(assets, (name) =>
+        `<link rel="preload" as="fetch" crossorigin href="/${name}" data-lody-boot>`
+      ).join('\n    ');
       const directory = output.dir!;
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');
@@ -57,6 +79,7 @@ function webBootAssets(): Plugin {
       await writeFile(
         htmlPath,
         html.replace(script, () => `<script type="module">${code}</script>`)
+          .replace('</head>', () => `    ${preloads}\n  </head>`)
           .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`),
       );
       await Promise.all(
@@ -111,7 +134,11 @@ export default defineConfig({
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
-          return isMermaidRuntimeDependency(id) ? 'mermaid-deps' : undefined;
+          if (isMermaidRuntimeDependency(id)) return 'mermaid-deps';
+          if (id === resolve(__dirname, 'src/main.tsx')) return 'web-app';
+          if (id.includes('/node_modules/streamdown/')) return 'streamdown';
+          if (id.includes('/node_modules/mermaid/')) return 'mermaid-runtime';
+          return undefined;
         },
       },
     },
