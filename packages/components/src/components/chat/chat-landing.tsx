@@ -970,6 +970,7 @@ function WorkspaceChatLanding({
   ]);
   const {
     startSession,
+    recordComposerSend,
     requestSessionDispatch,
     addSessionHistory,
     setSessionPinned,
@@ -5463,10 +5464,11 @@ function WorkspaceChatLanding({
     });
   }, [navigate, savedMainBrainSessionId, visibleActiveSessions, workspaceSlug]);
   const handleHandRadarToBrain = useCallback(
-    (sentence: string) => {
+    (sentence: string, fromComposer = false) => {
       const target = resolveMainBrainSession(visibleActiveSessions, savedMainBrainSessionId);
       const text = sentence.trim();
       if (!target || !userId || !text) return false;
+      const sentAt = getServerNow();
       const inputBlocks = [{ type: 'text' as const, text }];
       const inputConfig = buildSessionTurnInputConfig({
         inputBlocks,
@@ -5477,7 +5479,7 @@ function WorkspaceChatLanding({
       const entry = buildPendingUserHistoryEntry({
         userId,
         inputBlocks,
-        timestamp: new Date(getServerNow()).toISOString(),
+        timestamp: new Date(sentAt).toISOString(),
         inputConfig,
       });
       if (!entry) return false;
@@ -5487,7 +5489,14 @@ function WorkspaceChatLanding({
           params: { workspaceName: workspaceSlug, sessionId: target.id },
         });
       void addSessionHistory(target.id, entry, { dispatch: true })
-        .then(() => openBrain())
+        .then(async () => {
+          if (fromComposer) {
+            await recordComposerSend(target.id, sentAt).catch((error: unknown) => {
+              console.warn('Failed to record composer send', error);
+            });
+          }
+          return openBrain();
+        })
         .catch((error: unknown) => {
           console.error('Failed to hand radar item to main brain', error);
           if (target.id === LOCAL_FULL_MAIN_BRAIN_ID) void openBrain();
@@ -5497,6 +5506,7 @@ function WorkspaceChatLanding({
     [
       addSessionHistory,
       navigate,
+      recordComposerSend,
       savedMainBrainSessionId,
       userId,
       visibleActiveSessions,
@@ -6496,7 +6506,7 @@ function WorkspaceChatLanding({
             onChange: setHomeCommand,
             disabled: false,
             onSubmit: (text) => {
-              if (handleHandRadarToBrain(text)) setHomeCommand('');
+              if (handleHandRadarToBrain(text, true)) setHomeCommand('');
             },
           }}
           startOnHome={

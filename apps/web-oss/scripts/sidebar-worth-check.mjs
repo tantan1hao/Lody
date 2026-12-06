@@ -36,7 +36,7 @@ const titleText = '核对发布前的移动会话侧栏与逐项验收报告';
 const labels = ['要你处理', '在跑', '刚交付', '其他'];
 const list = (count, build) => Array.from({ length: count }, (_, i) => build(i));
 const personal = ['主脑', '产品讨论的后续问题', '最后一行的会话正文'].map((title, i) => ({
-  id: sessionId(i + 1),
+  id: i === 0 ? 'local-main-brain' : sessionId(i + 1),
   title,
   lastMessageAt: now - i * 1000,
 }));
@@ -307,11 +307,17 @@ async function scan(sidebar) {
         })),
       dotSelector
     )) {
-      mounted.set(entry.id === 'main-brain' ? personal[0].id : entry.id, entry);
+      mounted.set(entry.id, entry);
     }
     if (y >= end) break;
   }
-  return mounted;
+  assert.ok(
+    mounted.has('main-brain') && !mounted.has(personal[0].id),
+    'The pinned main brain counts once and must not also be in the workflow list'
+  );
+  return new Map(
+    [...mounted].map(([id, entry]) => [id === 'main-brain' ? personal[0].id : id, entry])
+  );
 }
 
 async function assertDots(sidebar, expected, name) {
@@ -722,13 +728,16 @@ try {
     );
     const deliveredSection = sidebar.getByRole('region', { name: '刚交付', exact: true });
     await deliveredSection.getByText('刚交付', { exact: true }).scrollIntoViewIfNeeded();
-    await capture(page, 'phone-delivered-actions');
     const first = row(sidebar, delivered[0].id);
     await expect(first).toBeVisible();
     const reportLink = first.getByText('验收报告', { exact: true });
     await reportLink.scrollIntoViewIfNeeded();
+    await first.scrollIntoViewIfNeeded();
+    await expect(first).toBeInViewport({ ratio: 1 });
+    await capture(page, 'phone-delivered-actions');
     await tapAtCenter(page, reportLink);
     await expect(page).toHaveURL(new RegExp('/sessions/' + report.id + '$'));
+    await expect(page.getByText(firstReply(report), { exact: true })).toBeVisible();
     await capture(page, 'phone-report-opened');
     await returnHome(page);
     await openSidebar(page, true);
@@ -736,7 +745,8 @@ try {
     const owner = first.getByRole('button', { name: '找负责人' });
     await owner.scrollIntoViewIfNeeded();
     await tapAtCenter(page, owner);
-    await expect(discussion(page)).toBeVisible();
+    await expect(page).toHaveURL(new RegExp('/sessions/' + delivered[0].id + '$'));
+    await expect(page.getByText(firstReply(delivered[0]), { exact: true })).toBeVisible();
     await capture(page, 'phone-owner-opened');
     await returnHome(page);
   });
