@@ -277,7 +277,7 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets, ent
       await navigation.click();
       const sidebar = page.getByRole('dialog', { name: 'Navigation Menu', exact: true });
       const [mainBrain, second] = sessions;
-      const mainBrainRow = sidebar.getByRole('button', { name: mainBrain.title, exact: true });
+      const mainBrainRow = sidebar.getByRole('button', { name: 'Main Brain', exact: true });
       await expect(mainBrainRow).toBeVisible();
       await expect(sidebar.getByRole('link', { name: second.title, exact: true })).toBeVisible();
       await page.clock.runFor(12_000);
