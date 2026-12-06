@@ -9,7 +9,10 @@ export function SlowNetworkBanner() {
   if (!dataSaver) return null;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.75rem)] z-50 flex justify-center">
+    <div
+      data-slow-network-banner
+      className="pointer-events-none flex shrink-0 justify-center px-3 pt-[max(0.25rem,env(safe-area-inset-top))] pb-1"
+    >
       <div
         role="status"
         className="rounded-full border border-border bg-card px-3 py-1 text-sm font-medium text-foreground shadow-sm"

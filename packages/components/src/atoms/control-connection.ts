@@ -84,8 +84,30 @@ export const dataSaverAtom = atom(
 
 const PROBE_INTERVAL_MS = 2_000;
 const PROBE_TIMEOUT_MS = 8_000;
+// Once the bar is already up, a probe stuck behind the session page's
+// long-lived streams must not hold the bar for a full 8s timeout. Three of
+// those shorter waits still fit inside the 10s recovery budget.
+const RECOVERY_PROBE_TIMEOUT_MS = 1_500;
 const SLOW_ROUND_TRIP_MS = 1_500;
 const REQUIRED_SAMPLES = 3;
+
+function recentFastTransfer(now: number): boolean {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+    return false;
+  }
+  const entries = performance.getEntriesByType('resource');
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (!entry || !('responseEnd' in entry) || !('transferSize' in entry)) continue;
+    const responseEnd = entry.responseEnd;
+    const transferSize = entry.transferSize;
+    if (typeof responseEnd !== 'number' || typeof transferSize !== 'number') continue;
+    if (now - responseEnd > PROBE_INTERVAL_MS) continue;
+    if (entry.duration <= 0 || entry.duration >= SLOW_ROUND_TRIP_MS) continue;
+    if (transferSize > 0) return true;
+  }
+  return false;
+}
 
 export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
   const url = get(lodyConnectionProbeUrlAtom);
@@ -97,12 +119,26 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let consecutiveSlow = 0;
   let consecutiveNormal = 0;
+  let slowLatched = false;
+
+  function noteSample(slow: boolean) {
+    consecutiveSlow = slow ? consecutiveSlow + 1 : 0;
+    consecutiveNormal = slow ? 0 : consecutiveNormal + 1;
+    if (consecutiveSlow === REQUIRED_SAMPLES) {
+      slowLatched = true;
+      set(slowNetworkAtom, true);
+    }
+    if (consecutiveNormal === REQUIRED_SAMPLES) {
+      slowLatched = false;
+      set(slowNetworkAtom, false);
+    }
+  }
 
   async function probe(endpoint: string) {
     const request = new AbortController();
     const cancel = () => request.abort();
     lifetime.signal.addEventListener('abort', cancel, { once: true });
-    const timeout = setTimeout(cancel, PROBE_TIMEOUT_MS);
+    const timeout = setTimeout(cancel, slowLatched ? RECOVERY_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS);
     const started = performance.now();
     try {
       const response = await fetch(endpoint, {
@@ -111,21 +147,24 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
         signal: request.signal,
       });
       await response.arrayBuffer();
-      if (request.signal.aborted) return;
+      if (request.signal.aborted || lifetime.signal.aborted) return;
       if (!response.ok) {
         consecutiveSlow = 0;
         consecutiveNormal = 0;
         return;
       }
-      const slow = performance.now() - started > SLOW_ROUND_TRIP_MS;
-      consecutiveSlow = slow ? consecutiveSlow + 1 : 0;
-      consecutiveNormal = slow ? 0 : consecutiveNormal + 1;
-      if (consecutiveSlow === REQUIRED_SAMPLES) set(slowNetworkAtom, true);
-      if (consecutiveNormal === REQUIRED_SAMPLES) set(slowNetworkAtom, false);
+      noteSample(performance.now() - started > SLOW_ROUND_TRIP_MS);
     } catch {
-      consecutiveSlow = 0;
-      consecutiveNormal = 0;
-      // Connection failures are handled by the existing connection state.
+      if (lifetime.signal.aborted) return;
+      // A probe that never gets a connection on the session page is not
+      // evidence the link is still slow. Three fast transfers elsewhere
+      // clear the bar, same sample count as a fast probe.
+      if (slowLatched && recentFastTransfer(performance.now())) {
+        noteSample(false);
+      } else {
+        consecutiveSlow = 0;
+        consecutiveNormal = 0;
+      }
     } finally {
       clearTimeout(timeout);
       lifetime.signal.removeEventListener('abort', cancel);
