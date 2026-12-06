@@ -134,6 +134,26 @@ function configureFixtures(server) {
       sendJson(res, boardJson);
       return;
     }
+    // LODY_DEV_FAKE_AUTH=1: serve a static better-auth session so self-hosted
+    // web builds can use their machine RPC plane against this fixture (checks
+    // like bg-tasks-verify need real file-preview round trips).
+    if (url === '/api/auth/get-session' && req.method === 'GET' && process.env.LODY_DEV_FAKE_AUTH === '1') {
+      sendJson(res, JSON.stringify({
+        session: {
+          id: 'local-dev-session',
+          token: 'lody-oss',
+          userId: 'local:owner',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        },
+        user: {
+          id: 'local:owner',
+          name: 'Owner',
+          email: 'owner@local.invalid',
+          emailVerified: true,
+        },
+      }));
+      return;
+    }
     if (url === '/session/status' && req.method === 'GET') {
       res.statusCode = 200;
       res.setHeader('content-type', 'text/plain; charset=utf-8');

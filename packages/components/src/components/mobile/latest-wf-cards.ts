@@ -23,7 +23,7 @@ function rootOf(card: WfCardLink, byId: Map<string, WfCardLink>): string {
       seen.add(id.toLowerCase());
       root = id;
     }
-    const parentId = current.of?.trim();
+    const parentId: string | undefined = current.of?.trim();
     if (!parentId || seen.has(parentId.toLowerCase())) break;
     root = parentId;
     current = byId.get(parentId) ?? byId.get(parentId.toLowerCase());

@@ -1,5 +1,8 @@
 import {
+  parseClaudeBackgroundTaskExitCode,
   parseClaudeBackgroundTaskResult,
+  parseClaudeTaskNotifications,
+  type ClaudeTaskNotificationRecord,
   SubagentTaskPayloadSchema,
   type SubagentTaskPayload,
 } from '@lody/shared';
@@ -43,6 +46,8 @@ export type BackgroundTask = {
   actor?: string;
   summary?: string;
   error?: string;
+  /** Claude background commands report their exit code only in the completion notice. */
+  exitCode?: number;
   modelId?: string;
   startedAtMs?: number;
   endedAtMs?: number;
@@ -77,6 +82,11 @@ type ToolCallRef = {
   toolName?: string;
   command?: string;
   terminalOutput?: string;
+  /** Per-item time from replayed notifications; falls back to the entry time. */
+  startedAtMs?: number;
+  /** Text blocks persisted on the tool call, in order. The launch description (Bash) or
+   * prompt (Agent) is the first; later blocks are the launch notice. */
+  contentText: readonly string[];
   rawInput: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
   declaredOutput?: ReturnType<typeof parseClaudeBackgroundTaskResult>;
@@ -149,6 +159,82 @@ function firstLine(value: string | undefined): string | undefined {
   const line = value.trim().split('\n')[0]?.trim();
   if (!line) return undefined;
   return line.length > NAME_MAX ? `${line.slice(0, NAME_MAX - 1)}…` : line;
+}
+
+type ClaudeTaskNotificationHit = {
+  record: ClaudeTaskNotificationRecord;
+  atMs: number | undefined;
+};
+
+function notificationStatus(status: ClaudeTaskNotificationRecord['status']): BackgroundTaskStatus {
+  return status === 'completed' ? 'completed' : status === 'failed' ? 'failed' : 'stopped';
+}
+
+/**
+ * The description or prompt the model sent with the launch. Machine-side history
+ * strips rawInput, but the launch content block survives: Bash carries the
+ * description and Agent the prompt as the first text block.
+ */
+function firstLaunchTextBlock(tool: ToolCallRef): string | undefined {
+  for (const text of tool.contentText) {
+    const value = text.trim();
+    if (!value) continue;
+    if (
+      parseClaudeBackgroundTaskResult(value) ||
+      value.startsWith('Command running in background with ID:') ||
+      value.startsWith('Async agent launched successfully.')
+    ) {
+      continue;
+    }
+    return value;
+  }
+  return undefined;
+}
+
+/**
+ * Fold parsed <task-notification> records back onto the collected rows. Tool-call
+ * rows are the pre-machine-parse representation, so the notification is
+ * authoritative there; lifecycle rows keep their status but accept the end time
+ * and exit code that older machines did not record.
+ */
+function applyClaudeTaskNotifications(
+  tasks: BackgroundTask[],
+  byTaskId: Map<string, ClaudeTaskNotificationHit>,
+  byToolUseId: Map<string, ClaudeTaskNotificationHit>
+): void {
+  for (let index = 0; index < tasks.length; index++) {
+    const task = tasks[index];
+    const hit =
+      (task.nativeTaskId !== undefined ? byTaskId.get(task.nativeTaskId) : undefined) ??
+      (task.toolCallId !== undefined ? byToolUseId.get(task.toolCallId) : undefined) ??
+      (task.source === 'lifecycle' ? byTaskId.get(task.id) : undefined);
+    if (!hit) continue;
+    const { record, atMs } = hit;
+    const exitCode = parseClaudeBackgroundTaskExitCode(record.summary);
+    if (task.source === 'tool_call') {
+      const status = notificationStatus(record.status);
+      tasks[index] = {
+        ...task,
+        status,
+        rawStatus: record.status,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(record.summary !== undefined ? { summary: record.summary } : {}),
+        ...(task.outputFile === undefined && record.outputFile !== undefined
+          ? { outputFile: record.outputFile }
+          : {}),
+        ...(task.endedAtMs === undefined && atMs !== undefined ? { endedAtMs: atMs } : {}),
+      };
+      continue;
+    }
+    tasks[index] = {
+      ...task,
+      ...(task.endedAtMs === undefined && atMs !== undefined ? { endedAtMs: atMs } : {}),
+      ...(task.exitCode === undefined && exitCode !== undefined ? { exitCode } : {}),
+      ...(task.summary === undefined && record.summary !== undefined
+        ? { summary: record.summary }
+        : {}),
+    };
+  }
 }
 
 function toolNameOf(ref: Pick<ToolCallRef, 'toolName' | 'title'>): string | undefined {
@@ -248,13 +334,28 @@ export function collectBackgroundTasks(
     string,
     { task: SubagentTaskPayload; entry: BackgroundTaskHistoryEntry; sessionId?: string }
   >();
+  const notificationsByTaskId = new Map<string, ClaudeTaskNotificationHit>();
+  const notificationsByToolUseId = new Map<string, ClaudeTaskNotificationHit>();
 
   for (const entry of history) {
     if (!entry || !Array.isArray(entry.items)) continue;
+    const entryStart = entryStartMs(entry);
     for (const raw of entry.items) {
       const item = asRecord(raw);
       if (!item) continue;
-      if (item.type === 'tool_call') {
+      if (item.type === 'text') {
+        // Claude reports background task outcomes as <task-notification> user text.
+        // Machine-side replay materializes them as lifecycle items, but sessions
+        // persisted before that only carry the text, so the panel parses both.
+        const text = asString(item.text);
+        if (!text || !text.includes('<task-notification>')) continue;
+        for (const record of parseClaudeTaskNotifications(text)) {
+          notificationsByTaskId.set(record.taskId, { record, atMs: entryStart });
+          if (record.toolUseId) {
+            notificationsByToolUseId.set(record.toolUseId, { record, atMs: entryStart });
+          }
+        }
+      } else if (item.type === 'tool_call') {
         const toolCallId = asString(item.toolCallId);
         if (!toolCallId) continue;
         const content: readonly unknown[] = Array.isArray(item.content) ? item.content : [];
@@ -284,6 +385,14 @@ export function collectBackgroundTasks(
           toolCallId,
           status: asString(item.status),
           terminalOutput,
+          startedAtMs: finite(item.startedAt),
+          contentText: content.flatMap((value: unknown) => {
+            const block = asRecord(value);
+            const inner = asRecord(block?.type === 'content' ? block.content : undefined);
+            return block?.type === 'content' && inner?.type === 'text'
+              ? [asString(inner.text) ?? '']
+              : [];
+          }),
           rawOutput: asRecord(item.rawOutput),
           declaredOutput,
           meta: asRecord(item._meta),
@@ -338,14 +447,15 @@ export function collectBackgroundTasks(
       task.outputFile ??
       (bashOutputNotice?.[1] === task.taskId ? asString(bashOutputNotice[2]) : undefined);
     const status =
-      task.status === 'failed' && task.rawStatus?.toLowerCase() === 'stopped'
+      task.status === 'failed' &&
+        (task.rawStatus?.toLowerCase() === 'stopped' || task.rawStatus?.toLowerCase() === 'killed')
         ? 'stopped'
         : normalizeLifecycleStatus(task.status);
     const anchor = tool?.entry ?? entry;
     const startedAtMs =
       task.startedAtEpochSeconds !== undefined
         ? task.startedAtEpochSeconds * 1000
-        : entryStartMs(anchor);
+        : (tool?.startedAtMs ?? entryStartMs(anchor));
     let endedAtMs =
       task.endedAtEpochSeconds !== undefined ? task.endedAtEpochSeconds * 1000 : undefined;
     if (
@@ -393,6 +503,9 @@ export function collectBackgroundTasks(
       ...(actor !== undefined ? { actor } : {}),
       ...(task.summary !== undefined ? { summary: task.summary } : {}),
       ...(task.error !== undefined ? { error: task.error } : {}),
+      ...(parseClaudeBackgroundTaskExitCode(task.summary) !== undefined
+        ? { exitCode: parseClaudeBackgroundTaskExitCode(task.summary) }
+        : {}),
       ...(task.modelId !== undefined ? { modelId: task.modelId } : {}),
       ...(startedAtMs !== undefined ? { startedAtMs } : {}),
       ...(endedAtMs !== undefined ? { endedAtMs } : {}),
@@ -416,15 +529,21 @@ export function collectBackgroundTasks(
           : null;
     if (!kind) continue;
     const command = tool.command;
-    const prompt = asString(tool.rawInput.prompt);
-    const description = asString(tool.rawInput.description);
+    const prompt =
+      asString(tool.rawInput.prompt) ??
+      (kind === 'subagent' ? firstLaunchTextBlock(tool) : undefined);
+    const description =
+      asString(asRecord(tool.rawOutput)?.description) ??
+      asString(tool.rawInput.description) ??
+      (kind === 'shell' ? firstLaunchTextBlock(tool) : undefined) ??
+      (kind === 'subagent' && declared && tool.title !== tool.toolName ? tool.title : undefined);
     const actor = asString(tool.rawInput.subagent_type);
     const sessionId = readToolChildSessionId(tool);
     const status =
       declared && tool.status !== 'failed'
         ? 'running'
         : deriveToolCallStatus(kind, tool.status, isTurnLive(tool.entry));
-    const startedAtMs = entryStartMs(tool.entry);
+    const startedAtMs = tool.startedAtMs ?? entryStartMs(tool.entry);
     const endedAtMs =
       kind === 'subagent' && status === 'completed' ? finite(tool.entry.endedAt) : undefined;
     tasks.push({
@@ -455,6 +574,8 @@ export function collectBackgroundTasks(
       source: 'tool_call',
     });
   }
+
+  applyClaudeTaskNotifications(tasks, notificationsByTaskId, notificationsByToolUseId);
 
   return sortBackgroundTasks(tasks);
 }

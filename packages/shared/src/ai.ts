@@ -1510,6 +1510,12 @@ export type MessageContent =
       locations?: ToolCallLocation[];
       rawInput?: { [k: string]: unknown };
       rawOutput?: { [k: string]: unknown };
+      /**
+       * Wall-clock time the agent first reported this call (replayed Claude
+       * records carry the original transcript time). Absent on history persisted
+       * before replay timestamps existed; consumers fall back to the entry time.
+       */
+      startedAt?: number;
       /** Small provider-neutral marker for tool-like status rows rendered in the transcript. */
       activityKind?: 'context_compaction' | 'codex_retry';
       /**

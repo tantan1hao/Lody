@@ -57,7 +57,7 @@ function httpLink(value: string | undefined) {
 export function JiangongBoardSummary({
   groups,
   attention,
-  additionalAttention,
+  counts,
   freshLedger,
   now,
   onProject,
@@ -66,7 +66,11 @@ export function JiangongBoardSummary({
 }: {
   groups: SummaryProject[];
   attention: ReadonlySet<string>;
-  additionalAttention: number;
+  /**
+   * 主脑泳道的计数存在时，「要你处理」「在跑」都以它为准（和首页、侧栏同一个数）；
+   * null 时按旧逻辑数旧流程卡。
+   */
+  counts: { attention: number; running: number } | null;
   freshLedger?: ReactNode;
   now: Date;
   onProject: (project: string) => void;
@@ -181,13 +185,13 @@ export function JiangongBoardSummary({
   const stats = [
     {
       label: stateLabels.attention,
-      count: attention.size + additionalAttention,
+      count: counts ? counts.attention : attention.size,
       color: 'text-status-fail',
       onClick: onAttention,
     },
     {
       label: stateLabels.running,
-      count: rows.reduce((sum, row) => sum + row.running, 0),
+      count: counts ? counts.running : rows.reduce((sum, row) => sum + row.running, 0),
       color: 'text-status-running',
     },
     {
