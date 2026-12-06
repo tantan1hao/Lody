@@ -15,6 +15,10 @@ const { chromium, expect } = require('@playwright/test');
 const workspaceId = 'lw_local';
 const machineId = '00000000-0000-4000-8000-000000000010';
 const userId = 'local:owner';
+const homeTasks = [
+  { id: 'decide', title: '确认测试任务', status: '等长官' },
+  { id: 'run', title: '执行测试任务', status: '进行中' },
+];
 const sessions = [
   {
     id: '00000000-0000-4000-8000-000000000011',
@@ -110,6 +114,7 @@ async function seedStreams(origin) {
       cliVersion: '0.0.0',
       os: 'darwin',
       sessions: sessions.map(({ id }) => id),
+      brainTasks: { tasks: homeTasks.map((task) => ({ ...task, updatedAt: timestamp })) },
     });
     for (const { id, title, text } of sessions) {
       const docId = `session-${id}`;
@@ -159,7 +164,7 @@ function getSessionStreamId(url) {
   return /^\/ds\/lody\/([^/]+:s:[^/]+)(?:\/|$)/.exec(path)?.[1];
 }
 
-export async function assertColdStartSessionSubscription({ dist }) {
+export async function withColdStartFixture({ dist }, drive) {
   const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
   try {
     // An empty board disables the dev entry's local fallback session. The rows
@@ -169,103 +174,142 @@ export async function assertColdStartSessionSubscription({ dist }) {
     const fixture = await startFixture({ dist, board });
     try {
       await seedStreams(fixture.origin);
-      const browser = await chromium.launch({ headless: true });
-      try {
-        const context = await browser.newContext({
-          locale: 'en-US',
-          viewport: { width: 390, height: 844 },
-          isMobile: true,
-          hasTouch: true,
-          serviceWorkers: 'block',
-        });
-        await context.route('**/*', (route) =>
-          new URL(route.request().url()).origin === fixture.origin
-            ? route.continue()
-            : route.abort()
-        );
-        const page = await context.newPage();
-        const requestedStreams = [];
-        const streamResponses = [];
-        const pageErrors = [];
-        page.on('pageerror', (error) => pageErrors.push(error.message));
-        page.on('request', (request) => {
-          const streamId = getSessionStreamId(request.url());
-          if (streamId) requestedStreams.push({ streamId, method: request.method() });
-        });
-        page.on('response', (response) => {
-          const streamId = getSessionStreamId(response.url());
-          if (streamId) {
-            streamResponses.push({
-              streamId,
-              method: response.request().method(),
-              status: response.status(),
-            });
-          }
-        });
-        await page.clock.install();
-        const firstMetaSync = page.waitForEvent('console', {
-          predicate: (message) =>
-            message.text().includes('repo meta room first remote sync completed'),
-          timeout: 20_000,
-        });
-        await Promise.all([page.goto(fixture.origin), firstMetaSync]);
-        await expect(page.locator('[data-home-glance]')).toBeVisible({ timeout: 20_000 });
-
-        // Advance past the old 10s eager-sync cooldown in both pre-click states.
-        // Playwright controls the clock; Streams reads and responses still use real HTTP.
-        await page.clock.runFor(12_000);
-        const homeRequests = requestedStreams.slice();
-        assert.deepEqual(homeRequests, [], 'home requested session streams before an open');
-        const navigation = page.getByRole('button', { name: 'Navigation Menu', exact: true });
-        await navigation.click();
-        const sidebar = page.getByRole('dialog', { name: 'Navigation Menu', exact: true });
-        const [mainBrain, second] = sessions;
-        const mainBrainRow = sidebar.getByRole('link', { name: mainBrain.title, exact: true });
-        await expect(mainBrainRow).toBeVisible();
-        await expect(sidebar.getByRole('link', { name: second.title, exact: true })).toBeVisible();
-        await page.clock.runFor(12_000);
-        const sidebarRequests = requestedStreams.slice(homeRequests.length);
-        assert.deepEqual(sidebarRequests, [], 'sidebar requested session streams before an open');
-
-        const streamId = sessionStreamId(mainBrain.id);
-        const sessionUrl = `${fixture.origin}/local/sessions/${mainBrain.id}`;
-        const history = page.getByText(mainBrain.text, { exact: true });
-        try {
-          await mainBrainRow.click();
-          await expect(page).toHaveURL(sessionUrl);
-          await expect(history).toBeVisible({ timeout: 20_000 });
-          assert.ok(
-            streamResponses.some(
-              ({ streamId: id, method, status }) =>
-                id === streamId && method === 'GET' && status >= 200 && status < 300
-            ),
-            'opening the session must successfully read its body stream'
-          );
-        } catch (error) {
-          throw new Error(
-            `Opening ${mainBrain.title} at ${page.url()} failed\n${JSON.stringify({ requestedStreams, streamResponses, pageErrors })}`,
-            { cause: error }
-          );
-        }
-        assert.deepEqual(
-          [...new Set(requestedStreams.map((request) => request.streamId))],
-          [streamId]
-        );
-        return {
-          homeRequests: homeRequests.length,
-          sidebarRequests: sidebarRequests.length,
-          openedRequests: requestedStreams,
-          streamResponses,
-          sessionUrl,
-          visibleHistory: await history.textContent(),
-        };
-      } finally {
-        await browser.close();
-      }
+      return await drive(fixture.origin);
     } finally {
       await fixture.stop();
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+export async function assertColdStartSessionSubscription({ dist }) {
+  return withColdStartFixture({ dist }, async (origin) => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext({
+        locale: 'en-US',
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+        serviceWorkers: 'block',
+      });
+      await context.route('**/*', (route) =>
+        new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
+      );
+      const page = await context.newPage();
+      const requestedStreams = [];
+      const streamResponses = [];
+      const pageErrors = [];
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+      page.on('request', (request) => {
+        const streamId = getSessionStreamId(request.url());
+        if (streamId) requestedStreams.push({ streamId, method: request.method() });
+      });
+      page.on('response', (response) => {
+        const streamId = getSessionStreamId(response.url());
+        if (streamId) {
+          streamResponses.push({
+            streamId,
+            method: response.request().method(),
+            status: response.status(),
+          });
+        }
+      });
+      await page.clock.install();
+      const firstMetaSync = page.waitForEvent('console', {
+        predicate: (message) =>
+          message.text().includes('repo meta room first remote sync completed'),
+        timeout: 20_000,
+      });
+      await Promise.all([page.goto(origin), firstMetaSync]);
+      for (const task of homeTasks) {
+        await expect(page.locator(`[data-home-glance-row="${task.id}"]`)).toContainText(task.title);
+      }
+
+      // Advance past the old 10s eager-sync cooldown in both pre-click states.
+      // Playwright controls the clock; Streams reads and responses still use real HTTP.
+      await page.clock.runFor(12_000);
+      const homeRequests = requestedStreams.slice();
+      assert.deepEqual(homeRequests, [], 'home requested session streams before an open');
+      const navigation = page.getByRole('button', { name: 'Navigation Menu', exact: true });
+      await navigation.click();
+      const sidebar = page.getByRole('dialog', { name: 'Navigation Menu', exact: true });
+      const [mainBrain, second] = sessions;
+      const mainBrainRow = sidebar.getByRole('link', { name: mainBrain.title, exact: true });
+      await expect(mainBrainRow).toBeVisible();
+      await expect(sidebar.getByRole('link', { name: second.title, exact: true })).toBeVisible();
+      await page.clock.runFor(12_000);
+      const sidebarRequests = requestedStreams.slice(homeRequests.length);
+      assert.deepEqual(sidebarRequests, [], 'sidebar requested session streams before an open');
+
+      const streamId = sessionStreamId(mainBrain.id);
+      const sessionUrl = `${origin}/local/sessions/${mainBrain.id}`;
+      const history = page.getByText(mainBrain.text, { exact: true });
+      try {
+        await mainBrainRow.click();
+        await expect(page).toHaveURL(sessionUrl);
+        await expect(history).toBeVisible({ timeout: 20_000 });
+        assert.ok(
+          streamResponses.some(
+            ({ streamId: id, method, status }) =>
+              id === streamId && method === 'GET' && status >= 200 && status < 300
+          ),
+          'opening the session must successfully read its body stream'
+        );
+      } catch (error) {
+        throw new Error(
+          `Opening ${mainBrain.title} at ${page.url()} failed\n${JSON.stringify({ requestedStreams, streamResponses, pageErrors })}`,
+          { cause: error }
+        );
+      }
+      assert.deepEqual(
+        [...new Set(requestedStreams.map((request) => request.streamId))],
+        [streamId]
+      );
+      return {
+        homeRequests: homeRequests.length,
+        sidebarRequests: sidebarRequests.length,
+        openedRequests: requestedStreams,
+        streamResponses,
+        sessionUrl,
+        visibleHistory: await history.textContent(),
+      };
+    } finally {
+      await browser.close();
+    }
+  });
+}
+
+export async function measureColdStartFixture({ dist, screenshot }) {
+  return withColdStartFixture({ dist }, async (origin) => {
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL('./scripts/cold-start-check.mjs', import.meta.url)), origin],
+      {
+        env: {
+          PATH: process.env.PATH,
+          LODY_COLD_START_LOCAL_ONLY: '1',
+          LODY_COLD_START_SCREENSHOT: screenshot ?? '',
+        },
+        stdio: ['ignore', 'pipe', 'inherit'],
+        timeout: 60_000,
+      }
+    );
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+    });
+    const [code] = await once(child, 'close');
+    return { code, result: JSON.parse(stdout) };
+  });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { code, result } = await measureColdStartFixture({
+    dist: fileURLToPath(new URL('./dist', import.meta.url)),
+    screenshot: process.env.LODY_COLD_START_SCREENSHOT,
+  });
+  console.log(JSON.stringify(result, null, 2));
+  if (code !== 0 || result.home !== 'task-rows') process.exitCode = 1;
 }

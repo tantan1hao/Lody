@@ -125,16 +125,21 @@ async function measure(url) {
           }
           const root = document.getElementById('root');
           const failure = root?.querySelector('[data-role="status"]')?.closest('[role="alert"]');
-          const screen = [
-            ...(root?.querySelectorAll('[data-home-glance-row], [data-home-glance-empty]') ?? []),
-          ].some((element) => element.textContent.trim() && visible(element));
+          const home = ['decide', 'run'].every((row) => {
+            const element = root?.querySelector(`[data-home-glance-row="${row}"]`);
+            return visible(element) && Boolean(element.textContent.trim());
+          })
+            ? 'task-rows'
+            : visible(root?.querySelector('[data-home-glance-empty]'))
+              ? 'empty-board'
+              : undefined;
           const login = root?.querySelector('input[type="password"]');
           const type =
             visible(failure) && /启动失败|Boot failed/.test(failure.innerText)
               ? 'boot-failed'
               : visible(login)
                 ? 'login-required'
-                : screen
+                : home
                   ? 'home-content'
                   : undefined;
           return (
@@ -142,6 +147,7 @@ async function measure(url) {
               type,
               timeMs: Math.round(performance.now()),
               wallMs: performance.timeOrigin + performance.now(),
+              home,
               detail: type === 'boot-failed' ? failure.innerText : undefined,
             }
           );
@@ -164,6 +170,7 @@ async function measure(url) {
       budgetMs,
       budgetBytes,
       homeContentMs: firstScreen?.type === 'home-content' ? firstScreen.timeMs : null,
+      home: firstScreen?.home,
       observedAtMs: firstScreen?.timeMs ?? null,
       downloadedBytes: transfers.reduce((sum, transfer) => sum + transfer.bytes, 0),
       detail: firstScreen?.detail,

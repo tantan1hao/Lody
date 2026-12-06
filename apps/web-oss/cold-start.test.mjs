@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { assertColdStartSessionSubscription } from './cold-start-session-browser.mjs';
 
 const dist = process.env.LODY_COLD_START_DIST ?? fileURLToPath(new URL('./dist', import.meta.url));
@@ -14,6 +15,11 @@ const html = await readFile(resolve(dist, 'index.html'), 'utf8');
 const inline = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
 const entry = inline?.match(/import\(["'](\/assets\/[^"']+\.js)["']\)/)?.[1];
 const entryBudget = 2.5 * 1024 * 1024;
+const transferBudget = 3_800_000;
+const bootAssets = Array.from(
+  html.matchAll(/<link\b[^>]*href="([^"]+)"[^>]*\bdata-lody-boot\b/g),
+  ([, url]) => url
+);
 
 test('startup JavaScript stays in budget and avoids the diagram runtime', async (context) => {
   assert.ok(entry, 'inline boot must import an application entry');
@@ -56,6 +62,26 @@ test('HTML preloads each primary WASM with the entry and authorizes its inline b
   assert.ok(csp?.includes(`'sha256-${createHash('sha256').update(inline).digest('base64')}'`));
 });
 
+test('preloaded assets fit the release transfer budget with deployable gzip sidecars', async (context) => {
+  assert.ok(bootAssets.includes(entry));
+  assert.ok(
+    bootAssets.some((url) => url.endsWith('.css')),
+    'missing startup CSS'
+  );
+  assert.equal(bootAssets.filter((url) => url.endsWith('.wasm')).length, 2);
+  let transferred = 0;
+  for (const url of bootAssets) {
+    const path = resolve(dist, '.' + url);
+    const asset = await readFile(path);
+    const gzip = await readFile(`${path}.gz`);
+    assert.ok(gunzipSync(gzip).equals(asset), `stale gzip sidecar for ${url}`);
+    transferred += gzip.length;
+    context.diagnostic(`${url}: ${gzip.length} B gzip (${asset.length} B raw)`);
+  }
+  context.diagnostic(`preloaded gzip: ${transferred} B (budget ${transferBudget} B)`);
+  assert.ok(transferred <= transferBudget);
+});
+
 test('home and sidebar sync metadata and open the session stream only on click', async (context) => {
   const { homeRequests, sidebarRequests, streamResponses, visibleHistory } =
     await assertColdStartSessionSubscription({ dist });
@@ -70,10 +96,6 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
   const entryBytes = await readFile(resolve(dist, '.' + entry));
   const chunkSize = Math.min(8_192, Math.floor(entryBytes.length / 8));
   assert.ok(chunkSize > 0, 'the application entry must have bytes for seven progress updates');
-  const bootAssets = Array.from(
-    html.matchAll(/<link\b[^>]*href="([^"]+)"[^>]*\bdata-lody-boot\b/g),
-    ([, url]) => url
-  );
   const otherAssets = new Map(
     await Promise.all(
       bootAssets
