@@ -185,6 +185,7 @@ try {
   const bootstrap = await seed(launcherOrigin);
   const headers = Object.fromEntries(bootstrap.headers);
   delete headers['transfer-encoding'];
+  delete headers['content-encoding'];
   headers['content-length'] = bootstrap.body.length;
   // Drain the synthetic SQLite bootstrap at LAN speed before the phone test.
   // Its iterator holds a SQLite read open and would otherwise block other lanes
@@ -217,7 +218,8 @@ try {
       res.writeHead(200, headers);
       if (cutBootstrap) {
         cutBootstrap = false;
-        res.write(bootstrap.body.subarray(0, 4_000_000), () => res.destroy());
+        const socket = res.socket;
+        res.write(bootstrap.body.subarray(0, 4_000_000), () => socket?.end());
       } else {
         res.end(bootstrap.body);
       }
@@ -289,11 +291,15 @@ try {
     return context;
   }
   const context = await createContext();
-  page = await context.newPage();
-  page.on('console', (message) => {
-    if (message.type() === 'error' || message.type() === 'warning') log.push(message.text());
-  });
-  page.on('pageerror', (error) => log.push(String(error)));
+  async function openPage(context) {
+    const opened = await context.newPage();
+    opened.on('console', (message) => {
+      if (message.type() === 'error' || message.type() === 'warning') log.push(message.text());
+    });
+    opened.on('pageerror', (error) => log.push(String(error)));
+    return opened;
+  }
+  page = await openPage(context);
   const cdp = await context.newCDPSession(page);
   await cdp.send('Network.enable');
   await cdp.send('Network.emulateNetworkConditions', {
@@ -342,7 +348,11 @@ try {
     if (first) {
       startedAt ??= Date.now();
       const elapsed = (Date.now() - startedAt) / 1000;
-      assert.equal(transfers.size, 1, 'Slow but active bootstrap restarted');
+      assert.equal(
+        transfers.size,
+        1,
+        `Slow but active bootstrap restarted: ${JSON.stringify([...transfers.values()])}`
+      );
       assert.ok(!first.error, `Slow but active bootstrap was aborted: ${first.error}`);
       assert.ok(
         !log.some((line) => line.includes('join first sync failed') && line.includes(metaPath)),
@@ -368,7 +378,9 @@ try {
   assert.equal(transfers.size, 1, 'Expected one bootstrap request through home');
   assert.ok(first.seconds > 120 && first.bytes >= 28_000_000, JSON.stringify(first));
   assert.ok(after120 > early && early > 0, 'Expected two increasing visible byte counts');
-  assert.match(await home.innerText(), new RegExp(finalCardTitle));
+  const finalCard = () =>
+    page.locator('[data-home-glance-row="run"]').innerText({ timeout: 5_000 });
+  assert.match(await finalCard(), new RegExp(finalCardTitle));
   await capture('home');
   console.log('Slow first sync OK', { ...first, early, after120, home: await home.innerText() });
 
@@ -377,11 +389,11 @@ try {
   const offsetCount = readOffsets.length;
   cutBootstrap = true;
   const retryContext = await createContext();
-  page = await retryContext.newPage();
+  page = await openPage(retryContext);
   await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   const recovered = page.locator('[data-home-glance-row], [data-home-glance-empty]').first();
   await recovered.waitFor({ state: 'visible', timeout: 45_000 });
-  assert.match(await recovered.innerText(), new RegExp(finalCardTitle));
+  assert.match(await finalCard(), new RegExp(finalCardTitle));
   assert.equal(bootstrapRequests - beforeDrop, 1, 'Recovery must reuse the complete snapshot');
   assert.equal(
     readOffsets[offsetCount],
@@ -396,7 +408,7 @@ try {
   const beforeWarm = bootstrapRequests;
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
   await recovered.waitFor({ state: 'visible', timeout: 15_000 });
-  assert.match(await recovered.innerText(), new RegExp(finalCardTitle));
+  assert.match(await finalCard(), new RegExp(finalCardTitle));
   assert.equal(bootstrapRequests, beforeWarm, 'Warm reload must use its persisted metadata cursor');
   console.log('Warm reload OK', { bootstrapRequests: 0 });
   await retryContext.close();

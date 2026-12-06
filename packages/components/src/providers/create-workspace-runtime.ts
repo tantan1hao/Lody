@@ -4623,7 +4623,13 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   document.addEventListener('visibilitychange', handleVisibilityChange);
   stateReconciliation = startStateReconciliation({
     repo,
-    canReconcile: () => transportAttached && !disposePromise && isBrowserOnline(),
+    // The initial meta join already owns replay. A reconciliation read can
+    // start another bootstrap from the same unsaved cursor while it is running.
+    canReconcile: () =>
+      transportAttached &&
+      !disposePromise &&
+      isBrowserOnline() &&
+      (!useMetaDownloadIdleTimeout || initialMetaSyncCompleted),
     getSessionHistories: () => new Map(observedSessionHistories),
     refreshPresence: () => presenceTransport.refreshSnapshot(),
     withReconnectConnection: isSelfHostedAppPlatform()

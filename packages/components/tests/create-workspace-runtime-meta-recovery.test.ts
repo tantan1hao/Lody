@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
   const flush = vi.fn(async () => {});
   const destroy = vi.fn(async () => {});
   const reconnect = vi.fn(async () => {});
+  const sync = vi.fn(async () => ({ outcome: 'synced' }));
   const listDoc = vi.fn(async () => []);
   const watch = vi.fn(() => ({ unsubscribe: vi.fn() }));
   const joinMetaRoom = vi.fn();
@@ -47,6 +48,7 @@ const mocks = vi.hoisted(() => {
     flush,
     destroy,
     reconnect,
+    sync,
     listDoc,
     watch,
     joinMetaRoom,
@@ -164,6 +166,7 @@ vi.mock('loro-repo', () => ({
       flush: mocks.flush,
       destroy: mocks.destroy,
       reconnect: mocks.reconnect,
+      sync: mocks.sync,
       listDoc: mocks.listDoc,
       watch: mocks.watch,
     })),
@@ -329,6 +332,7 @@ describe('createWorkspaceRuntime meta recovery lifecycle', () => {
     mocks.flush.mockClear();
     mocks.destroy.mockClear();
     mocks.reconnect.mockClear();
+    mocks.sync.mockClear();
     mocks.listDoc.mockClear();
     mocks.watch.mockClear();
     mocks.joinMetaRoom.mockReset();
@@ -730,6 +734,8 @@ describe('createWorkspaceRuntime meta recovery lifecycle', () => {
     await vi.advanceTimersByTimeAsync(121_000);
     expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(1);
     expect(mocks.remoteCursorDelete).not.toHaveBeenCalled();
+
+    expect(mocks.sync).not.toHaveBeenCalled();
 
     firstSync.reject(new TypeError('metadata download stalled'));
     await flushPromises();

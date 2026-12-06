@@ -38,7 +38,7 @@ export function createMetaSyncFetch({
     // The Streams client classifies TypeError as a retryable network failure.
     const timeout = new TypeError(`Workspace metadata download stalled for ${idleMs}ms`);
     const signal = init?.signal ? AbortSignal.any([init.signal, idle.signal]) : idle.signal;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = () => {
       clearTimeout(timer);
       timer = setTimeout(() => idle.abort(timeout), idleMs);

@@ -45,7 +45,8 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
 ## Web OSS metadata download
 
 - Finite metadata reads use an idle timeout that renews on body bytes. The
-  outer first-sync wait follows the transport outcome for Web OSS.
+  outer first-sync wait follows the transport outcome for Web OSS. Background
+  reconciliation waits for the first metadata join to finish.
 - A reconnect keeps durable metadata cursors. An interrupted multipart
   bootstrap can reuse a complete snapshot at its advertised snapshot offset.
   Its remaining increments always go through normal Streams catch-up and the
