@@ -45,7 +45,7 @@ describe('wf native session live read', () => {
     for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('hides context that Codex injects as user rows and keeps what the user said', () => {
+  it('preserves foldable context and user speech through the native file reader', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-native-session-'));
     temps.push(dir);
     const codexFile = path.join(dir, `rollout-2026-12-01T00-00-00-${CODEX_ID}.jsonl`);
@@ -58,6 +58,12 @@ describe('wf native session live read', () => {
           content: parts.map((text) => ({ type: 'input_text', text })),
         },
       });
+    const projectRules =
+      '# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n' +
+      'Use the project formatter.\n'.repeat(200) +
+      '</INSTRUCTIONS>';
+    const environment = '<environment_context>\n  <cwd>/work</cwd>\n</environment_context>';
+    const cardPrompt = '【wf 任务 example｜第 1 轮】\n' + 'Review the example component.\n'.repeat(180) + 'End of card.';
     writeLines(codexFile, [
       JSON.stringify({
         type: 'response_item',
@@ -67,11 +73,8 @@ describe('wf native session live read', () => {
           content: [{ type: 'input_text', text: 'You are Codex' }],
         },
       }),
-      userRow([
-        '# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# AGENTS.md — 全局规则底座（只放红线 + 路由）\n</INSTRUCTIONS>',
-        '<environment_context>\n  <cwd>/work</cwd>\n</environment_context>',
-      ]),
-      userRow(['【wf 任务 lody-1201-06d｜第 1 轮】\n## 目标\n原话介入']),
+      userRow([projectRules, environment]),
+      userRow([cardPrompt]),
       userRow(['<user_instructions>\n照规矩来\n</user_instructions>']),
       userRow(['<INSTRUCTIONS>\n旧格式\n</INSTRUCTIONS>']),
       userRow(['<subagent_notification>\n{"agent_path":"x","status":"completed"}\n</subagent_notification>']),
@@ -80,10 +83,14 @@ describe('wf native session live read', () => {
     ]);
 
     const read = readNativeSessionFile(codexFile, 'codex', emptyNativeLiveCursor());
-    expect(read.added.map((entry) => [entry.role, entry.text])).toEqual([
-      ['user', '【wf 任务 lody-1201-06d｜第 1 轮】\n## 目标\n原话介入'],
-      ['user', '第 2 轮：接着修'],
-      ['user', 'AGENTS.md 里的 <INSTRUCTIONS> 这段为什么会显示出来？'],
+    expect(read.added.map((entry) => [entry.role, entry.injectedContext ?? null, entry.text])).toEqual([
+      ['user', 'project-rules', projectRules],
+      ['user', 'environment', environment],
+      ['user', null, cardPrompt],
+      ['user', 'project-rules', '<INSTRUCTIONS>\n旧格式\n</INSTRUCTIONS>'],
+      ['user', 'environment', environment],
+      ['user', null, '第 2 轮：接着修'],
+      ['user', null, 'AGENTS.md 里的 <INSTRUCTIONS> 这段为什么会显示出来？'],
     ]);
   });
 

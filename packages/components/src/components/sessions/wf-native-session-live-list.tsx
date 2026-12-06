@@ -1,4 +1,7 @@
-import type { NativeLiveEntry } from './wf-native-session-live';
+import { InjectedContextRow } from '../ai-gui/injected-context-row';
+import { DEFAULT_CONVERSATION_FONT_SIZE } from '../../atoms/settings';
+import { UserPlainTextBlock } from '../ai-gui/view';
+import { isWfCardPrompt, type NativeLiveEntry } from './wf-native-session-live';
 
 export function WfNativeSessionLiveList({ entries }: { entries: readonly NativeLiveEntry[] }) {
   if (entries.length === 0) return null;
@@ -19,7 +22,13 @@ export function WfNativeSessionLiveList({ entries }: { entries: readonly NativeL
               {entry.toolName}
             </div>
           ) : null}
-          <pre className="whitespace-pre-wrap font-sans">{entry.text}</pre>
+          {entry.injectedContext ? (
+            <InjectedContextRow kind={entry.injectedContext} text={entry.text} />
+          ) : isWfCardPrompt(entry) ? (
+            <UserPlainTextBlock text={entry.text} fontSize={DEFAULT_CONVERSATION_FONT_SIZE} />
+          ) : (
+            <pre className="whitespace-pre-wrap font-sans">{entry.text}</pre>
+          )}
         </article>
       ))}
     </div>

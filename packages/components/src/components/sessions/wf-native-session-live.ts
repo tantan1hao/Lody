@@ -1,3 +1,5 @@
+import { splitInjectedContext, type InjectedContextKind } from '../ai-gui/injected-context';
+
 export type NativeSessionKind = 'codex' | 'grok';
 
 export type NativeLiveEntry = {
@@ -5,6 +7,7 @@ export type NativeLiveEntry = {
   role: 'user' | 'assistant' | 'tool';
   text: string;
   toolName: string | null;
+  injectedContext?: InjectedContextKind;
 };
 
 export type NativeLiveCursor = {
@@ -100,7 +103,7 @@ export function applyNativeSessionText(
       added.push({
         ...entry,
         id: `${kind}:${cursor.offset}:${added.length}`,
-        text: clip(entry.text),
+        text: clipNativeLiveEntryText(entry),
       });
     }
   }
@@ -118,9 +121,18 @@ export function applyNativeSessionText(
   };
 }
 
-function clip(text: string): string {
-  if (text.length <= MAX_ENTRY_TEXT) return text;
-  return text.slice(0, MAX_ENTRY_TEXT);
+export function isWfCardPrompt(entry: Pick<NativeLiveEntry, 'role' | 'text'>): boolean {
+  return (
+    entry.role === 'user' &&
+    (entry.text.startsWith('【wf 任务 ') ||
+      entry.text.startsWith('你是这件结果的负责人：从现在一直做到下面的验证命令通过。'))
+  );
+}
+
+export function clipNativeLiveEntryText(entry: Omit<NativeLiveEntry, 'id'>): string {
+  return entry.injectedContext || isWfCardPrompt(entry)
+    ? entry.text
+    : entry.text.slice(0, MAX_ENTRY_TEXT);
 }
 
 function parseNativeSessionLine(
@@ -140,15 +152,7 @@ function parseNativeSessionLine(
 export function parseCodexRow(row: Record<string, unknown>): Array<Omit<NativeLiveEntry, 'id'>> {
   if (row.type !== 'response_item' || !row.payload || typeof row.payload !== 'object') return [];
   const payload = row.payload as Record<string, unknown>;
-  if (payload.type === 'message') {
-    if (payload.role !== 'user' && payload.role !== 'assistant') return [];
-    const text =
-      payload.role === 'user'
-        ? contentText(withoutCodexInjectedParts(payload.content))
-        : contentText(payload.content);
-    if (!text) return [];
-    return [{ role: payload.role, text, toolName: null }];
-  }
+  if (payload.type === 'message') return parseCodexMessage(payload);
   if (payload.type === 'custom_tool_call' || payload.type === 'function_call') {
     const toolName = typeof payload.name === 'string' && payload.name ? payload.name : 'tool';
     const text = toolInputText(payload.input ?? payload.arguments) || toolName;
@@ -162,29 +166,38 @@ export function parseCodexRow(row: Record<string, unknown>): Array<Omit<NativeLi
   return [];
 }
 
-/**
- * Codex stores context it injects itself (AGENTS.md, environment, sub-agent
- * notices) as user-role rows. Nobody typed them, so they are not user speech.
- */
-const CODEX_INJECTED_USER_TEXT =
-  /^(?:# AGENTS\.md instructions\b|<(?:INSTRUCTIONS|user_instructions|environment_context|subagent_notification|turn_aborted|user_shell_command|skills_instructions|permissions instructions|collaboration_mode|system-reminder)[\s>])/;
+// Other Codex notices remain filtered from the conversation.
+const CODEX_USER_NOTICE =
+  /^<(?:user_instructions|subagent_notification|turn_aborted|user_shell_command|collaboration_mode|system-reminder)[\s>]/;
 
-export function isCodexInjectedUserText(text: string): boolean {
-  return CODEX_INJECTED_USER_TEXT.test(text.trimStart());
-}
+function parseCodexMessage(payload: Record<string, unknown>): Array<Omit<NativeLiveEntry, 'id'>> {
+  const { role, content } = payload;
+  if (role !== 'user' && role !== 'developer' && role !== 'assistant') return [];
+  const entries: Array<Omit<NativeLiveEntry, 'id'>> = [];
+  let ordinary: string[] = [];
+  const flushOrdinary = () => {
+    const text = ordinary.join('\n').trim();
+    if (text && role !== 'developer') entries.push({ role, text, toolName: null });
+    ordinary = [];
+  };
 
-function withoutCodexInjectedParts(content: unknown): unknown {
-  if (typeof content === 'string') return isCodexInjectedUserText(content) ? '' : content;
-  if (!Array.isArray(content)) return content;
-  return content.filter((part) => {
-    const text =
-      typeof part === 'string'
-        ? part
-        : part && typeof part === 'object'
-          ? ((part as Record<string, unknown>).text ?? (part as Record<string, unknown>).content)
-          : null;
-    return typeof text !== 'string' || !isCodexInjectedUserText(text);
-  });
+  const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [content] : [];
+  for (const block of blocks) {
+    const text = contentText([block], false);
+    if (!text) continue;
+    if (role === 'user' && CODEX_USER_NOTICE.test(text.trimStart())) continue;
+    const contentType = block && typeof block === 'object' && 'type' in block ? block.type : null;
+    for (const segment of splitInjectedContext(role, contentType, text)) {
+      if (segment.kind) {
+        flushOrdinary();
+        entries.push({ role: 'user', text: segment.text, toolName: null, injectedContext: segment.kind });
+      } else if (segment.text.trim()) {
+        ordinary.push(segment.text);
+      }
+    }
+  }
+  flushOrdinary();
+  return entries;
 }
 
 function parseGrokRow(row: Record<string, unknown>): Array<Omit<NativeLiveEntry, 'id'>> {
@@ -225,7 +238,7 @@ function toolInputText(value: unknown): string {
   return '';
 }
 
-function contentText(value: unknown): string {
+function contentText(value: unknown, trim = true): string {
   if (typeof value === 'string') return value.trim();
   if (!Array.isArray(value)) return '';
   const parts: string[] = [];
@@ -239,5 +252,6 @@ function contentText(value: unknown): string {
     if (typeof record.text === 'string' && record.text.trim()) parts.push(record.text);
     else if (typeof record.content === 'string' && record.content.trim()) parts.push(record.content);
   }
-  return parts.join('\n').trim();
+  const text = parts.join('\n');
+  return trim ? text.trim() : text;
 }
