@@ -7,7 +7,7 @@ import {
   type WfPointerPageOptions,
   type WfSessionPointer,
 } from '../../../../../apps/cli/src/lib/wf-pointer-reader';
-import type { NativeLiveCursor, NativeLiveEntry } from './wf-native-session-live';
+import { clipNativeLiveEntryText, type NativeLiveCursor, type NativeLiveEntry } from './wf-native-session-live';
 
 export type NativeSessionKind = WfSessionPointer['provider'];
 
@@ -98,7 +98,7 @@ export function readNativeSessionFile(
 }
 
 function clipEntries(entries: NativeLiveEntry[]) {
-  return entries.map((entry) => ({ ...entry, text: entry.text.slice(0, 4000) }));
+  return entries.map((entry) => ({ ...entry, text: clipNativeLiveEntryText(entry) }));
 }
 
 export function findNativeSessionFile(input: {
