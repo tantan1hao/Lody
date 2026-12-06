@@ -19,8 +19,12 @@ const streams = pathToFileURL(
 const { StreamsCrdt, createFlockAdapter } = await import(new URL('flock.js', streams).href);
 const { compress, decompress } = await import(new URL('zstd.js', streams).href);
 
-const [distArg, proofArg] = process.argv.slice(2);
-assert.ok(distArg && proofArg, 'Usage: snapshot-heal-check.mjs DIST PROOF');
+const [distArg, proofArg, mode] = process.argv.slice(2);
+assert.ok(
+  distArg && proofArg && (!mode || mode === '--slow-only'),
+  'Usage: snapshot-heal-check.mjs DIST PROOF [--slow-only]'
+);
+
 const dist = resolve(distArg);
 const proof = resolve(proofArg);
 const build = await readFile(join(dist, 'index.html'), 'utf8');
@@ -35,7 +39,7 @@ await writeFile(board, JSON.stringify({ wfBoard: { at: 0, cards: [], holds: [] }
 
 const metaPath = '/ds/lody/lw_local:meta';
 const contentType = { 'content-type': 'application/octet-stream' };
-const deadline = AbortSignal.timeout(155_000);
+const deadline = AbortSignal.timeout(410_000);
 const log = [];
 let browser;
 let launcher;
@@ -48,7 +52,7 @@ const hardStop = setTimeout(() => {
   launcher?.kill('SIGTERM');
   console.error('Snapshot check exceeded total timeout');
   process.exit(1);
-}, 170_000);
+}, 430_000);
 
 function record(event, fields = {}) {
   const entry = { event, ...fields };
@@ -192,12 +196,14 @@ function isMetaRequest(url, suffix) {
   return suffix === '/snapshot/' ? path.startsWith(metaPath + suffix) : path === metaPath + suffix;
 }
 
-async function waitForSnapshot(minimumOffset) {
-  const stopAt = Date.now() + 95_000;
+async function waitForSnapshot(minimumOffset, { timeoutMs = 95_000, inspect = () => {} } = {}) {
+  const stopAt = Date.now() + timeoutMs;
   do {
-    const current = await head();
-    if (Number(current.snapshot) >= Number(minimumOffset) && current.gap < 128 * 1024) {
-      return current;
+    if ((await inspect()) !== false) {
+      const current = await head();
+      if (Number(current.snapshot) >= Number(minimumOffset) && current.gap < 128 * 1024) {
+        return current;
+      }
     }
     await delay(1000, undefined, { signal: deadline });
   } while (Date.now() < stopAt);
@@ -206,8 +212,162 @@ async function waitForSnapshot(minimumOffset) {
   );
 }
 
-try {
-  await startFixture();
+async function checkSlowReplay(checkpoint) {
+  const snapshotBytes = checkpoint.bytes.byteLength;
+  assert.equal(await putSnapshot(checkpoint.offset, checkpoint.bytes), 204);
+  const writer = new Flock('slow-replay-writer');
+  const transport = makeTransport(writer);
+  const context = await newContext();
+  try {
+    const target = await context.newPage();
+    page = target;
+    await target.addInitScript(() => {
+      // Keep the viewport usable while controlling only the visibility signal.
+      let visible = false;
+      Object.defineProperty(document, 'visibilityState', {
+        get: () => (visible ? 'visible' : 'hidden'),
+      });
+      window.revealForSnapshotCheck = () => {
+        visible = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+    });
+    const firstSync = target.waitForEvent('console', {
+      predicate: (message) =>
+        message
+          .text()
+          .includes('createWorkspaceRuntime: repo meta room first remote sync completed'),
+      timeout: 30_000,
+    });
+    await Promise.all([openHome(target), firstSync]);
+
+    const cdp = await context.newCDPSession(target);
+    await cdp.send('Network.enable');
+    const downloads = new Map();
+    let upload;
+    cdp.on('Network.requestWillBeSent', ({ requestId, request, timestamp }) => {
+      if (request.method === 'PUT' && isMetaRequest(request.url, '/snapshot/')) {
+        upload = { requestId, started: timestamp };
+        return;
+      }
+      if (request.method !== 'GET') return;
+      const url = new URL(request.url);
+      const path = decodeURIComponent(url.pathname);
+      let kind;
+      if (isMetaRequest(request.url, '/bootstrap')) kind = 'bootstrap';
+      else if (path === `${metaPath}/snapshot/${checkpoint.offset}`) kind = 'snapshot';
+      else if (
+        path === metaPath &&
+        url.searchParams.get('offset') === checkpoint.offset &&
+        !url.searchParams.has('live')
+      )
+        kind = 'suffix';
+      if (kind) downloads.set(requestId, { kind, started: timestamp, bytes: 0 });
+    });
+    cdp.on('Network.dataReceived', ({ requestId, dataLength, timestamp }) => {
+      const transfer = downloads.get(requestId);
+      if (transfer) {
+        transfer.bytes += dataLength;
+        transfer.lastByte = timestamp;
+      }
+    });
+    cdp.on('Network.loadingFinished', ({ requestId, timestamp }) => {
+      const transfer = downloads.get(requestId);
+      if (transfer) transfer.seconds = timestamp - transfer.started;
+      if (upload?.requestId === requestId) upload.seconds = timestamp - upload.started;
+    });
+    cdp.on('Network.loadingFailed', ({ requestId, errorText }) => {
+      const transfer = downloads.get(requestId);
+      if (transfer) transfer.failure = errorText;
+    });
+
+    // Retain enough incompressible data for the PUT itself to exceed 30 seconds.
+    writer.put(['slow', 'kept'], randomBytes(6_250_000).toString('base64'));
+    writer.put(['slow', 'overwrite'], 'initial');
+    for (let index = 0; index < 17; index++) {
+      writer.set(['slow', 'overwrite'], String.fromCharCode(65 + index).repeat(1024 * 1024));
+      const append = await transport.appendWriteOnly();
+      assert.ok(append.ok && append.value.appended);
+    }
+    writer.set(['slow', 'overwrite'], 'final');
+    const append = await transport.appendWriteOnly();
+    assert.ok(append.ok && append.value.appended);
+    const before = await head();
+    assert.ok(before.gap > 20 * 1024 * 1024, JSON.stringify(before));
+
+    record('Rate-limited replay seeded', { ...before, snapshotBytes });
+    const bytesPerSecond = 190_000;
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 10,
+      downloadThroughput: bytesPerSecond,
+      uploadThroughput: bytesPerSecond,
+    });
+    await delay(13_000, undefined, { signal: deadline });
+    const hiddenDownloads = downloads.size;
+    await target.evaluate(() => window.revealForSnapshotCheck());
+    let appendedDuringRead = false;
+    const healed = await waitForSnapshot(before.tail, {
+      timeoutMs: 220_000,
+      inspect: async () => {
+        const attempts = [...downloads.values()];
+        const kinds = new Set(attempts.map(({ kind }) => kind));
+        const expectedBytes = {
+          snapshot: snapshotBytes,
+          suffix: before.gap,
+          bootstrap: snapshotBytes + before.gap,
+        };
+        const interrupted = attempts.some(
+          ({ kind, failure, bytes }) => failure && bytes < expectedBytes[kind]
+        );
+        if (interrupted || kinds.size < attempts.length) {
+          record('Slow replay interrupted or restarted', { hiddenDownloads, attempts });
+          assert.fail('The rate-limited checkpoint read was interrupted or started again');
+        }
+        const suffix = attempts.find(({ kind }) => kind === 'suffix');
+        if (suffix && suffix.bytes > 1024 * 1024 && !appendedDuringRead) {
+          assert.equal((await head()).snapshot, before.snapshot);
+          writer.put(['slow', 'concurrent'], 'appended while throttled');
+          const written = await transport.appendWriteOnly();
+          assert.ok(written.ok && written.value.appended);
+          appendedDuringRead = true;
+        }
+        // Observe full body completion before probing the newly uploaded offset.
+        return attempts.some(
+          ({ kind, bytes }) => kind !== 'snapshot' && bytes >= expectedBytes[kind]
+        );
+      },
+    });
+    assert.equal(hiddenDownloads, 0, 'A hidden page must not start downloading a checkpoint');
+    const transfers = [...downloads.values()];
+    assert.deepEqual(
+      transfers.map(({ kind }) => kind),
+      ['snapshot', 'suffix']
+    );
+    const downloadSeconds = ({ seconds, lastByte, started }) => seconds ?? lastByte - started;
+    assert.ok(downloadSeconds(transfers[1]) > 120, JSON.stringify(transfers));
+    const downloadedBytes = transfers.reduce((total, transfer) => total + transfer.bytes, 0);
+    assert.equal(downloadedBytes, snapshotBytes + before.gap);
+    assert.ok(appendedDuringRead && healed.gap > 0, 'Keep the concurrent append in the suffix');
+    await expect.poll(() => upload?.seconds, { timeout: 3000 }).toBeGreaterThan(30);
+    record('Slow replay completed in one pass', {
+      bytesPerSecond,
+      downloadedBytes,
+      snapshotBytes,
+      backlogBytes: before.gap,
+      transferSeconds: transfers.reduce((total, transfer) => total + downloadSeconds(transfer), 0),
+      uploadSeconds: upload.seconds,
+      hiddenDownloads,
+      appendedDuringRead,
+      ...healed,
+    });
+  } finally {
+    await transport.close();
+    await context.close();
+  }
+}
+
+async function checkOriginalReplay() {
   const writer = new Flock('synthetic-meta-writer');
   const writerTransport = makeTransport(writer);
   const create = await writerTransport.createStream();
@@ -255,16 +415,19 @@ try {
     })
     .finally(() => writerTransport.close());
 
-  const args =
-    process.env.VERIFY_LODY_SINGLE_PROCESS === '1'
-      ? ['--single-process', '--no-zygote', '--disable-gpu', '--disable-software-rasterizer']
-      : [];
-  browser = await chromium.launch({ headless: true, args, timeout: 15_000 });
   const context = await newContext();
   const attempts = [];
+  let checkpointReads = 0;
   let checks = 0;
   context.on('request', (req) => {
     if (req.method() === 'HEAD' && isMetaRequest(req.url(), '')) checks++;
+    if (
+      req.method() === 'GET' &&
+      isMetaRequest(req.url(), '/snapshot/') &&
+      req.frame().page() === page
+    ) {
+      checkpointReads++;
+    }
   });
   await context.route('**/snapshot/*', async (route) => {
     const req = route.request();
@@ -335,8 +498,8 @@ try {
   assert.equal(attempts.length, 3, 'Online pages must not re-upload the healed backlog');
   record('Periodic checks skipped the healed backlog', { checks });
 
-  await browser.close();
-  browser = undefined;
+  await fresh.close();
+  await context.close();
 
   writerStop.abort();
   await writerJob;
@@ -362,8 +525,35 @@ try {
   assert.equal(await putSnapshot(original.tail, originalSnapshot), 204);
   assert.equal((await verifyReplay()).snapshot, original.tail);
   assert.equal(await putSnapshot(original.tail, originalSnapshot), 204);
-  await verifyReplay();
+  const final = await verifyReplay();
   record('Data replay OK after current, stale, and duplicate snapshots', { ticks });
+  assert.equal(checkpointReads, 1, 'Expected just one replay across both failed PUTs');
+  record('Failed PUT retries reused the downloaded checkpoint', { checkpointReads });
+  return { offset: final.tail, bytes: await compress(writer.exportFile()) };
+}
+
+async function seedSlowReplay() {
+  const flock = new Flock('slow-check-initial');
+  const transport = makeTransport(flock);
+  try {
+    assert.ok((await transport.createStream()).ok);
+    flock.put(['slow', 'starter'], 'initial snapshot');
+    const append = await transport.appendWriteOnly();
+    assert.ok(append.ok && append.value.appended);
+    return { offset: append.value.nextOffset, bytes: await compress(flock.exportFile()) };
+  } finally {
+    await transport.close();
+  }
+}
+
+try {
+  await startFixture();
+  const args =
+    process.env.VERIFY_LODY_SINGLE_PROCESS === '1'
+      ? ['--single-process', '--no-zygote', '--disable-gpu', '--disable-software-rasterizer']
+      : [];
+  browser = await chromium.launch({ headless: true, args, timeout: 15_000 });
+  await checkSlowReplay(await (mode === '--slow-only' ? seedSlowReplay() : checkOriginalReplay()));
 } catch (error) {
   record('FAIL', { message: error.message });
   await page?.screenshot({ path: join(proof, 'failure.png'), timeout: 3000 }).catch(() => {});

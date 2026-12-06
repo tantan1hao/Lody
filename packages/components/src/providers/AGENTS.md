@@ -36,7 +36,10 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
   Upload at that replay's acknowledged Streams cursor and recheck the current
   snapshot position before PUT. A live workspace replica may contain edits that
   have never reached the stream. Keep maintenance outside workspace readiness
-  and cancel it when the durable transport detaches.
+  and cancel it when the durable transport detaches. Read the snapshot and its
+  suffix separately so slow responses hold no SQLite iterator open. Resume
+  only from a fully applied response. Use transfer inactivity deadlines, and
+  start new maintenance rounds only from visible pages.
 
 ## Workspace switching
 
