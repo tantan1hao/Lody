@@ -1182,8 +1182,19 @@ await scenario('offline-catchup', async (result) => {
   const readerPage = await newPhonePage();
   try {
     await openSession(readerPage, sessionIds.s4);
-    const readerTexts = await readerPage.evaluate(() =>
-      [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
+    // A freshly opened reader page renders its transcript asynchronously, so
+    // wait until the five segments actually appear instead of sampling once.
+    const readerTexts = await waitUntil(
+      async () => {
+        const texts = await readerPage.evaluate(() =>
+          [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
+        );
+        return expected.every((segment) => texts.some((rowText) => rowText.includes(segment)))
+          ? texts
+          : null;
+      },
+      30000,
+      'independent reader sees the five segments'
     );
     const readerPositions = expected.map((segment) => readerTexts.findIndex((t) => t.includes(segment)));
     result.details.readerSegmentPositions = readerPositions;
