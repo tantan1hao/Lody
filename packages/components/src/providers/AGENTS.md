@@ -32,6 +32,12 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
   Web OSS uses Streams-only sync. Machine visibility comes from the existing Machine Flock
   owner fallback, and official machine enrollment stays gated separately.
 
+- Web OSS meta snapshot maintenance replays into a fresh, pull-only Flock.
+  Upload at that replay's acknowledged Streams cursor and recheck the current
+  snapshot position before PUT. A live workspace replica may contain edits that
+  have never reached the stream. Keep maintenance outside workspace readiness
+  and cancel it when the durable transport detaches.
+
 ## Workspace switching
 
 - The `$workspaceName` route owns the render-time target slug. Workspace-scoped UI must

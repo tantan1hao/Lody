@@ -96,6 +96,7 @@ import {
 import type { LodyControlConnectionState } from '@/atoms/control-connection';
 import { createManagedStoreCache } from './store-ref-tracker';
 import { startStateReconciliation } from './state-reconciliation';
+import { startMetaSnapshotHealer } from './meta-snapshot-healer';
 import { waitForRoomToSync } from './room-sync';
 import {
   createLocalReconnectLoop,
@@ -488,6 +489,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   let machineRpcStreamsClientReady: Promise<LoroStreamsJsonStreamClient> | null = null;
   let transportStreamsBaseUrl: string | null = null;
   let detachMetaRoomStatusListener: (() => void) | null = null;
+  let stopMetaSnapshotHealer: (() => void) | undefined;
   // Meta room health tracker, registered in roomSyncRegistry like every other
   // room (durable sessions, presence). Recreated fresh on each
   // ensureMetaRoomSynced cycle so stale first-sync/status state from a
@@ -2650,6 +2652,8 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       streamsTokenProvider?.invalidate();
       streamsTokenProvider = null;
     }
+    stopMetaSnapshotHealer?.();
+    stopMetaSnapshotHealer = undefined;
     detachMetaRoomStatusListener?.();
     detachMetaRoomStatusListener = null;
     metaTracker?.dispose();
@@ -3098,6 +3102,27 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           });
           notifyConnectionStateInputsChanged();
           workspaceMetaFirstSynced = true;
+          if (
+            !stopMetaSnapshotHealer &&
+            deps.selfHostedStreams &&
+            eagerSyncSurface === 'web' &&
+            !electronLocalDataPlane &&
+            streamsTokenProvider &&
+            transportStreamsBaseUrl
+          ) {
+            stopMetaSnapshotHealer = startMetaSnapshotHealer({
+              streamUrl: createLoroStreamUrl({
+                baseUrl: transportStreamsBaseUrl,
+                bucketId: LORO_STREAMS_BUCKET_ID,
+                streamId: getLoroMetaStreamId(workspaceId),
+              }),
+              auth: streamsTokenProvider.createAuthCallback(),
+              isJoined: () =>
+                !disposePromise &&
+                metaSub === currentMetaAggregate &&
+                currentMetaSub.status === 'joined',
+            });
+          }
           scheduleStartupAcpCapabilitiesRefresh();
           // Browser session bodies are loaded on demand. Native eager-sync
           // starts after the first meta join and is idempotent across recovery.
