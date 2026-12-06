@@ -92,7 +92,7 @@ import {
   currentWorkspaceSlugAtom,
   setWorkspaceContextAtom,
 } from '@/atoms';
-import { docMetaCacheScopeAtom, sessionMetaAtomFamily } from '@/atoms/doc-meta';
+import { docMetaCacheScopeAtom, machineMetaCacheAtom, sessionMetaAtomFamily } from '@/atoms/doc-meta';
 import { useWorkspaceRouteTargetSlug } from '../providers/workspace-route-target';
 import { resolveWorkspaceDataScope } from '@/lib/workspace-data-scope';
 
@@ -137,6 +137,8 @@ import {
 } from '@/components/sidebar-updated-session-list';
 import { groupSidebarWorthSeeing, sidebarWorkflowMetaAtom } from './sidebar-worth-seeing';
 import { localFullCcRulingsAtom } from '@/lib/local-full-board';
+import { brainLaneCounts, pickBrainTasks } from './jiangong/brain-tasks';
+import { SidebarBrainTaskSection } from './sidebar-brain-tasks';
 import { SidebarUpdateBanner } from '@/components/sidebar-update-banner';
 import { UpdateChangelogDialog } from '@/components/update-changelog-dialog';
 import { pickLocalizedReleaseNotes, readUpdateBannerState } from '@/lib/electron-update-banner';
@@ -3254,6 +3256,28 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const workflowNow = useStableNow(60_000);
   const workflowMeta = useAtomValue(sidebarWorkflowMetaAtom);
   const localCcRulings = useAtomValue(localFullCcRulingsAtom);
+  // 主脑台账和首页、监工页一样从机器信息缓存读（可见机器索引只收
+  // ownerUserId 对得上的机器，会把 local-full 这类不带归属的机器挡在外面）。
+  const brainMachines = useAtomValue(machineMetaCacheAtom);
+  const hasSidebarSession = useCallback(
+    (sessionId: string) => allSidebarItems.some((item) => item.id === sessionId),
+    [allSidebarItems]
+  );
+  const openBrainJiangong = useCallback(() => {
+    if (!workspaceSlug) return;
+    closeMobileDrawer();
+    void router.navigate({ to: '/$workspaceName/jiangong', params: { workspaceName: workspaceSlug } });
+  }, [closeMobileDrawer, router, workspaceSlug]);
+  /**
+   * 侧栏「要你处理 / 在跑」的来源。主脑泳道有 fresh 台账时，这两组只放主脑的
+   * 等长官 / 进行中（kind=digest 不算），和首页、监工页顶上的数字是同一批；
+   * 没有台账（旧数据、没同步上）时按旧逻辑数旧流程卡。brain 组的行不是会话，
+   * 用 SidebarBrainTaskSection 渲染；delivered / other 仍是会话行。
+   */
+  const workflowBrain = useMemo(
+    () => brainLaneCounts(pickBrainTasks(Object.values(brainMachines)), workflowNow.getTime()),
+    [brainMachines, workflowNow]
+  );
   const workflowSections = useMemo(() => {
     if (searchActive || organizeMode === 'updated') return null;
     const items = new Map(allSidebarItems.map((item) => [item.id, item]));
@@ -3285,7 +3309,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       projected.board,
       workflowNow.getTime()
     );
-    if (!grouped.hasWorkflowSessions) return null;
+    if (!grouped.hasWorkflowSessions && !workflowBrain) return null;
     const reviewLabels = {
       running: t('sidebar.workflow.review.running', '验收中'),
       passed: t('sidebar.workflow.review.passed', '验收通过'),
@@ -3293,20 +3317,29 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       failed: t('sidebar.workflow.review.failed', '验收没过'),
       pending: t('sidebar.workflow.review.pending', '待验收'),
     };
-    const sections = [
-      { key: 'attention', label: t('sidebar.workflow.attention', '要你处理'), rows: grouped.attention },
-      { key: 'running', label: t('sidebar.workflow.running', '在跑'), rows: grouped.running },
-      { key: 'delivered', label: t('sidebar.workflow.delivered', '刚交付'), rows: grouped.delivered },
-    ].map(({ key, label, rows }) => ({
+    const sectionLabels = {
+      attention: t('sidebar.workflow.attention', '要你处理'),
+      running: t('sidebar.workflow.running', '在跑'),
+      delivered: t('sidebar.workflow.delivered', '刚交付'),
+    };
+    const sessionGroups = workflowBrain
+      ? [{ key: 'delivered' as const, rows: grouped.delivered }]
+      : [
+          { key: 'attention' as const, rows: grouped.attention },
+          { key: 'running' as const, rows: grouped.running },
+          { key: 'delivered' as const, rows: grouped.delivered },
+        ];
+    const sections = sessionGroups.map(({ key, rows }) => ({
       key,
-      label,
+      kind: 'sessions' as const,
+      label: sectionLabels[key],
       items: rows.flatMap((row): SidebarUpdatedItem[] => {
         const item = items.get(row.sessionId);
         if (!item) return [];
         return [{
           ...item,
           title: row.title,
-          sectionLabel: label,
+          sectionLabel: sectionLabels[key],
           workflowOwnerSessionId: row.ownerSessionId,
           workflowStatus: key === 'running'
             ? t('sidebar.workflow.round', '第 {{round}} 轮 · {{review}}', {
@@ -3329,22 +3362,44 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       const item = items.get(id);
       return item ? [item] : [];
     });
-    return [...sections, { key: 'other', label: t('sidebar.workflow.other', '其他'), items: other }];
+    const brainSections = workflowBrain
+      ? [
+          {
+            key: 'attention' as const,
+            kind: 'brain' as const,
+            label: t('sidebar.workflow.attention', '要你处理'),
+            tasks: workflowBrain.needsYou,
+          },
+          {
+            key: 'running' as const,
+            kind: 'brain' as const,
+            label: t('sidebar.workflow.running', '在跑'),
+            tasks: workflowBrain.running,
+          },
+        ]
+      : [];
+    return [
+      ...brainSections,
+      ...sections,
+      { key: 'other' as const, kind: 'sessions' as const, label: t('sidebar.workflow.other', '其他'), items: other },
+    ];
   }, [
     allSidebarItems, localCcRulings, machineMetaMap, mainBrainSession?.id, organizeMode,
-    searchActive, sessions, t, visibleLocalProjectMap, workflowMeta, workflowNow,
+    searchActive, sessions, t, visibleLocalProjectMap, workflowBrain, workflowMeta, workflowNow,
   ]);
 
   const showFullSessionGroups = useAtomValue(sidebarShowFullListAtom);
   const sidebarNavigationItems = useMemo(
     () =>
       workflowSections
-        ? workflowSections.flatMap(({ key, items }) =>
-            key === 'other' && otherWorkflowCollapsed
+        ? workflowSections.flatMap((section) => {
+            if (section.kind === 'brain') return [];
+            const { key, items } = section;
+            return key === 'other' && otherWorkflowCollapsed
               ? []
               : getVisibleUpdatedItems(sortUpdatedItems(items), false, true, collapsedOpenedBySessionIds)
-                  .map((item) => ({ kind: 'session' as const, sessionId: item.id, groupKey: key }))
-          )
+                  .map((item) => ({ kind: 'session' as const, sessionId: item.id, groupKey: key }));
+          })
         : buildSidebarNavigationItems({
         sessionOrder,
         organizeMode,
@@ -3426,30 +3481,43 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         isElectronMacOS={isElectronMacOS && !isElectronFullscreen}
         activeNav={activeNav}
         topContent={sidebarMachineContent}
-        workflowContent={workflowSections?.map(({ key, label, items }, index) => (
-          <section key={key} aria-label={label} className="mb-3 last:mb-0">
-            <SidebarUpdatedSessionList
-              items={items}
-              labels={{ heading: label }}
-              headerAction={index === 0 ? <span aria-hidden="true" className="block size-6" /> : undefined}
-              showEmptyHeading
-              now={workflowNow}
+        workflowContent={workflowSections?.map((section, index) =>
+          section.kind === 'brain' ? (
+            <SidebarBrainTaskSection
+              key={section.key}
+              label={section.label}
+              group={section.key}
+              tasks={section.tasks}
+              hasSession={hasSidebarSession}
+              onOpenSession={handleNavigateToSession}
+              onOpenJiangong={openBrainJiangong}
               isMobile={isMobile}
-              collapsedBuckets={key === 'other' ? { all: otherWorkflowCollapsed } : undefined}
-              onToggleBucket={key === 'other' ? () => setOtherWorkflowCollapsed((value) => !value) : undefined}
-              toggleBucketLabel={label}
-              selectedItemId={updatedSelectedItemId}
-              onSelectItem={handleSelectUpdatedItem}
-              onArchiveItem={handleArchiveSession}
-              onRenameItem={handleRenameSession}
-              onTogglePinItem={handleTogglePinSession}
-              onCopyItemUrl={handleCopySessionUrl}
-              onShareItemWithTeam={handleRequestShareSession}
-              onOpenPullRequest={handleOpenUpdatedItemPullRequest}
-              getItemHref={getSessionHref}
             />
-          </section>
-        ))}
+          ) : (
+            <section key={section.key} aria-label={section.label} className="mb-3 last:mb-0">
+              <SidebarUpdatedSessionList
+                items={section.items}
+                labels={{ heading: section.label }}
+                headerAction={index === 0 ? <span aria-hidden="true" className="block size-6" /> : undefined}
+                showEmptyHeading
+                now={workflowNow}
+                isMobile={isMobile}
+                collapsedBuckets={section.key === 'other' ? { all: otherWorkflowCollapsed } : undefined}
+                onToggleBucket={section.key === 'other' ? () => setOtherWorkflowCollapsed((value) => !value) : undefined}
+                toggleBucketLabel={section.label}
+                selectedItemId={updatedSelectedItemId}
+                onSelectItem={handleSelectUpdatedItem}
+                onArchiveItem={handleArchiveSession}
+                onRenameItem={handleRenameSession}
+                onTogglePinItem={handleTogglePinSession}
+                onCopyItemUrl={handleCopySessionUrl}
+                onShareItemWithTeam={handleRequestShareSession}
+                onOpenPullRequest={handleOpenUpdatedItemPullRequest}
+                getItemHref={getSessionHref}
+              />
+            </section>
+          )
+        )}
         desktopFilterPlaceholder={sidebarFilterPlaceholder ?? undefined}
         bottomFloatingContent={sidebarBottomFloatingContent ?? undefined}
         labels={labels}

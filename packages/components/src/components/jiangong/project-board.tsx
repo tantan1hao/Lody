@@ -53,7 +53,7 @@ import {
 } from './jiangong-view';
 import { JiangongBoardSummary } from './board-summary';
 import { BrainLaneContent, BrainTaskCard } from './brain-lane';
-import { brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
+import { brainLaneCounts, brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
 import { pruneArchived, useBoardArchive } from './board-archive';
 import { hasRecentWfOutput, isShelvedFailure } from './wf-card-activity';
@@ -2164,6 +2164,7 @@ export function JiangongView() {
   const showOverview = selectedProject === ALL_PROJECTS && !needsYouOnly;
   const brain = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
   const staleDays = brainLedgerStaleDays(brain, now.getTime());
+  const laneCounts = brainLaneCounts(brain, now.getTime());
   const archivedBrainTasks = brain?.tasks.filter((task) => brainTaskIsArchived(task, now.getTime())) ?? [];
   const brainLane = brain ? <BrainLaneContent key={staleDays ? 'stale' : 'fresh'} data={brain} now={now} variant="board" /> : null;
   const archivedCount = archive.archivedRows.length + archivedBrainTasks.length;
@@ -2500,10 +2501,13 @@ export function JiangongView() {
       status: item.main.wf.label || mobileJiangongStatus(item.tone),
     }));
   const needsYouBrainTasks =
-    selectedProject === ALL_PROJECTS && !staleDays
-      ? brain?.tasks.filter((task) => task.status === '等长官') ?? []
+    selectedProject === ALL_PROJECTS && laneCounts
+      ? laneCounts.needsYou
       : [];
-  const needsYouCount = selectedNeedsYouCards.length + needsYouBrainTasks.length;
+  const needsYouCount =
+    selectedProject === ALL_PROJECTS && laneCounts
+      ? needsYouBrainTasks.length
+      : selectedNeedsYouCards.length;
   const totalRun = allGroups.reduce((total, group) => total + (group.hold ? 0 : group.running), 0);
   const needsYouLabel = needsYouCount
     ? t('jiangong.needsYouCount', { defaultValue: `${needsYouCount} 要你看`, count: needsYouCount })
@@ -2525,7 +2529,9 @@ export function JiangongView() {
         {needsYouLabel}
       </button>
       <span id={needsYouHintId} className="text-muted-foreground">
-        {t('jiangong.needsYouHint', '等你定，或近 24 小时验收没过、失败停线')}
+        {selectedProject === ALL_PROJECTS && laneCounts
+          ? t('jiangong.needsYouHintBrain', '主脑台账里等你回的事')
+          : t('jiangong.needsYouHint', '等你定，或近 24 小时验收没过、失败停线')}
       </span>
     </div>
   );
@@ -2555,7 +2561,9 @@ export function JiangongView() {
   const needsYouList = needsYouOnly ? (
     <div className="mx-auto w-full max-w-3xl space-y-2">
       {needsYouBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} />)}
-      <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} archiveAction={mobileArchiveAction} />
+      {selectedProject === ALL_PROJECTS && laneCounts ? null : (
+        <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} archiveAction={mobileArchiveAction} />
+      )}
     </div>
   ) : null;
 
@@ -2665,7 +2673,9 @@ export function JiangongView() {
             <JiangongBoardSummary
               groups={allGroups}
               attention={attention}
-              additionalAttention={needsYouBrainTasks.length}
+              counts={
+                laneCounts ? { attention: laneCounts.needsYou.length, running: laneCounts.running.length } : null
+              }
               freshLedger={staleDays ? null : brainLane}
               now={now}
               onProject={setSelectedProject}
