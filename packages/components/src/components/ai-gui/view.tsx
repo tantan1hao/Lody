@@ -162,6 +162,8 @@ import {
 } from './assistant-turn-render-blocks';
 import { SubagentTaskPanel, collectSubagentTasks } from './subagent-task-panel';
 import { UserMessageEditor } from './user-message-editor';
+import { splitInjectedContext, type ContextSegment } from './injected-context';
+import { InjectedContextRow } from './injected-context-row';
 import { TerminalComponent } from './terminal-component';
 import { prepareTerminalOutputBlocksPreview } from './terminal-preview';
 import { type DurationUnitLabels, formatDurationCompact } from '@/lib/format-duration';
@@ -2040,6 +2042,25 @@ export const MessageRowView = memo(function MessageRowView({
   }
 
   if (message.role === 'user') {
+    const [item] = message.items;
+    if (
+      /^builtin:codex:[^:]+:turn:\d+:[a-f0-9]{16}$/.test(message.id) &&
+      message.items.length === 1 &&
+      item?.type === 'text'
+    ) {
+      const segments = splitInjectedContext(message.role, 'input_text', item.text);
+      if (segments.some(({ kind }) => kind)) {
+        const searchBlockId = getTextSearchBlockId(message.id, 0);
+        return (
+          <ReplayedInjectedContextRows
+            segments={segments}
+            fontSize={conversationFontSize}
+            originalText={item.text}
+            searchBlockId={searchBlockId}
+          />
+        );
+      }
+    }
     return (
       <UserMessageRowView
         message={message}
@@ -2059,6 +2080,38 @@ export const MessageRowView = memo(function MessageRowView({
   // is only ever a system or user message.
   return null;
 });
+
+const ReplayedInjectedContextRows = ({
+  segments,
+  originalText,
+  fontSize,
+  searchBlockId,
+}: {
+  segments: ContextSegment[];
+  originalText: string;
+  fontSize: ConversationFontSize;
+  searchBlockId: string;
+}) => {
+  const match = useSessionSearchBlock(searchBlockId);
+  if (segments.length > 1 && match?.activeResultId) {
+    // The search index still uses the original ACP history item and its offsets.
+    return (
+      <UserPlainTextBlock text={originalText} fontSize={fontSize} searchBlockId={searchBlockId} />
+    );
+  }
+  return segments.map(({ kind, text }, index) =>
+    kind ? (
+      <InjectedContextRow
+        key={index}
+        kind={kind}
+        text={text}
+        searchBlockId={segments.length === 1 ? searchBlockId : undefined}
+      />
+    ) : text.trim() ? (
+      <UserPlainTextBlock key={index} text={text} fontSize={fontSize} />
+    ) : null
+  );
+};
 
 const RoomSpeechView = ({
   item,
@@ -5338,7 +5391,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({
   );
 });
 
-const UserPlainTextBlock = ({
+export const UserPlainTextBlock = ({
   text,
   spans,
   fontSize,
