@@ -70,42 +70,44 @@ type BundledThemeResolveWarning = {
   error: unknown;
 };
 
-const BUNDLED_THEME_EXTENSIONS: BundledVSCodeThemeExtension[] = [
-  {
-    // Lody's own light theme — forked from Vitesse Light Soft and tuned so the
-    // derived app chrome (muted text, panels, composer field, borders) has
-    // enough contrast. The syntax palette stays Vitesse.
-    extensionId: 'lody.theme-lody',
-    extensionVersion: '1.0.0',
-    manifest: {
-      name: 'theme-lody',
-      displayName: 'Lody Theme',
-      publisher: 'lody',
-      version: '1.0.0',
-      contributes: {
-        themes: [
-          {
-            label: 'Lody Light',
-            uiTheme: 'vs',
-            path: './themes/lody-light.json',
-          },
-          {
-            label: 'Lody Dark',
-            uiTheme: 'vs-dark',
-            path: './themes/lody-dark.json',
-          },
-        ],
-      },
-    },
-    files: {
-      'themes/lody-light.json': lodyLightJson,
-      'themes/lody-dark.json': lodyDarkJson,
-    },
-    themeIdsByLabel: {
-      'Lody Light': 'lody-light',
-      'Lody Dark': 'lody-dark',
+const LODY_THEME_EXTENSION: BundledVSCodeThemeExtension = {
+  // Lody's own light theme — forked from Vitesse Light Soft and tuned so the
+  // derived app chrome (muted text, panels, composer field, borders) has
+  // enough contrast. The syntax palette stays Vitesse.
+  extensionId: 'lody.theme-lody',
+  extensionVersion: '1.0.0',
+  manifest: {
+    name: 'theme-lody',
+    displayName: 'Lody Theme',
+    publisher: 'lody',
+    version: '1.0.0',
+    contributes: {
+      themes: [
+        {
+          label: 'Lody Light',
+          uiTheme: 'vs',
+          path: './themes/lody-light.json',
+        },
+        {
+          label: 'Lody Dark',
+          uiTheme: 'vs-dark',
+          path: './themes/lody-dark.json',
+        },
+      ],
     },
   },
+  files: {
+    'themes/lody-light.json': lodyLightJson,
+    'themes/lody-dark.json': lodyDarkJson,
+  },
+  themeIdsByLabel: {
+    'Lody Light': 'lody-light',
+    'Lody Dark': 'lody-dark',
+  },
+};
+
+const BUNDLED_THEME_EXTENSIONS: BundledVSCodeThemeExtension[] = [
+  LODY_THEME_EXTENSION,
   {
     extensionId: 'vscode.theme-defaults',
     extensionVersion: 'vscode-oss-cec7c1c5',
@@ -459,6 +461,24 @@ export const getBundledVSCodeThemeById = async (
 
 export const getBundledVSCodeThemeByIdSync = (
   themeId: string
+): LodyResolvedVSCodeTheme | undefined =>
+  resolveThemeById(themeId, () => getBundledThemeDescriptors().byId.get(themeId));
+
+let selectableThemeDescriptors: Map<string, BundledVSCodeThemeDescriptor> | undefined;
+
+export const getSelectableBundledVSCodeThemeByIdSync = (
+  themeId: string
+): LodyResolvedVSCodeTheme | undefined => {
+  if (!isSelectableBundledVSCodeThemeId(themeId)) return undefined;
+  return resolveThemeById(themeId, () => {
+    selectableThemeDescriptors ??= buildBundledThemeDescriptors([LODY_THEME_EXTENSION]).byId;
+    return selectableThemeDescriptors.get(themeId);
+  });
+};
+
+const resolveThemeById = (
+  themeId: string,
+  getDescriptor: () => BundledVSCodeThemeDescriptor | undefined
 ): LodyResolvedVSCodeTheme | undefined => {
   const cached = bundledThemesById.get(themeId);
   if (cached) {
@@ -468,7 +488,7 @@ export const getBundledVSCodeThemeByIdSync = (
     return undefined;
   }
 
-  const descriptor = getBundledThemeDescriptors().byId.get(themeId);
+  const descriptor = getDescriptor();
   if (!descriptor) {
     return undefined;
   }

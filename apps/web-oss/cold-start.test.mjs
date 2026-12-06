@@ -13,8 +13,7 @@ const dist = process.env.LODY_COLD_START_DIST ?? fileURLToPath(new URL('./dist',
 const html = await readFile(resolve(dist, 'index.html'), 'utf8');
 const inline = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
 const entry = inline?.match(/import\(["'](\/assets\/[^"']+\.js)["']\)/)?.[1];
-// 3,606,786 B measured for the startup graph, plus 10% headroom.
-const entryBudget = 3_967_465;
+const entryBudget = 2.5 * 1024 * 1024;
 
 test('startup JavaScript stays in budget and avoids the diagram runtime', async (context) => {
   assert.ok(entry, 'inline boot must import an application entry');

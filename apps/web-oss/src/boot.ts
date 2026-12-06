@@ -63,13 +63,18 @@ async function boot(root: HTMLElement): Promise<void> {
   let stopped = false;
   let downloaded = 0;
   let timer: number | undefined;
+  let interrupted: unknown;
   const status = root.querySelector('#boot-status');
+
+  function armWatchdog(): void {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => failure(`加载超时：${waiting[stage]}`, interrupted), TIMEOUT_MS);
+  }
 
   function progress(bytes = 0): void {
     if (stopped) return;
     downloaded += bytes;
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => failure(`加载超时：${waiting[stage]}`), TIMEOUT_MS);
+    armWatchdog();
     if (status) status.textContent = `正在加载 Lody OSS… ${downloaded} 字节`;
   }
 
@@ -107,8 +112,7 @@ async function boot(root: HTMLElement): Promise<void> {
     });
   }
 
-  progress();
-  try {
+  async function start(): Promise<void> {
     const response = await fetch('/session/status', {
       cache: 'no-store',
       credentials: 'same-origin',
@@ -141,10 +145,22 @@ async function boot(root: HTMLElement): Promise<void> {
     stage = 'start';
     progress();
     mountApp(root);
-  } catch (error) {
-    if (!stopped) failure(failed[stage], error);
-  } finally {
+  }
+
+  progress();
+  try {
+    await start();
     window.clearTimeout(timer);
+  } catch (error) {
+    if (stopped) return;
+    const offline = !navigator.onLine;
+    if (stage !== 'start' && (offline || error instanceof TypeError)) {
+      // Fetch, stream reads and module loading can reject as soon as the link drops.
+      interrupted = error;
+      if (offline) armWatchdog();
+      return;
+    }
+    failure(failed[stage], error);
   }
 }
 

@@ -121,6 +121,10 @@ export default defineConfig({
       ...loroCrdtBundlerAlias(),
       ...rendererBundleAliases(),
       {
+        find: /^posthog-js$/,
+        replacement: resolve(__dirname, 'src/lib/disabled-posthog.ts'),
+      },
+      {
         find: '@lody/components',
         replacement: resolve(__dirname, '../../packages/components/src'),
       },
