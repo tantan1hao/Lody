@@ -322,6 +322,7 @@
   "chat.mobileHome.archiveSelection.confirmDescription": "将永久删除选中的 {count} 个对话，此操作不可恢复。",
   "chat.mobileHome.archiveSelection.confirmTitle": "彻底删除归档对话",
   "chat.mobileHome.archiveSelection.selectedCount": "已选 {{count}}",
+  "chat.mobileHome.archiveOpenLabel": "归档",
   "chat.mobileHome.archiveToggleLabel": "归档",
   "chat.mobileHome.filterBarToggleLabel": "过滤器",
   "chat.mobileHome.archivedChatsHeading": "归档对话",

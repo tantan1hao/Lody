@@ -303,7 +303,7 @@ export type MobileHomeScreenLabels = {
   settingsTab?: string;
   /** aria-label for the archive icon in the header. Opens the archive
      page — the same surface as /$workspaceName/archive. */
-  archiveToggleLabel?: string;
+  archiveOpenLabel?: string;
   /** aria-label for the chip after search that shows/hides the Chat
      filter pill bar (Team Tasks / Group / Filters). */
   filterBarToggleLabel?: string;
@@ -1622,7 +1622,7 @@ export function MobileHomeScreen({
             <div className="relative z-10 flex shrink-0 items-center justify-end gap-2">
               {selectedTab === 'chat' && onArchiveOpen ? (
                 <GlassIconButton
-                  label={labels.archiveToggleLabel ?? '归档'}
+                  label={labels.archiveOpenLabel ?? '归档'}
                   onClick={onArchiveOpen}
                   className={cn(showArchived && 'text-primary')}
                 >

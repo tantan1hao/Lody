@@ -82,7 +82,7 @@ describe('phone archive entry', () => {
         localProjects={[]}
         githubRepositories={[]}
         chats={[]}
-        labels={{ archiveToggleLabel: 'Archive' }}
+        labels={{ archiveOpenLabel: 'Archive' }}
         onArchiveOpen={onArchiveOpen}
       />
     );
@@ -105,7 +105,7 @@ describe('phone archive entry', () => {
         localProjects={[]}
         githubRepositories={[]}
         chats={[]}
-        labels={{ archiveToggleLabel: 'Archive' }}
+        labels={{ archiveOpenLabel: 'Archive' }}
         onArchiveOpen={onArchiveOpen}
       />
     );

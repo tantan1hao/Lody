@@ -6581,7 +6581,7 @@ function WorkspaceChatLanding({
               'sidebar.localProjects.remove.waitingForDevice',
               'Waiting for device…'
             ),
-            archiveToggleLabel: t('chat.mobileHome.archiveToggleLabel', '归档'),
+            archiveOpenLabel: t('chat.mobileHome.archiveOpenLabel', '归档'),
             filterBarToggleLabel: t('chat.mobileHome.filterBarToggleLabel', '过滤器'),
             newChatAriaLabel: t('chat.mobileHome.newChatAriaLabel', '新建对话'),
             searchAriaLabel: t('common.search', '搜索'),
