@@ -972,6 +972,7 @@ function WorkspaceChatLanding({
   ]);
   const {
     startSession,
+    recordComposerSend,
     requestSessionDispatch,
     addSessionHistory,
     setSessionPinned,
@@ -3250,7 +3251,8 @@ function WorkspaceChatLanding({
             ? { agentRoleId: activeAgentRole.id, agentRoleRevision: activeAgentRole.revision }
             : {}),
         },
-        pendingHistoryEntry
+        pendingHistoryEntry,
+        { fromComposer: true }
       );
       if (!historyEntry || typeof historyEntry !== 'object' || !('id' in historyEntry)) {
         throw new Error(`Initial session history missing entry id (sessionId=${sessionId})`);
@@ -5455,6 +5457,7 @@ function WorkspaceChatLanding({
     sessions: visibleActiveSessions,
     userId,
     addSessionHistory,
+    recordComposerSend,
   });
   const handleMobileHomeTabSelect = useCallback(
     (nextTab: MobileHomeTab) => {
@@ -6455,7 +6458,7 @@ function WorkspaceChatLanding({
             onChange: setHomeCommand,
             disabled: false,
             onSubmit: (text) => {
-              if (handToBrain(text)) setHomeCommand('');
+              if (handToBrain(text, true)) setHomeCommand('');
             },
           }}
           initialSearchQuery={initialMobileView?.query}

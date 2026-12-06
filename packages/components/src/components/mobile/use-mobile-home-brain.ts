@@ -19,11 +19,13 @@ export function useMobileHomeBrain({
   sessions,
   userId,
   addSessionHistory,
+  recordComposerSend,
 }: {
   workspaceSlug: string;
   sessions: readonly SessionMeta[];
   userId: string | undefined;
   addSessionHistory: ReturnType<typeof useSessionActions>['addSessionHistory'];
+  recordComposerSend: ReturnType<typeof useSessionActions>['recordComposerSend'];
 }) {
   const savedSessionId = useAtomValue(mainBrainSessionIdAtom);
   const navigate = useNavigate();
@@ -40,10 +42,11 @@ export function useMobileHomeBrain({
     [openSession, sessions, savedSessionId]
   );
   const handToBrain = useCallback(
-    (sentence: string) => {
+    (sentence: string, fromComposer = false) => {
       const target = resolveMainBrainSession(sessions, savedSessionId);
       const text = sentence.trim();
       if (!target || !userId || !text) return false;
+      const sentAt = getServerNow();
       const inputBlocks = [{ type: 'text' as const, text }];
       const inputConfig = buildSessionTurnInputConfig({
         inputBlocks,
@@ -54,19 +57,26 @@ export function useMobileHomeBrain({
       const entry = buildPendingUserHistoryEntry({
         userId,
         inputBlocks,
-        timestamp: new Date(getServerNow()).toISOString(),
+        timestamp: new Date(sentAt).toISOString(),
         inputConfig,
       });
       if (!entry) return false;
       void addSessionHistory(target.id, entry, { dispatch: true })
-        .then(() => openSession(target.id))
+        .then(async () => {
+          if (fromComposer) {
+            await recordComposerSend(target.id, sentAt).catch((error: unknown) => {
+              console.warn('Failed to record composer send', error);
+            });
+          }
+          return openSession(target.id);
+        })
         .catch((error: unknown) => {
           console.error('Failed to hand radar item to main brain', error);
           if (target.id === LOCAL_FULL_MAIN_BRAIN_ID) void openSession(target.id);
         });
       return true;
     },
-    [addSessionHistory, openSession, savedSessionId, sessions, userId]
+    [addSessionHistory, openSession, recordComposerSend, savedSessionId, sessions, userId]
   );
   return { openChat, handToBrain };
 }

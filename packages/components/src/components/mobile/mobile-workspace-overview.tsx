@@ -29,12 +29,13 @@ export function MobileWorkspaceOverview({
   const syncPhase = useAtomValue(mobileSyncPhaseAtom);
   const showTasksTab = useAtomValue(tasksFeatureEnabledAtom);
   const { sessions } = useVisibleSessionMetas({ includeBackgroundMeta: false });
-  const { addSessionHistory } = useSessionActions();
+  const { addSessionHistory, recordComposerSend } = useSessionActions();
   const { openChat, handToBrain } = useMobileHomeBrain({
     workspaceSlug,
     sessions,
     userId: user?.id,
     addSessionHistory,
+    recordComposerSend,
   });
   const [command, setCommand] = useState('');
   const params = { workspaceName: workspaceSlug };
@@ -49,7 +50,7 @@ export function MobileWorkspaceOverview({
         onChange: setCommand,
         disabled: false,
         onSubmit: (text) => {
-          if (handToBrain(text)) setCommand('');
+          if (handToBrain(text, true)) setCommand('');
         },
       }}
       workspace={{

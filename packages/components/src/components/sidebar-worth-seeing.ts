@@ -55,6 +55,24 @@ export const sidebarWorkflowMetaAtom = selectAtom(
   }
 );
 
+type SidebarUnreadSession = Pick<
+  SessionMeta,
+  'lastMessageAt' | 'lastReadAt' | 'lastComposerSendAt'
+>;
+
+export function hasSidebarUnread(
+  session: SidebarUnreadSession,
+  { isWorkflowCard = false, attentionAt }: { isWorkflowCard?: boolean; attentionAt?: number } = {}
+): boolean {
+  const readAt = session.lastReadAt ?? 0;
+  if (attentionAt !== undefined && attentionAt > readAt) return true;
+  const messageAt = session.lastMessageAt ?? 0;
+  if (!Number.isFinite(messageAt) || messageAt <= readAt) return false;
+  if (!isWorkflowCard) return messageAt > 0;
+  const sentAt = session.lastComposerSendAt;
+  return typeof sentAt === 'number' && Number.isFinite(sentAt) && messageAt > sentAt;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REVIEW_SUFFIX = /-rv(\d*)$/i;
 const CARD_IN_TITLE = /\s+·\s+([\w-]+-\d{4}-[\w-]+)\s*$/;

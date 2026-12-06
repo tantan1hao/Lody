@@ -285,6 +285,7 @@ export interface LoroSidebarProps {
   /** 把左侧会话直接拖到顶部「主脑」按钮时触发 */
   onMainBrainSessionDropped?: (sessionId: string) => void;
   mainBrainStatus?: 'running' | 'idle' | 'none';
+  mainBrainUnread?: boolean;
   mainBrainBusy?: boolean;
   onArchiveClicked?: () => void;
   onTasksClicked?: () => void;
@@ -843,6 +844,7 @@ export const LoroSidebar = memo(function LoroSidebar({
   onMainBrainCardDropped,
   onMainBrainSessionDropped,
   mainBrainStatus = 'none',
+  mainBrainUnread = false,
   mainBrainBusy = false,
   onArchiveClicked,
   onTasksClicked,
@@ -1339,8 +1341,9 @@ export const LoroSidebar = memo(function LoroSidebar({
                 icon={
                   <span className="relative flex h-4 w-4 items-center justify-center">
                     <Brain className="h-4 w-4" />
-                    {mainBrainStatus === 'running' ? (
+                    {mainBrainStatus === 'running' || mainBrainUnread ? (
                       <span
+                        data-sidebar-unread-dot={mainBrainUnread ? '' : undefined}
                         className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-primary"
                         aria-hidden="true"
                       />
@@ -1432,7 +1435,7 @@ export const LoroSidebar = memo(function LoroSidebar({
           style={{ maxHeight: SIDEBAR_MAX_SCROLL_HEIGHT }}
           className={cn(
             'min-h-0 flex-1',
-            isMobile ? 'mt-4 pb-[calc(12px+env(safe-area-inset-bottom,0px))]' : 'mt-2'
+            isMobile ? 'mt-4' : 'mt-2'
           )}
           scrollbarClassName={!isMobile ? 'w-2 p-px' : undefined}
           scrollbarThumbClassName={
@@ -1451,7 +1454,7 @@ export const LoroSidebar = memo(function LoroSidebar({
           viewportClassName={cn(
             'lody-sidebar-viewport',
             isMobile
-              ? 'pl-[calc(12px+env(safe-area-inset-left,0px))] pr-[calc(12px+env(safe-area-inset-right,0px))]'
+              ? 'pl-[calc(12px+env(safe-area-inset-left,0px))] pr-[calc(12px+env(safe-area-inset-right,0px))] pb-[calc(12px+env(safe-area-inset-bottom,0px))]'
               : 'pl-1.5 pr-2.5 pb-3'
           )}
         >

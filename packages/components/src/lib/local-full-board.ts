@@ -142,7 +142,6 @@ function applyLocalFullBoard(
           agentType: 'claude',
           isArchived: false,
           createdAt: new Date().toISOString(),
-          lastMessageAt: Date.now(),
         } as SessionMeta,
       };
     }
