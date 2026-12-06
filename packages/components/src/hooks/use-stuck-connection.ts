@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { lodyConnectionUiStateAtom } from '@/atoms/control-connection';
+import { lodyConnectionUiStateAtom, workspaceMetaSyncBytesAtom } from '@/atoms/control-connection';
 import { authTokenAtom } from '@/atoms/runtime';
 
 /** How long the connection may sit in `loading` before the recovery hint shows. */
@@ -8,7 +8,7 @@ export const STUCK_CONNECTION_HINT_DELAY_MS = 45_000;
 
 /**
  * True once the workspace control connection has been continuously `loading`
- * for `delayMs` while signed in. `loading` means the meta room has never
+ * for `delayMs` while signed in and no new download progress is visible. `loading` means the meta room has never
  * completed its first sync this page load; the other non-online states are
  * excluded on purpose — `offline` has nothing to recover, and `reconnecting`
  * means a previously-synced link dropped and the runtime's own reconnect loop
@@ -21,17 +21,16 @@ export const STUCK_CONNECTION_HINT_DELAY_MS = 45_000;
 export function useStuckConnectionHint(delayMs = STUCK_CONNECTION_HINT_DELAY_MS): boolean {
   const uiState = useAtomValue(lodyConnectionUiStateAtom);
   const authToken = useAtomValue(authTokenAtom);
+  const downloadedBytes = useAtomValue(workspaceMetaSyncBytesAtom);
   const [stuck, setStuck] = useState(false);
 
   const eligible = uiState === 'loading' && !!authToken;
   useEffect(() => {
-    if (!eligible) {
-      setStuck(false);
-      return undefined;
-    }
+    setStuck(false);
+    if (!eligible) return undefined;
     const timer = setTimeout(() => setStuck(true), delayMs);
     return () => clearTimeout(timer);
-  }, [eligible, delayMs]);
+  }, [eligible, delayMs, downloadedBytes]);
 
   return stuck;
 }

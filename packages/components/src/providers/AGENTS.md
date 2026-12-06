@@ -41,3 +41,17 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
   projection and disables queries, Machine Flock, sharing, and eager-sync inputs. Provider-
   external consumers such as `RuntimeProvider` retain their existing default behavior. Explicit
   `workspaceId` / `enabled` options remain fenced by the route scope and cannot reopen stale work.
+
+## Web OSS metadata download
+
+- Finite metadata reads renew their two-minute idle budget for each 4 KiB
+  received. The first join has a separate 45-second budget outside active
+  reads. Background reconciliation waits for the first metadata join.
+- Reconnect preserves durable metadata cursors. An explicit replay protocol
+  error or three consecutive joins without download progress abandons the
+  suspect cursor after closing the failed transport.
+- An interrupted multipart bootstrap can reuse a complete snapshot at its
+  advertised snapshot offset. Its remaining increments always go through
+  normal Streams catch-up and the repo persistence barrier before a cursor
+  advances. A timed-out transport cannot complete that barrier after recovery
+  has started a new attempt.
