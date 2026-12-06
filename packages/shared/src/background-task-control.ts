@@ -41,6 +41,7 @@ const ToolResultFields = z.object({
   taskId: NativeTaskId.optional(),
   task_id: NativeTaskId.optional(),
   backgroundTaskId: NativeTaskId.optional(),
+  backgroundOutputPath: z.string().optional(),
   agentId: NativeTaskId.optional(),
   outputFile: z.string().optional(),
   output_file: z.string().optional(),
@@ -73,12 +74,15 @@ export function parseClaudeBackgroundTaskResult(value: unknown) {
   const text = results
     .map((result) => (typeof result === 'string' ? result : (result.text ?? '')))
     .join('\n');
-  const outputFile = records.find((record) => record.outputFile || record.output_file);
+  const outputFile = records.find(
+    (record) => record.outputFile || record.output_file || record.backgroundOutputPath
+  );
   const path =
     outputFile?.outputFile ??
     outputFile?.output_file ??
+    outputFile?.backgroundOutputPath ??
     text.match(
-      /(?:^|\n)(?:Command running in background with ID: [\w-]+\. )?Output is being written to: *[`"']?(\/[^\r\n]+?\.output)[`"']?\.? *(?=\r?$)/m
+      /(?:^|\n)(?:(?:Command running in background with ID: [\w-]+\. )?Output is being written to:|output_file:) *[`"']?(\/[^\r\n]+?\.output)[`"']?\.?(?=[\s\r\n]|$)/m
     )?.[1];
   const fileId = path?.match(/^\/[^\r\n]*\/tasks\/([\w-]+)\.output$/)?.[1];
   if (!path || !fileId) return undefined;
@@ -96,6 +100,60 @@ export function parseClaudeBackgroundTaskResult(value: unknown) {
   const agentId =
     records.find((record) => record.agentId)?.agentId ?? text.match(/^agentId:\s*([\w-]+)/m)?.[1];
   return { taskId, agentId, outputFile: path };
+}
+
+export type ClaudeTaskNotificationRecord = {
+  taskId: string;
+  toolUseId?: string;
+  outputFile?: string;
+  status: 'completed' | 'failed' | 'killed' | 'stopped';
+  summary?: string;
+};
+
+const TASK_NOTIFICATION_BLOCK = /<task-notification>\s*([\s\S]*?)\s*<\/task-notification>/g;
+const TASK_NOTIFICATION_TAG = /<(task-id|tool-use-id|output-file|status|summary)>([\s\S]*?)<\/\1>/;
+
+/**
+ * Parse the <task-notification> blocks Claude Code appends to the transcript when a
+ * background task settles. One text payload can carry several blocks (Claude merges
+ * consecutive notifications into one user message on replay), so this returns a list.
+ */
+export function parseClaudeTaskNotifications(text: string): ClaudeTaskNotificationRecord[] {
+  const records: ClaudeTaskNotificationRecord[] = [];
+  for (const match of text.matchAll(TASK_NOTIFICATION_BLOCK)) {
+    const tags = new Map<string, string>();
+    for (const line of match[1]!.split('\n')) {
+      const tag = TASK_NOTIFICATION_TAG.exec(line.trim());
+      if (tag) tags.set(tag[1]!, tag[2]!.trim());
+    }
+    const taskId = tags.get('task-id');
+    const status = tags.get('status');
+    if (!taskId || !NativeTaskId.safeParse(taskId).success) continue;
+    if (
+      status !== 'completed' &&
+      status !== 'failed' &&
+      status !== 'killed' &&
+      status !== 'stopped'
+    ) {
+      continue;
+    }
+    records.push({
+      taskId,
+      ...(tags.has('tool-use-id') ? { toolUseId: tags.get('tool-use-id') } : {}),
+      ...(tags.has('output-file') ? { outputFile: tags.get('output-file') } : {}),
+      status,
+      ...(tags.has('summary') ? { summary: tags.get('summary') } : {}),
+    });
+  }
+  return records;
+}
+
+/** Claude reports a background command's exit code only inside the notification summary. */
+export function parseClaudeBackgroundTaskExitCode(summary: string | undefined): number | undefined {
+  const exitCode = /(?:exit code|exit status) (\d+)/i.exec(summary ?? '')?.[1];
+  if (exitCode === undefined) return undefined;
+  const value = Number.parseInt(exitCode, 10);
+  return Number.isFinite(value) ? value : undefined;
 }
 
 export function buildBackgroundTaskGuidance(action: 'stop' | 'send', id: string, text?: string) {

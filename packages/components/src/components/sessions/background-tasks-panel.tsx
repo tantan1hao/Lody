@@ -485,6 +485,16 @@ function KindIcon({ kind }: { kind: BackgroundTask['kind'] }) {
   return <Bot className="h-3.5 w-3.5 shrink-0 opacity-60" />;
 }
 
+function useKindLabel() {
+  const { t } = useTranslation();
+  return (kind: BackgroundTask['kind']) =>
+    kind === 'shell'
+      ? t('sessions.backgroundTasks.kind.shell', 'Background command')
+      : kind === 'scheduled'
+        ? t('sessions.backgroundTasks.kind.scheduled', 'Scheduled task')
+        : t('sessions.backgroundTasks.kind.subagent', 'Subagent');
+}
+
 function useStatusLabel() {
   const { t } = useTranslation();
   return (status: BackgroundTask['status']) => {
@@ -530,6 +540,7 @@ function TaskRow({
 }) {
   const { t } = useTranslation();
   const statusLabel = useStatusLabel();
+  const kindLabel = useKindLabel();
   return (
     <div
       className={cn(
@@ -556,8 +567,10 @@ function TaskRow({
           </span>
         </div>
         <div className="flex items-center gap-2 pl-10 text-[11px] tabular-nums text-muted-foreground">
+          <span className="max-w-28 truncate">{kindLabel(task.kind)}</span>
           <span className={cn(task.status === 'failed' && 'text-status-danger')}>
             {statusLabel(task.status)}
+            {task.exitCode !== undefined ? ` (exit ${task.exitCode})` : ''}
           </span>
           <span>{formatClock(task.startedAtMs, nowMs)}</span>
           <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
@@ -705,24 +718,13 @@ function BackgroundTaskDetail({
     }
   };
   const statusLabel = useStatusLabel();
-  const kindLabel =
-    task.kind === 'shell'
-      ? t('sessions.backgroundTasks.kind.shell', 'Background command')
-      : task.kind === 'scheduled'
-        ? t('sessions.backgroundTasks.kind.scheduled', 'Scheduled task')
-        : t('sessions.backgroundTasks.kind.subagent', 'Subagent');
+  const kindLabel = useKindLabel();
   const usageParts: string[] = [];
   if (task.usage?.totalTokens !== undefined) usageParts.push(`${task.usage.totalTokens} tokens`);
   if (task.usage?.toolUses !== undefined) usageParts.push(`${task.usage.toolUses} tools`);
   const body = task.command ?? task.prompt;
   const terminal = useRef<HTMLPreElement>(null);
   const followOutput = useRef(true);
-  const file = useBackgroundTaskOutput(
-    sessionId,
-    usesNativeOutput ? undefined : task.outputFile,
-    running,
-    requestOutputFile
-  );
   const nativeText = nativeOutput?.text;
   const showSteps = usesNativeOutput && task.kind === 'subagent';
   const steps = useMemo(
@@ -730,6 +732,20 @@ function BackgroundTaskDetail({
     [nativeText, showSteps]
   );
   const nativeReadUnavailable = !nativeOutput || nativeOutput.error !== undefined;
+  // The native (task-control) channel serves live sessions on machines that still run
+  // the task registry. Archived sessions and old machines answer with an error, so the
+  // output file is the durable fallback; read it only once the native channel has
+  // settled, so a working native read never races the file.
+  const nativeUsable =
+    usesNativeOutput && task.nativeTaskId !== undefined && requestTaskControl !== undefined;
+  const readFile = !nativeUsable || (nativeOutput !== undefined && nativeOutput.error !== undefined);
+  const file = useBackgroundTaskOutput(
+    sessionId,
+    readFile ? task.outputFile : undefined,
+    running,
+    requestOutputFile
+  );
+  const nativePending = nativeUsable && nativeOutput === undefined;
   const output = useMemo(() => {
     if (usesNativeOutput && nativeText) return showSteps ? undefined : nativeText;
     const syncedText = file?.text || task.terminalOutput;
@@ -810,6 +826,7 @@ function BackgroundTaskDetail({
           <div className="grid grid-cols-2 gap-3">
             <DetailField label={t('sessions.backgroundTasks.field.status', 'Status')}>
               {statusLabel(task.status)}
+              {task.exitCode !== undefined ? ` (exit ${task.exitCode})` : ''}
               {task.rawStatus && task.rawStatus !== task.status ? (
                 <span className="text-muted-foreground"> ({task.rawStatus})</span>
               ) : null}
@@ -893,20 +910,27 @@ function BackgroundTaskDetail({
               >
                 {output}
               </pre>
+            ) : nativePending ? (
+              <p className="text-sm text-muted-foreground">
+                {t('sessions.backgroundTasks.output.reading', 'Reading task output…')}
+              </p>
             ) : (
               <p className="text-sm text-muted-foreground">
                 {t('sessions.backgroundTasks.output.empty', 'This task has no readable output')}
-                {usesNativeOutput ? (
-                  nativeOutput?.error && nativeOutput.error !== 'unavailable' ? (
-                    ` · ${nativeOutput.error}`
-                  ) : null
-                ) : (
-                  <>
-                    {' · '}
-                    {file?.error === 'binary'
-                      ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
-                      : file?.error && file.error !== 'unavailable'
-                        ? file.error
+                {' · '}
+                {file?.error === 'binary'
+                  ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
+                  : file?.code === 'file_not_found'
+                    ? t(
+                        'sessions.backgroundTasks.output.fileGone',
+                        'The output file is no longer available.'
+                      )
+                    : file?.error && file.error !== 'unavailable'
+                      ? file.error
+                      : usesNativeOutput &&
+                          nativeOutput?.error &&
+                          nativeOutput.error !== 'unavailable'
+                        ? nativeOutput.error
                         : task.outputFile
                           ? t(
                               'sessions.backgroundTasks.output.fileUnavailable',
@@ -916,8 +940,6 @@ function BackgroundTaskDetail({
                               'sessions.backgroundTasks.output.unavailable',
                               'This session has not published a readable output source for the task.'
                             )}
-                  </>
-                )}
               </p>
             )}
           </section>
