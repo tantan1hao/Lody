@@ -3248,7 +3248,8 @@ function WorkspaceChatLanding({
             ? { agentRoleId: activeAgentRole.id, agentRoleRevision: activeAgentRole.revision }
             : {}),
         },
-        pendingHistoryEntry
+        pendingHistoryEntry,
+        { fromComposer: true }
       );
       if (!historyEntry || typeof historyEntry !== 'object' || !('id' in historyEntry)) {
         throw new Error(`Initial session history missing entry id (sessionId=${sessionId})`);
