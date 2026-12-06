@@ -191,6 +191,7 @@ try {
   // Its iterator holds a SQLite read open and would otherwise block other lanes
   // throughout the slow transfer. CDP throttles the complete browser connection.
   let cutBootstrap = false;
+  let cutResponse;
   let bootstrapRequests = 0;
   const readOffsets = [];
   proxy = createServer((req, res) => {
@@ -219,7 +220,8 @@ try {
       if (cutBootstrap) {
         cutBootstrap = false;
         const socket = res.socket;
-        res.write(bootstrap.body.subarray(0, 4_000_000), () => socket?.end());
+        res.write(bootstrap.body.subarray(0, 4_000_000));
+        cutResponse = () => socket?.end();
       } else {
         res.end(bootstrap.body);
       }
@@ -406,6 +408,22 @@ try {
   const retryContext = await createContext();
   page = await openPage(retryContext);
   await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  const downloadedBeforeCut = await page.waitForFunction(
+    () => {
+      const bytes = Number(
+        document.querySelector('[data-meta-sync-bytes]')?.getAttribute('data-meta-sync-bytes')
+      );
+      return bytes >= 3_500_000 && bytes;
+    },
+    undefined,
+    { timeout: 15_000 }
+  );
+  assert.ok(cutResponse, 'The proxy must have a paused bootstrap response to cut');
+  console.log(
+    'Cutting the bootstrap after visible progress',
+    await downloadedBeforeCut.jsonValue()
+  );
+  cutResponse();
   const recovered = page.locator('[data-home-glance-row], [data-home-glance-empty]').first();
   await recovered.waitFor({ state: 'visible', timeout: 45_000 });
   assert.match(await finalCard(), new RegExp(finalCardTitle));
