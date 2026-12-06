@@ -67,6 +67,40 @@ function collectToolResult(
   ];
 }
 
+function commandLaunchId(text: string): string | undefined {
+  return (
+    /^Command running in background with ID: ([\w-]+)(?=[.\s]|$)/m.exec(text)?.[1] ??
+    /^Command [^\r\n]*?was moved to the background \(ID: ([\w-]+)\)/m.exec(text)?.[1]
+  );
+}
+
+export function parseClaudeCommandLaunch(value: unknown) {
+  const results = collectToolResult(value);
+  const structuredId = results.find(
+    (result) => typeof result !== 'string' && result.backgroundTaskId
+  );
+  if (typeof structuredId === 'object')
+    return {
+      taskId: structuredId.backgroundTaskId,
+      source: 'structured' as const,
+      outputFile:
+        structuredId.outputFile ?? structuredId.output_file ?? structuredId.backgroundOutputPath,
+    };
+
+  for (const result of results) {
+    const text = typeof result === 'string' ? result : result.text;
+    if (!text) continue;
+    const taskId = commandLaunchId(text);
+    if (taskId) {
+      const outputFile = /Output is being written to: ([^\r\n]+?\.output)(?=[.\s]|$)/.exec(
+        text
+      )?.[1];
+      return { taskId, outputFile, source: 'notice' as const };
+    }
+  }
+  return undefined;
+}
+
 /** Claude publishes the source on the launching tool result, sometimes only as a notice. */
 export function parseClaudeBackgroundTaskResult(value: unknown) {
   const results = collectToolResult(value);
@@ -82,7 +116,7 @@ export function parseClaudeBackgroundTaskResult(value: unknown) {
     outputFile?.output_file ??
     outputFile?.backgroundOutputPath ??
     text.match(
-      /(?:^|\n)(?:(?:Command running in background with ID: [\w-]+\. )?Output is being written to:|output_file:) *[`"']?(\/[^\r\n]+?\.output)[`"']?\.?(?=[\s\r\n]|$)/m
+      /(?:Output is being written to:|^output_file:) *[`"']?(\/[^\r\n]+?\.output)[`"']?\.?(?=[\s\r\n]|$)/m
     )?.[1];
   const fileId = path?.match(/^\/[^\r\n]*\/tasks\/([\w-]+)\.output$/)?.[1];
   if (!path || !fileId) return undefined;
@@ -93,7 +127,7 @@ export function parseClaudeBackgroundTaskResult(value: unknown) {
     taskRecord?.backgroundTaskId ??
     taskRecord?.taskId ??
     taskRecord?.task_id ??
-    text.match(/^Command running in background with ID: ([\w-]+)\./m)?.[1] ??
+    commandLaunchId(text) ??
     text.match(/^task[_ ]?id: ([\w-]+)/im)?.[1] ??
     fileId;
   if (taskId !== fileId) return undefined;

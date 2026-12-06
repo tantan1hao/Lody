@@ -1,0 +1,77 @@
+[
+ {
+  "id": "assistant:781f954c-d327-4512-bbc7-cc0906af6598",
+  "role": "assistant",
+  "timestamp": "2026-12-06T03:33:58.211Z",
+  "endedAt": 1796528072977,
+  "finished": true,
+  "items": [
+   {
+    "status": "completed",
+    "kind": "think",
+    "toolName": "Agent",
+    "toolCallId": "toolu_01FpwGBUMtprW92u46NyFvw3",
+    "type": "tool_call",
+    "content": [
+     {
+      "content": {
+       "type": "text",
+       "text": "示例提示词"
+      },
+      "type": "content"
+     },
+     {
+      "content": {
+       "type": "text",
+       "text": "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a40e35c63ab0c5119 (internal ID - do not mention to user. Use SendMessage with to: 'a40e35c63ab0c5119', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using.\noutput_file: /private/tmp/claude-501/-Users-user-proj/9ba8f1da-8cad-40da-98ea-466157c1fe7d/tasks/a40e35c63ab0c5119.output\nDo NOT Read or tail this file via the shell tool — it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification."
+      },
+      "type": "content"
+     }
+    ],
+    "title": "示例说明 A"
+   },
+   {
+    "status": "completed",
+    "usage": {
+     "totalTokens": 123963,
+     "toolUses": 22,
+     "durationMs": 369644
+    },
+    "actor": "Claude task",
+    "toolUseId": "toolu_0154fiD67nW3YuFJyBmvenno",
+    "taskId": "a40e35c63ab0c5119",
+    "type": "subagent_task",
+    "isBackgrounded": true,
+    "summary": "示例摘要",
+    "taskKind": "background",
+    "description": "示例说明 A"
+   }
+  ]
+ },
+ {
+  "id": "assistant:f19ef6aa-a769-448c-a54f-f9407f29cd3d",
+  "role": "assistant",
+  "timestamp": "2026-12-06T03:36:24.962Z",
+  "endedAt": 1796528208836,
+  "finished": true,
+  "items": [
+   {
+    "status": "completed",
+    "kind": "other",
+    "toolName": "SendMessage",
+    "toolCallId": "toolu_0154fiD67nW3YuFJyBmvenno",
+    "type": "tool_call",
+    "content": [
+     {
+      "content": {
+       "type": "text",
+       "text": "{\"success\":true,\"message\":\"Resuming agent a40e35c\",\"resumedAgentId\":\"a40e35c63ab0c5119\",\"pin\":{\"id\":\"a40e35c63ab0c5119\",\"name\":\"a40e35c63ab0c5119\",\"ref\":\"5533ab\"}}"
+      },
+      "type": "content"
+     }
+    ],
+    "title": "SendMessage"
+   }
+  ]
+ }
+]

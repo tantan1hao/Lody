@@ -1,0 +1,20 @@
+[
+ {
+  "id": "assistant:50b72cf4-f9f5-48b8-bcb7-23021aa487b5",
+  "role": "assistant",
+  "timestamp": "2026-12-06T05:59:32.042Z",
+  "endedAt": 1796536800358,
+  "finished": true,
+  "items": [
+   {
+    "status": "failed",
+    "type": "subagent_task",
+    "isBackgrounded": true,
+    "summary": "Background agent \"示例说明 A\" didn't finish before the previous session ended",
+    "actor": "Claude task",
+    "taskKind": "background",
+    "taskId": "a2b2558e450244506"
+   }
+  ]
+ }
+]

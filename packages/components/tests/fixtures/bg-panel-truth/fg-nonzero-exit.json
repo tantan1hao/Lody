@@ -1,0 +1,50 @@
+[
+ {
+  "id": "assistant:20b8866e-cd3a-4ccf-9ec2-1b7c389996a8",
+  "role": "assistant",
+  "timestamp": "2026-12-06T05:31:18.034Z",
+  "endedAt": 1796535285176,
+  "finished": true,
+  "items": [
+   {
+    "status": "failed",
+    "kind": "execute",
+    "toolName": "Bash",
+    "toolCallId": "toolu_01W4jmdAPp2ip6jKv4A31SXp",
+    "type": "tool_call",
+    "content": [
+     {
+      "command": "示例命令 A",
+      "type": "terminal_command",
+      "args": []
+     },
+     {
+      "content": {
+       "type": "text",
+       "text": "示例说明 A"
+      },
+      "type": "content"
+     },
+     {
+      "type": "terminal_output",
+      "truncated": true,
+      "stream": "combined",
+      "output": "示例输出"
+     }
+    ],
+    "title": "示例命令 A"
+   },
+   {
+    "status": "failed",
+    "actor": "Claude task",
+    "toolUseId": "toolu_01W4jmdAPp2ip6jKv4A31SXp",
+    "taskId": "bac1fft37",
+    "type": "subagent_task",
+    "isBackgrounded": true,
+    "summary": "示例说明 A",
+    "taskKind": "background",
+    "description": "示例说明 A"
+   }
+  ]
+ }
+]
