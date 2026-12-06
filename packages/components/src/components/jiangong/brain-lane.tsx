@@ -24,7 +24,8 @@ function useMinuteNow(): Date {
 }
 
 export function BrainTaskCard({ task, now, compact }: { task: BrainTask; now: Date; compact?: boolean }) {
-  const tone = TONE_STYLE[toneOfBrain(task.status)];
+  const digest = task.kind === 'digest';
+  const tone = TONE_STYLE[digest ? 'off' : toneOfBrain(task.status)];
   const when = fmtBrainTime(task.updatedAt ?? task.startedAt, now);
   return (
     <div
@@ -38,10 +39,25 @@ export function BrainTaskCard({ task, now, compact }: { task: BrainTask; now: Da
       title={task.note ? `${task.title}\n${task.note}` : task.title}
     >
       <div className="flex min-w-0 items-center gap-1.5">
-        <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium', tone.badge)}>{task.status}</span>
+        <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium', tone.badge)}>
+          {digest ? '每晚汇总' : task.status}
+        </span>
         <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">{task.title}</span>
+        {task.deadline ? (
+          <span
+            data-brain-deadline={task.id}
+            className="shrink-0 rounded bg-status-fail/10 px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-status-fail"
+          >
+            期限 {task.deadline}
+          </span>
+        ) : null}
       </div>
       {task.note ? <div className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{task.note}</div> : null}
+      {task.product ? (
+        <div data-brain-product={task.id} className="truncate text-[11px] leading-snug text-muted-foreground">
+          成品在哪：{task.product}
+        </div>
+      ) : null}
       <div className="flex items-center gap-1.5 text-[10.5px] tabular-nums text-muted-foreground">
         {task.owner ? <span className="truncate">{task.owner}</span> : null}
         {when ? <span className="ml-auto shrink-0">更新 {when}</span> : null}
@@ -52,8 +68,9 @@ export function BrainTaskCard({ task, now, compact }: { task: BrainTask; now: Da
 
 /**
  * 监工看板顶部的「主脑」泳道：主脑（cc）自己的任务。数据来自机器信息的 brainTasks 键；
- * 没有任何机器写过这个键时整条不显示。variant=board 横向一排（大看板，手机上可横滑），
- * variant=panel 竖排（会话侧栏里的监工面板）。
+ * 没有任何机器写过这个键时整条不显示。variant=board 手机上竖排（等长官的排最前，
+ * 不用横向滑）、桌面横向一排（可横滑），variant=panel 竖排（会话侧栏里的监工面板）。
+ * kind=digest 的每晚汇总不算任何状态数，单独排在最后。
  */
 export function BrainLane({ variant = 'board' }: { variant?: 'board' | 'panel' }) {
   const machines = useAtomValue(machineMetaCacheAtom);
@@ -73,10 +90,12 @@ export function BrainLaneContent({
   const [open, setOpen] = useState(!staleDays);
   const [showDone, setShowDone] = useState(false);
   const tasks = data.tasks.filter((task) => !brainTaskIsArchived(task, now.getTime()));
+  const digest = tasks.filter((task) => task.kind === 'digest');
+  const rest = tasks.filter((task) => task.kind !== 'digest');
   const counts = countBrainTasks(tasks);
-  const active = tasks.filter((t) => t.status !== '已完成');
-  const done = tasks.filter((t) => t.status === '已完成');
-  const shown = showDone ? [...active, ...done] : active;
+  const active = rest.filter((t) => t.status !== '已完成');
+  const done = rest.filter((t) => t.status === '已完成');
+  const shown = showDone ? [...active, ...done, ...digest] : [...active, ...digest];
   const panel = variant === 'panel';
   const syncedAt = fmtBrainTime(data.updatedAt, now);
 
@@ -123,7 +142,15 @@ export function BrainLaneContent({
             {data.tasks.length === 0 ? '主脑暂无任务' : '主脑手上没有未完成的任务'}
           </div>
         ) : (
-          <div className={cn('pt-2', panel ? 'flex flex-col gap-1.5' : 'flex gap-2 overflow-x-auto pb-1')}>
+          <div
+            data-brain-lane-list
+            className={cn(
+              'pt-2',
+              panel
+                ? 'flex flex-col gap-1.5'
+                : 'flex flex-col gap-1.5 pb-1 sm:flex-row sm:gap-2 sm:overflow-x-auto'
+            )}
+          >
             {shown.map((t) => (
               <BrainTaskCard key={t.id} task={t} now={now} compact={panel} />
             ))}

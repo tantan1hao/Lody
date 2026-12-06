@@ -6,7 +6,7 @@ import { currentWorkspaceSlugAtom } from '@/atoms';
 import { useVisibleMachineMetas } from '@/hooks/use-visible-machine-metas';
 import { useStableNow } from '@/hooks/use-stable-now';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from '../jiangong/board-freshness';
-import { pickBrainTasks } from '../jiangong/brain-tasks';
+import { brainLaneCounts, pickBrainTasks } from '../jiangong/brain-tasks';
 import { useJiangong, type CardItem, type ProjectGroup } from '../jiangong/jiangong-view';
 import { mobileGreeting, shanghaiHour } from './mobile-patch-1202';
 import { pickRadarHome, type RadarHomeCard } from './mobile-radar-cards';
@@ -55,15 +55,16 @@ export function MobileHomeDashboard({
     const visibleMeta = Object.values(machineMeta).filter((meta) => machines.has(meta.id));
     return pickRadarHome(visibleMeta, now);
   }, [machines, machineMeta, now]);
+  const brain = useMemo(() => pickBrainTasks(Object.values(machineMeta)), [machineMeta]);
   const glance = useMemo(
     () =>
       buildHomeGlance({
-        brainTasks: pickBrainTasks(Object.values(machineMeta))?.tasks ?? [],
+        brain: brainLaneCounts(brain, now),
         cards: glanceCards(projectGroups),
         nowMs: now,
         pausedProjects: holds.map((hold) => hold.project),
       }),
-    [projectGroups, holds, machineMeta, now]
+    [projectGroups, holds, brain, now]
   );
   const greeting = mobileGreeting(shanghaiHour(new Date(now)));
   const openCard = (card: RadarHomeCard) => {
