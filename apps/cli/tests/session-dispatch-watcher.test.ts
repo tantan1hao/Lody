@@ -3156,4 +3156,143 @@ describe('SessionDispatchWatcher', () => {
       vi.useRealTimers();
     }
   });
+
+  it('holds the dispatch-turn ACK until the agent handoff completes', async () => {
+    const sessionId = 'session-handoff-wait' as SessionId;
+    const sessionMeta = {
+      id: sessionId,
+      machineId: 'machine-1',
+      userId: 'user-1',
+      createdAt: new Date().toISOString(),
+      cliType: 'builtin' as const,
+      agentType: 'codex',
+      status: { type: 'idle' as const },
+    };
+    let resolveHandoff!: (handedOff: boolean) => void;
+    const waitForUserTurnAgentHandoff = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveHandoff = resolve;
+        })
+    );
+    const workspaceDocument = {
+      repo: {
+        getDocMeta: vi.fn(async () => ({ meta: sessionMeta })),
+        upsertDocMeta: vi.fn(async () => {}),
+        watch: vi.fn(() => ({ unsubscribe: vi.fn() })),
+      },
+      getOrCreateSessionDoc: vi.fn(async () => ({
+        mirror: { subscribe: vi.fn(() => vi.fn()) },
+        getMetaState: vi.fn(async () => sessionMeta),
+        getHistory: vi.fn(async () => []),
+        updateHistory: vi.fn(async () => {}),
+        waitForRemoteSync: vi.fn(async () => {}),
+      })),
+      onMetaRoomSynced: vi.fn(() => vi.fn()),
+    } as unknown as LoroDocumentManager;
+
+    const watcher = createWatcher({
+      logger: createSilentLogger(),
+      machineId: 'machine-1',
+      workspaceId: 'workspace-1' as WorkspaceId,
+      workspaceDocument,
+      executionService: {
+        getExecutionSnapshot: vi.fn(() => ({
+          hasActiveTurn: false,
+          hasBlockingPendingCreate: false,
+          hasReusableSession: false,
+        })),
+        getActiveUserTurnId: vi.fn(() => undefined),
+        getTerminalUserTurnStatusWithoutEntry: vi.fn(() => undefined),
+        waitForUserTurnAgentHandoff,
+        continueSession: vi.fn(async () => {}),
+        startSession: vi.fn(async () => {}),
+        cancelSession: vi.fn(async () => ({ success: true })),
+      } as unknown as SessionExecutionService,
+      canUseMachine: createAllowMachineAccess(),
+    });
+
+    const offer = watcher.offerRpcTurn({
+      sessionId,
+      userTurnId: 'turn-handoff-1',
+      userId: 'user-1',
+      timestamp: new Date().toISOString(),
+      inputConfig: { prompt: 'held until handoff' },
+    });
+    await flushMicrotasks();
+    // The ACK is a delivery claim: it must not settle while the execution end
+    // has not yet written the prompt to the agent.
+    let settled = false;
+    void offer.then(() => {
+      settled = true;
+    });
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    expect(waitForUserTurnAgentHandoff).toHaveBeenCalledWith(
+      sessionId,
+      'turn-handoff-1',
+      expect.any(Number)
+    );
+    resolveHandoff(true);
+    await expect(offer).resolves.toBe('accepted');
+  });
+
+  it('reports an error disposition when the agent handoff does not happen in time', async () => {
+    const sessionId = 'session-handoff-timeout' as SessionId;
+    const sessionMeta = {
+      id: sessionId,
+      machineId: 'machine-1',
+      userId: 'user-1',
+      createdAt: new Date().toISOString(),
+      cliType: 'builtin' as const,
+      agentType: 'codex',
+      status: { type: 'idle' as const },
+    };
+    const workspaceDocument = {
+      repo: {
+        getDocMeta: vi.fn(async () => ({ meta: sessionMeta })),
+        upsertDocMeta: vi.fn(async () => {}),
+        watch: vi.fn(() => ({ unsubscribe: vi.fn() })),
+      },
+      getOrCreateSessionDoc: vi.fn(async () => ({
+        mirror: { subscribe: vi.fn(() => vi.fn()) },
+        getMetaState: vi.fn(async () => sessionMeta),
+        getHistory: vi.fn(async () => []),
+        updateHistory: vi.fn(async () => {}),
+        waitForRemoteSync: vi.fn(async () => {}),
+      })),
+      onMetaRoomSynced: vi.fn(() => vi.fn()),
+    } as unknown as LoroDocumentManager;
+
+    const watcher = createWatcher({
+      logger: createSilentLogger(),
+      machineId: 'machine-1',
+      workspaceId: 'workspace-1' as WorkspaceId,
+      workspaceDocument,
+      executionService: {
+        getExecutionSnapshot: vi.fn(() => ({
+          hasActiveTurn: false,
+          hasBlockingPendingCreate: false,
+          hasReusableSession: false,
+        })),
+        getActiveUserTurnId: vi.fn(() => undefined),
+        getTerminalUserTurnStatusWithoutEntry: vi.fn(() => undefined),
+        waitForUserTurnAgentHandoff: vi.fn(async () => false),
+        continueSession: vi.fn(async () => {}),
+        startSession: vi.fn(async () => {}),
+        cancelSession: vi.fn(async () => ({ success: true })),
+      } as unknown as SessionExecutionService,
+      canUseMachine: createAllowMachineAccess(),
+    });
+
+    await expect(
+      watcher.offerRpcTurn({
+        sessionId,
+        userTurnId: 'turn-handoff-timeout',
+        userId: 'user-1',
+        timestamp: new Date().toISOString(),
+        inputConfig: { prompt: 'never handed off' },
+      })
+    ).resolves.toBe('error');
+  });
 });
