@@ -926,6 +926,7 @@
   "mobile.home.glance.clear": "现在没有要你处理的事",
   "mobile.home.glance.decide": "要你定 {{count}}",
   "mobile.home.glance.miss": "没过 / 没验全 {{count}}",
+  "jiangong.dataSyncDownloaded": "同步中… 已下载 {{amount}}",
   "jiangong.dataSyncing": "同步中…",
   "jiangong.dataAge": "数据 {{count}} 分钟前",
   "jiangong.dataStale": "数据旧",

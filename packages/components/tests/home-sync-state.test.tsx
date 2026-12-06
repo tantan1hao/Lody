@@ -21,6 +21,7 @@ import { userAtom } from '../src/atoms';
 import {
   lodyControlConnectionStateAtom,
   workspaceMetaReadyAtom,
+  workspaceMetaSyncBytesAtom,
 } from '../src/atoms/control-connection';
 import { machineMetaCacheAtom } from '../src/atoms/doc-meta';
 import { JiangongView } from '../src/components/jiangong/project-board';
@@ -147,6 +148,21 @@ it('hides cached radar cards and counts on home and guards supervisor archive du
   });
   expect(container.querySelector('[data-radar-card]')?.textContent).toContain('重新拉取的任务');
   expect(container.querySelector('[data-home-glance-row="run"]')?.textContent).toContain('在跑 1');
+});
+
+it('shows the downloaded metadata amount while the home data is loading', async () => {
+  const { store } = await render({ syncing: true });
+  const observe = () => container.querySelector('[data-meta-sync-bytes]');
+  await act(async () => store.set(workspaceMetaSyncBytesAtom, 1_200_000));
+  expect(observe()?.textContent).toMatch(/同步中.*已下载.*1\.2/);
+  await act(async () => store.set(workspaceMetaSyncBytesAtom, 23_400_000));
+  expect(observe()?.textContent).toMatch(/同步中.*已下载.*23\.4/);
+  await act(async () => {
+    store.set(workspaceMetaSyncBytesAtom, 0);
+    store.set(workspaceMetaReadyAtom, true);
+  });
+  expect(observe()).toBeNull();
+  expect(container.querySelector('[data-home-glance-row="run"]')).not.toBeNull();
 });
 
 it('renders radar cards and the board age after sync', async () => {

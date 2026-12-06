@@ -925,6 +925,7 @@
   "mobile.home.glance.clear": "Nothing needs you right now.",
   "mobile.home.glance.decide": "Needs you {{count}}",
   "mobile.home.glance.miss": "Failed or unchecked {{count}}",
+  "jiangong.dataSyncDownloaded": "Syncing… {{amount}} downloaded",
   "jiangong.dataSyncing": "Syncing…",
   "jiangong.dataAge": "Data {{count}} min ago",
   "jiangong.dataStale": "Stale data",
