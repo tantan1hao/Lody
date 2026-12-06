@@ -390,6 +390,15 @@ function createPendingResponseRegistry<T>(defaultTimeoutMs: number) {
 
 export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<WorkspaceRuntime> {
   const eagerSyncSurface = deps.eagerSyncSurface ?? 'web';
+  const syncMode: PlatformSyncMode =
+    deps.syncMode ?? (isElectronLocalDataPlaneEnabled() ? 'dual' : 'cloud');
+  // Historical name: true whenever a local plane exists (dual OR local).
+  const electronLocalDataPlane = syncMode !== 'cloud';
+  // A local-only workspace has no Streams member, token provider, or cloud RPC.
+  const cloudPlaneEnabled = syncMode !== 'local';
+  const machineRpcOnDemand = !electronLocalDataPlane && isSelfHostedAppPlatform();
+  const startupMachineRpc =
+    cloudPlaneEnabled && !machineRpcOnDemand ? await import('@lody/loro-streams-rpc') : null;
   const createDeferred = <T>() => {
     let resolve: ((value: T | PromiseLike<T>) => void) | undefined;
     let reject: ((reason?: unknown) => void) | undefined;
@@ -459,13 +468,6 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   const transportReady = createDeferred<void>();
   // Runtime dispose intentionally rejects this deferred; swallow that expected rejection.
   void transportReady.promise.catch(() => {});
-  const syncMode: PlatformSyncMode =
-    deps.syncMode ?? (isElectronLocalDataPlaneEnabled() ? 'dual' : 'cloud');
-  // Historical name: true whenever a local plane exists (dual OR local).
-  const electronLocalDataPlane = syncMode !== 'cloud';
-  // False only on the local-only platform: no Streams member, no token
-  // provider, no cloud presence/RPC — zero cloud I/O by construction.
-  const cloudPlaneEnabled = syncMode !== 'local';
   const useMetaDownloadIdleTimeout =
     eagerSyncSurface === 'web' && syncMode === 'cloud' && deps.selfHostedStreams !== undefined;
 
@@ -1619,12 +1621,11 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     return { provider, streamsBaseUrl };
   };
 
-  const createMachineRpcJsonStreamClient = async (
+  const createMachineRpcJsonStreamClient = (
     provider: LoroStreamsTokenProvider,
-    streamsBaseUrl: string
-  ): Promise<LoroStreamsJsonStreamClient> => {
-    const rpc = await import('@lody/loro-streams-rpc');
-    if (disposePromise) throw new Error('Destroyed');
+    streamsBaseUrl: string,
+    rpc: MachineRpcModule
+  ): LoroStreamsJsonStreamClient => {
     if (!jsonStreamClient) {
       jsonStreamClient = rpc.createLoroStreamsJsonStreamClient({
         bucketId: LORO_STREAMS_BUCKET_ID,
@@ -1648,7 +1649,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       });
       // Self-hosted Web can share one HTTP/1.1 connection pool across every
       // stream. Keep the response stream lazy so idle RPC cannot block sync.
-      if (electronLocalDataPlane || !isSelfHostedAppPlatform()) {
+      if (!machineRpcOnDemand) {
         const warmClient = jsonStreamClient;
         void (async () => {
           try {
@@ -1675,7 +1676,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
 
     const ready = (async () => {
       const { provider, streamsBaseUrl } = await prepareStreamsAccess();
-      return createMachineRpcJsonStreamClient(provider, streamsBaseUrl);
+      const rpc = startupMachineRpc ?? (await import('@lody/loro-streams-rpc'));
+      if (disposePromise) throw new Error('Destroyed');
+      return createMachineRpcJsonStreamClient(provider, streamsBaseUrl, rpc);
     })();
     machineRpcStreamsClientReady = ready;
     try {
@@ -1699,7 +1702,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     machineId: MachineId
   ): Promise<LoroStreamsMachineRpcClient> => {
     const streamClient = await waitForMachineRpcTransportReady();
-    const rpc = await import('@lody/loro-streams-rpc');
+    const rpc = startupMachineRpc ?? (await import('@lody/loro-streams-rpc'));
     if (disposePromise) throw new Error('Destroyed');
     const responseDispatcher = getMachineRpcResponseDispatcher(streamClient, rpc);
     const { LoroStreamsMachineRpcClient, LORO_STREAMS_RPC_RETENTION_SECONDS } = rpc;
@@ -2983,8 +2986,12 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         startPresenceTransport();
       }
 
-      if (electronLocalDataPlane || !isSelfHostedAppPlatform()) {
-        await createMachineRpcJsonStreamClient(activeStreamsTokenProvider, streamsBaseUrl);
+      if (startupMachineRpc) {
+        createMachineRpcJsonStreamClient(
+          activeStreamsTokenProvider,
+          streamsBaseUrl,
+          startupMachineRpc
+        );
       }
 
       const transportAdapter = createStreamsDurableTransport(
@@ -3048,7 +3055,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         return;
       }
       startPresenceTransport();
-      await createMachineRpcJsonStreamClient(provider, streamsBaseUrl);
+      if (startupMachineRpc) {
+        createMachineRpcJsonStreamClient(provider, streamsBaseUrl, startupMachineRpc);
+      }
       try {
         // addTransport joins routed rooms but does not await their catch-up
         // (per-room first sync stays observable on each cloud binding).
