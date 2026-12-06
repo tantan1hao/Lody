@@ -248,7 +248,7 @@ function MobileHomeScreenStory({
           githubRepositories={githubRepositoriesProp}
           chats={chatsProp}
           chatFilterPills={crowdedHeader ? chatFilterPills : undefined}
-          onShowArchivedToggle={crowdedHeader ? fn() : undefined}
+          onArchiveOpen={crowdedHeader ? fn() : undefined}
           labels={{
             switchWorkspace: '切换 workspace',
             connectionBanner: {
