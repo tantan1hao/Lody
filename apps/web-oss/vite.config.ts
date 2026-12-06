@@ -39,6 +39,21 @@ function webBootAssets(): Plugin {
   return {
     name: 'lody-web-boot-assets',
     apply: 'build',
+    transform(code, id) {
+      const wasmFetch = id.endsWith('/loro-crdt/bundler/loro_wasm.js')
+        ? 'fetch(module)'
+        : id === '/__vite-plugin-wasm-helper'
+          ? 'fetch(url)'
+          : undefined;
+      if (!wasmFetch) return;
+      if (!code.includes(wasmFetch)) throw new Error(`Unrecognized Web WASM loader: ${id}`);
+      return `const fetchStartupWasm = (source) => {
+        const bytes = globalThis.__lodyStartupWasm?.get(new URL(source, document.baseURI).href);
+        return bytes
+          ? bytes.then((body) => new Response(body, { headers: { 'Content-Type': 'application/wasm' } }))
+          : fetch(source);
+      };\n${code.replace(wasmFetch, 'fetchStartupWasm' + wasmFetch.slice('fetch'.length))}`;
+    },
     async writeBundle(output, bundle) {
       const entry = Object.values(bundle).find((asset) => asset.type === 'chunk' && asset.isEntry);
       if (!entry || entry.type !== 'chunk' || entry.imports.length !== 0) {
@@ -75,7 +90,8 @@ function webBootAssets(): Plugin {
       }
       const preloads = Array.from(
         assets,
-        (name) => `<link rel="preload" as="fetch" crossorigin href="/${name}" data-lody-boot>`
+        (name) =>
+          `<link rel="preload" as="fetch" crossorigin href="/${name}" data-lody-boot${name.endsWith('.wasm') ? ' data-lody-boot-wasm' : ''}>`
       ).join('\n    ');
       const directory = output.dir!;
       const htmlPath = resolve(directory, 'index.html');

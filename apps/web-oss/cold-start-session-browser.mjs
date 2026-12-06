@@ -183,7 +183,7 @@ export async function withColdStartFixture({ dist }, drive) {
   }
 }
 
-export async function assertColdStartSessionSubscription({ dist }) {
+export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
   return withColdStartFixture({ dist }, async (origin) => {
     const browser = await chromium.launch({ headless: true });
     try {
@@ -198,11 +198,17 @@ export async function assertColdStartSessionSubscription({ dist }) {
         new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
       );
       const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Network.enable');
+      await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+      const assetRequests = new Map();
       const requestedStreams = [];
       const streamResponses = [];
       const pageErrors = [];
       page.on('pageerror', (error) => pageErrors.push(error.message));
       page.on('request', (request) => {
+        const path = new URL(request.url()).pathname;
+        if (bootAssets.includes(path)) assetRequests.set(path, (assetRequests.get(path) ?? 0) + 1);
         const streamId = getSessionStreamId(request.url());
         if (streamId) requestedStreams.push({ streamId, method: request.method() });
       });
@@ -225,6 +231,9 @@ export async function assertColdStartSessionSubscription({ dist }) {
       await Promise.all([page.goto(origin), firstMetaSync]);
       for (const task of homeTasks) {
         await expect(page.locator(`[data-home-glance-row="${task.id}"]`)).toContainText(task.title);
+      }
+      for (const path of bootAssets) {
+        assert.equal(assetRequests.get(path), 1, `${path} must load once with HTTP cache disabled`);
       }
 
       // Advance past the old 10s eager-sync cooldown in both pre-click states.

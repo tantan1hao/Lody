@@ -42,7 +42,7 @@ beforeAll(async () => {
   if (!appPath) throw new Error('Missing application module in production HTML');
   const otherAssets = [...html.matchAll(/<link\b[^>]*href="([^"]+)"[^>]*\bdata-lody-boot\b/g)]
     .map(([, path]) => path)
-    .filter((path) => path !== appPath);
+    .filter((path) => path.endsWith('.wasm'));
   for (const path of otherAssets) completedAssetBytes += (await stat(join(dist, path))).size;
 
   server = createServer(async (request, response) => {

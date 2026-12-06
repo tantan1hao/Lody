@@ -22,3 +22,6 @@ and keep `gzip_static on`. Avoid on-the-fly gzip for wasm.
 The tiny boot module is inlined with its CSP hash so it can report failures
 before any application module downloads. Feed both `/` and `/login` the built
 HTML and expose `/session/status` through the same session gate as the Streams API.
+Start the entry module and both WASM downloads after session validation. The
+WASM loaders consume the bytes already read by boot. JS and CSS use native
+loading. Startup must stay within budget with HTTP cache reuse disabled.

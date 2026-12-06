@@ -2,17 +2,19 @@ import { renderBootFailure } from '../../../packages/components/src/lib/boot-fai
 
 const TIMEOUT_MS = 20_000;
 
-type Stage = 'session' | 'download' | 'script' | 'start';
+declare global {
+  var __lodyStartupWasm: Map<string, Promise<ArrayBuffer>> | undefined;
+}
+
+type Stage = 'session' | 'download' | 'start';
 const waiting: Record<Stage, string> = {
   session: '会话检查没返回',
   download: '下载应用资源',
-  script: '加载应用模块',
   start: '应用还没启动',
 };
 const failed: Record<Stage, string> = {
   session: '连不上服务或会话检查失败',
   download: '应用资源下载失败',
-  script: '脚本加载失败',
   start: '应用启动失败',
 };
 
@@ -59,7 +61,7 @@ function showLogin(root: HTMLElement): void {
 async function boot(root: HTMLElement): Promise<void> {
   const started = Date.now();
   const abort = new AbortController();
-  let stage: Stage = 'session';
+  const startup: { stage: Stage } = { stage: 'session' };
   let stopped = false;
   let downloaded = 0;
   let timer: number | undefined;
@@ -68,7 +70,10 @@ async function boot(root: HTMLElement): Promise<void> {
 
   function armWatchdog(): void {
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => failure(`加载超时：${waiting[stage]}`, interrupted), TIMEOUT_MS);
+    timer = window.setTimeout(
+      () => failure(`加载超时：${waiting[startup.stage]}`, interrupted),
+      TIMEOUT_MS
+    );
   }
 
   function progress(bytes = 0): void {
@@ -78,19 +83,18 @@ async function boot(root: HTMLElement): Promise<void> {
     if (status) status.textContent = `正在加载 Lody OSS… ${downloaded} 字节`;
   }
 
-  async function download(url: string): Promise<void> {
+  async function downloadWasm(url: string): Promise<ArrayBuffer> {
     const response = await fetch(url, { mode: 'cors', signal: abort.signal });
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}: ${url}`);
-    const reader = response.body.getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value.byteLength > 0) progress(value.byteLength);
-      }
-    } finally {
-      reader.releaseLock();
-    }
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (chunk.byteLength > 0) progress(chunk.byteLength);
+          controller.enqueue(chunk);
+        },
+      })
+    );
+    return new Response(body).arrayBuffer();
   }
 
   function failure(message: string, error?: unknown): void {
@@ -132,20 +136,24 @@ async function boot(root: HTMLElement): Promise<void> {
       return;
     }
 
-    stage = 'download';
+    startup.stage = 'download';
     progress();
     const assets = document.querySelector<HTMLTemplateElement>('#boot-assets');
+    const wasm = new Map<string, Promise<ArrayBuffer>>();
     if (assets) {
-      const links = assets.content.querySelectorAll<HTMLLinkElement>('link[data-lody-boot]');
-      await Promise.all(Array.from(links, (link) => download(link.href)));
+      const links = assets.content.querySelectorAll<HTMLLinkElement>('link[data-lody-boot-wasm]');
+      for (const link of links) {
+        const url = new URL(link.getAttribute('href')!, document.baseURI).href;
+        wasm.set(url, downloadWasm(url));
+      }
     }
+    // The WASM loaders consume these exact bytes. JS and CSS use the native
+    // module loader directly, so no resource relies on HTTP cache for reuse.
+    globalThis.__lodyStartupWasm = wasm;
+    const [{ mountApp }] = await Promise.all([import('./main'), Promise.all(wasm.values())]);
     if (stopped) return;
-
-    stage = 'script';
-    progress();
-    const { mountApp } = await import('./main');
-    if (stopped) return;
-    stage = 'start';
+    delete globalThis.__lodyStartupWasm;
+    startup.stage = 'start';
     progress();
     mountApp(root);
   }
@@ -156,14 +164,11 @@ async function boot(root: HTMLElement): Promise<void> {
     window.clearTimeout(timer);
   } catch (error) {
     if (stopped) return;
-    const offline = !navigator.onLine;
-    if (stage !== 'start' && (offline || error instanceof TypeError)) {
-      // Fetch, stream reads and module loading can reject as soon as the link drops.
+    if (startup.stage !== 'start' && !navigator.onLine) {
       interrupted = error;
-      if (offline) armWatchdog();
       return;
     }
-    failure(failed[stage], error);
+    failure(failed[startup.stage], error);
   }
 }
 

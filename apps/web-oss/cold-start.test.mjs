@@ -84,9 +84,9 @@ test('preloaded assets fit the release transfer budget with deployable gzip side
   assert.ok(transferred <= transferBudget);
 });
 
-test('home and sidebar sync metadata and open the session stream only on click', async (context) => {
+test('home downloads startup assets once and the sidebar opens session streams only on click', async (context) => {
   const { homeRequests, sidebarRequests, streamResponses, visibleHistory } =
-    await assertColdStartSessionSubscription({ dist });
+    await assertColdStartSessionSubscription({ dist, bootAssets });
   context.diagnostic(
     `home s: requests ${homeRequests}, sidebar ${sidebarRequests}; ` +
       `opened stream responses ${JSON.stringify(streamResponses)}; visible history: ${visibleHistory}`
@@ -94,22 +94,13 @@ test('home and sidebar sync metadata and open the session stream only on click',
 });
 
 test('inline watchdog allows 60 seconds of progress and fails after 20 seconds idle', async (t) => {
-  assert.ok(entry);
-  const entryBytes = await readFile(resolve(dist, '.' + entry));
-  const chunkSize = Math.min(8_192, Math.floor(entryBytes.length / 8));
-  assert.ok(chunkSize > 0, 'the application entry must have bytes for seven progress updates');
-  const otherAssets = new Map(
-    await Promise.all(
-      bootAssets
-        .filter((url) => url !== entry)
-        .map(async (url) => [url, await readFile(resolve(dist, '.' + url))])
-    )
-  );
-  const initialBytes = Array.from(otherAssets.values()).reduce(
-    (sum, asset) => sum + asset.length,
-    0
-  );
-  const reportsBytes = bootAssets.includes(entry);
+  const wasmAssets = bootAssets.filter((url) => url.endsWith('.wasm'));
+  const [pendingWasm, otherWasm] = wasmAssets;
+  assert.ok(pendingWasm && otherWasm);
+  const pendingBytes = await readFile(resolve(dist, '.' + pendingWasm));
+  const chunkSize = Math.min(8_192, Math.floor(pendingBytes.length / 8));
+  assert.ok(chunkSize > 0, 'WASM must have bytes for seven progress updates');
+  const initialBytes = (await readFile(resolve(dist, '.' + otherWasm))).length;
 
   const require = createRequire(new URL('../../packages/components/package.json', import.meta.url));
   const { chromium, expect } = require('@playwright/test');
@@ -119,18 +110,17 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
   const server = createServer(async (req, res) => {
     if (req.url === '/session/status') {
       res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
-    } else if (req.url === entry) {
+    } else if (req.url === pendingWasm) {
       res
         .writeHead(200, {
-          'content-type': 'text/javascript',
-          'content-length': entryBytes.length,
+          'content-type': 'application/wasm',
+          'content-length': pendingBytes.length,
           'x-content-type-options': 'nosniff',
         })
         .flushHeaders();
-      // A preload and its consumer can open separate requests for the same entry.
       transfers.add(res);
       res.once('close', () => transfers.delete(res));
-      if (sent > 0) res.write(entryBytes.subarray(0, sent));
+      if (sent > 0) res.write(pendingBytes.subarray(0, sent));
     } else if (req.url === '/') {
       res.writeHead(200, { 'content-type': 'text/html' }).end(html);
     } else if (req.url?.startsWith('/assets/')) {
@@ -140,7 +130,7 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
           ? 'text/css'
           : 'text/javascript';
       try {
-        const asset = otherAssets.get(req.url) ?? (await readFile(resolve(dist, '.' + req.url)));
+        const asset = await readFile(resolve(dist, '.' + req.url));
         res.writeHead(200, { 'content-type': type }).end(asset);
       } catch {
         res.destroy();
@@ -161,14 +151,13 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
     const origin = `http://127.0.0.1:${server.address().port}`;
     await page.goto(origin, { waitUntil: 'commit' });
     await expect
-      .poll(() => transfers.size, { message: 'browser requested the built entry' })
-      .toBeGreaterThan(0);
+      .poll(() => transfers.size, { message: 'browser requested the startup WASM' })
+      .toBe(1);
 
     const failure = page.getByText('启动失败', { exact: true });
     const message = page.locator('#root [role="alert"] pre').first();
     const status = page.locator('#boot-status');
-    // Let the other assets finish before controlling the entry's progress.
-    if (reportsBytes) await expect(status).toHaveText(`正在加载 Lody OSS… ${initialBytes} 字节`);
+    await expect(status).toHaveText(`正在加载 Lody OSS… ${initialBytes} 字节`);
     for (let elapsed = 0; elapsed <= 60_000; elapsed += 10_000) {
       if (elapsed > 0) await page.clock.runFor(10_000);
       assert.deepEqual(
@@ -176,9 +165,9 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
         [],
         `startup failed at ${elapsed} ms during transfer`
       );
-      const chunk = entryBytes.subarray(sent, sent + chunkSize);
+      const chunk = pendingBytes.subarray(sent, sent + chunkSize);
       sent += chunk.length;
-      assert.ok(transfers.size > 0, 'the entry transfer is still open');
+      assert.ok(transfers.size > 0, 'the WASM transfer is still open');
       await Promise.all(
         Array.from(
           transfers,
@@ -188,10 +177,7 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
             )
         )
       );
-      // The old dynamic-import boot has no byte counter. For the streaming boot,
-      // also wait for the reader to consume these bytes before advancing time.
-      if (reportsBytes)
-        await expect(status).toHaveText(`正在加载 Lody OSS… ${initialBytes + sent} 字节`);
+      await expect(status).toHaveText(`正在加载 Lody OSS… ${initialBytes + sent} 字节`);
     }
     await page.clock.runFor(19_999);
     assert.deepEqual(await message.allTextContents(), [], 'startup failed before 20 seconds idle');

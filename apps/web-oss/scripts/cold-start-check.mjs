@@ -98,13 +98,14 @@ async function measure(url) {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.name));
     await cdp.send('Network.enable');
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     if (localOnly) {
       await cdp.send('Network.setBlockedURLs', {
         urlPatterns: [{ urlPattern: `${origin}/*`, block: false }],
         urls: ['http://*', 'https://*', 'ws://*', 'wss://*'],
       });
     }
-    // A fresh context starts cold while still allowing reuse of this navigation's preloads.
+    // The first screen must fit even when HTTP cache reuse is disabled.
     await cdp.send('Network.emulateNetworkConditions', {
       offline: false,
       latency: latencyMs,
