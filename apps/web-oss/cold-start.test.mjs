@@ -16,8 +16,9 @@ const inline = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
 const entry = inline?.match(/import\(["'](\/assets\/[^"']+\.js)["']\)/)?.[1];
 const entryBudget = 2.5 * 1024 * 1024;
 const transferBudget = 3_800_000;
+const bootTemplate = html.match(/<template id="boot-assets">([\s\S]*?)<\/template>/)?.[1];
 const bootAssets = Array.from(
-  html.matchAll(/<link\b[^>]*href="([^"]+)"[^>]*\bdata-lody-boot\b/g),
+  (bootTemplate ?? '').matchAll(/<link\b[^>]*href="([^"]+)"[^>]*\bdata-lody-boot\b/g),
   ([, url]) => url
 );
 
@@ -42,9 +43,10 @@ test('startup JavaScript stays in budget and avoids the diagram runtime', async 
   assert.ok(size <= entryBudget, `startup JavaScript is ${size} B (budget ${entryBudget} B)`);
 });
 
-test('HTML preloads each primary WASM with the entry and authorizes its inline bootstrap', async () => {
-  assert.ok(inline && entry);
-  const links = html.match(/<link\b[^>]*\brel="(?:modulepreload|preload)"[^>]*>/g) ?? [];
+test('HTML declares each primary WASM with the entry and authorizes its inline bootstrap', async () => {
+  assert.ok(inline && entry && bootTemplate);
+  assert.doesNotMatch(html.replace(bootTemplate, ''), /<link\b[^>]*\bdata-lody-boot\b/);
+  const links = bootTemplate.match(/<link\b[^>]*\brel="preload"[^>]*>/g) ?? [];
   assert.ok(
     links.some((link) => link.includes(`href="${entry}"`)),
     'missing entry preload'

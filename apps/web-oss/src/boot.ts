@@ -134,8 +134,11 @@ async function boot(root: HTMLElement): Promise<void> {
 
     stage = 'download';
     progress();
-    const preloads = document.querySelectorAll<HTMLLinkElement>('link[data-lody-boot]');
-    await Promise.all(Array.from(preloads, (link) => download(link.href)));
+    const assets = document.querySelector<HTMLTemplateElement>('#boot-assets');
+    if (assets) {
+      const links = assets.content.querySelectorAll<HTMLLinkElement>('link[data-lody-boot]');
+      await Promise.all(Array.from(links, (link) => download(link.href)));
+    }
     if (stopped) return;
 
     stage = 'script';

@@ -91,7 +91,11 @@ function webBootAssets(): Plugin {
         htmlPath,
         html
           .replace(script, () => `<script type="module">${code}</script>`)
-          .replace('</head>', () => `    ${preloads}\n  </head>`)
+          // Keep asset hints inert until the inline boot confirms a session.
+          .replace(
+            '</head>',
+            () => `    <template id="boot-assets">\n    ${preloads}\n    </template>\n  </head>`
+          )
           .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`)
       );
       await Promise.all(
