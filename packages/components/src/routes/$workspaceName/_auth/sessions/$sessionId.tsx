@@ -1,8 +1,10 @@
 import type { SessionId } from '@lody/shared';
 import { createFileRoute } from '@tanstack/react-router';
+import { lazy, Suspense } from 'react';
 import { AppThemeShell } from '@/components/app-theme-shell';
-import SessionDetail from '@/components/sessions/session-detail';
 import { useIsMobile } from '@/hooks/use-mobile';
+
+const SessionDetail = lazy(() => import('@/components/sessions/session-detail'));
 
 export type SessionDetailSearch = {
   tab?: string;
@@ -39,12 +41,14 @@ const SessionDetailRoute = () => {
 
   return (
     <AppThemeShell>
-      <SessionDetail
-        sessionId={sessionId as SessionId}
-        urlTab={search.tab}
-        urlPrNumber={search.pr}
-        urlBrowser={search.browser}
-      />
+      <Suspense fallback={null}>
+        <SessionDetail
+          sessionId={sessionId as SessionId}
+          urlTab={search.tab}
+          urlPrNumber={search.pr}
+          urlBrowser={search.browser}
+        />
+      </Suspense>
     </AppThemeShell>
   );
 };

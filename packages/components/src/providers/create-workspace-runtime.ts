@@ -389,6 +389,7 @@ function createPendingResponseRegistry<T>(defaultTimeoutMs: number) {
 }
 
 export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<WorkspaceRuntime> {
+  const eagerSyncSurface = deps.eagerSyncSurface ?? 'web';
   const createDeferred = <T>() => {
     let resolve: ((value: T | PromiseLike<T>) => void) | undefined;
     let reject: ((reason?: unknown) => void) | undefined;
@@ -3098,10 +3099,11 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           notifyConnectionStateInputsChanged();
           workspaceMetaFirstSynced = true;
           scheduleStartupAcpCapabilitiesRefresh();
-          // Start background eager-sync only after the meta room has synced, so
-          // session prefetches never compete with the meta room's first join
-          // (liveness invariant). Idempotent across recovery re-syncs.
-          startBackgroundSyncCoordinator();
+          // Browser session bodies are loaded on demand. Native eager-sync
+          // starts after the first meta join and is idempotent across recovery.
+          if (eagerSyncSurface !== 'web') {
+            startBackgroundSyncCoordinator();
+          }
         })
         .catch((error: unknown) => {
           if (disposePromise || metaSub !== currentMetaAggregate || initialMetaSyncCompleted) {
@@ -4176,6 +4178,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     sourceId: string,
     sessionIds: readonly SessionId[] | null
   ) => {
+    if (eagerSyncSurface === 'web') {
+      return;
+    }
     const normalizedSourceId = sourceId.trim();
     if (!normalizedSourceId) {
       return;
@@ -4338,7 +4343,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           setTimeout: (handler, ms) => setTimeout(handler, ms),
           clearTimeout: (handle) => clearTimeout(handle as Parameters<typeof clearTimeout>[0]),
         },
-        policy: resolveEagerSyncPolicy(deps.eagerSyncSurface ?? 'web'),
+        policy: resolveEagerSyncPolicy(eagerSyncSurface),
         highWaterStore,
       });
 

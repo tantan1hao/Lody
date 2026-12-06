@@ -1,16 +1,43 @@
 import { renderBootFailure } from '../../../packages/components/src/lib/boot-failure';
 
 const TIMEOUT_MS = 20_000;
+const DOWNLOAD_RETRY_KEY = 'lody:boot-download-retries';
+const DOWNLOAD_RETRY_DELAYS_MS = [350, 1000];
 
-type Stage = 'session' | 'script' | 'start';
+function reserveDownloadRetry(): number | undefined {
+  try {
+    const retries = Number(sessionStorage.getItem(DOWNLOAD_RETRY_KEY) ?? 0);
+    const delay = DOWNLOAD_RETRY_DELAYS_MS[retries];
+    if (delay === undefined) return;
+    sessionStorage.setItem(DOWNLOAD_RETRY_KEY, String(retries + 1));
+    return delay;
+  } catch {
+    // Do not reload when the retry count cannot survive navigation.
+    return undefined;
+  }
+}
+
+function clearDownloadRetries(): void {
+  try {
+    sessionStorage.removeItem(DOWNLOAD_RETRY_KEY);
+  } catch {
+    // Storage may be unavailable even though the app can start.
+  }
+}
+
+declare global {
+  var __lodyStartupWasm: Map<string, Promise<ArrayBuffer>> | undefined;
+}
+
+type Stage = 'session' | 'download' | 'start';
 const waiting: Record<Stage, string> = {
   session: '会话检查没返回',
-  script: '脚本还没下完',
+  download: '下载应用资源',
   start: '应用还没启动',
 };
 const failed: Record<Stage, string> = {
   session: '连不上服务或会话检查失败',
-  script: '脚本加载失败',
+  download: '应用资源下载失败',
   start: '应用启动失败',
 };
 
@@ -27,7 +54,9 @@ function showLogin(root: HTMLElement): void {
     button.disabled = true;
     const data = new FormData(form);
     try {
-      const credentials = new TextEncoder().encode(`${data.get('username')}:${data.get('password')}`);
+      const credentials = new TextEncoder().encode(
+        `${data.get('username')}:${data.get('password')}`
+      );
       const response = await fetch('/session', {
         credentials: 'include',
         redirect: 'error',
@@ -57,14 +86,49 @@ function showLogin(root: HTMLElement): void {
 async function boot(root: HTMLElement): Promise<void> {
   const started = Date.now();
   const abort = new AbortController();
-  let stage: Stage = 'session';
+  const startup: { stage: Stage } = { stage: 'session' };
   let stopped = false;
+  let downloaded = 0;
+  let timer: number | undefined;
+  let interrupted: unknown;
+  const status = root.querySelector('#boot-status');
+
+  function armWatchdog(): void {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(
+      () => failure(`加载超时：${waiting[startup.stage]}`, interrupted),
+      TIMEOUT_MS
+    );
+  }
+
+  function progress(bytes = 0): void {
+    if (stopped) return;
+    downloaded += bytes;
+    armWatchdog();
+    if (status) status.textContent = `正在加载 Lody OSS… ${downloaded} 字节`;
+  }
+
+  async function downloadWasm(url: string): Promise<ArrayBuffer> {
+    const response = await fetch(url, { mode: 'cors', signal: abort.signal });
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}: ${url}`);
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (chunk.byteLength > 0) progress(chunk.byteLength);
+          controller.enqueue(chunk);
+        },
+      })
+    );
+    return new Response(body).arrayBuffer();
+  }
 
   function failure(message: string, error?: unknown): void {
     stopped = true;
+    window.clearTimeout(timer);
     abort.abort();
+    clearDownloadRetries();
     renderBootFailure(root, error ?? message, {
-      message: `${message}，已等 ${Math.floor((Date.now() - started) / 1000)} 秒`,
+      message: `${message}，已下载 ${downloaded} 字节，已等 ${Math.floor((Date.now() - started) / 1000)} 秒`,
       labels: {
         kicker: '启动失败',
         title: 'Lody OSS 无法启动',
@@ -78,8 +142,21 @@ async function boot(root: HTMLElement): Promise<void> {
     });
   }
 
-  const timer = window.setTimeout(() => failure(`加载超时：${waiting[stage]}`), TIMEOUT_MS);
-  try {
+  function reloadWhenOnline(): void {
+    if (stopped) return;
+    if (!navigator.onLine) {
+      if (status) status.textContent = '应用资源下载中断，正在等待网络恢复…';
+      window.addEventListener('online', reloadWhenOnline, { once: true, signal: abort.signal });
+      return;
+    }
+    stopped = true;
+    window.clearTimeout(timer);
+    abort.abort();
+    // Safari can retain a failed module load for this document.
+    location.reload();
+  }
+
+  async function start(): Promise<void> {
     const response = await fetch('/session/status', {
       cache: 'no-store',
       credentials: 'same-origin',
@@ -99,15 +176,57 @@ async function boot(root: HTMLElement): Promise<void> {
       return;
     }
 
-    stage = 'script';
-    const { mountApp } = await import('./main');
+    startup.stage = 'download';
+    progress();
+    if (location.pathname === '/' || location.pathname.endsWith('/chat')) {
+      globalThis.__lodyStartupBoard = fetch('/.well-known/lody-board.json', {
+        cache: 'no-store',
+        signal: abort.signal,
+      })
+        .then((response) => (response.ok ? response.json() : null))
+        .catch(() => null);
+    }
+    const assets = document.querySelector<HTMLTemplateElement>('#boot-assets');
+    const wasm = new Map<string, Promise<ArrayBuffer>>();
+    if (assets) {
+      const links = assets.content.querySelectorAll<HTMLLinkElement>('link[data-lody-boot-wasm]');
+      for (const link of links) {
+        const url = new URL(link.getAttribute('href')!, document.baseURI).href;
+        wasm.set(url, downloadWasm(url));
+      }
+    }
+    // The WASM loaders consume these exact bytes. JS and CSS use the native
+    // module loader directly, so no resource relies on HTTP cache for reuse.
+    globalThis.__lodyStartupWasm = wasm;
+    const [{ mountApp }] = await Promise.all([import('./main'), Promise.all(wasm.values())]);
     if (stopped) return;
-    stage = 'start';
+    delete globalThis.__lodyStartupWasm;
+    startup.stage = 'start';
+    progress();
     mountApp(root);
-  } catch (error) {
-    if (!stopped) failure(failed[stage], error);
-  } finally {
+  }
+
+  progress();
+  try {
+    await start();
     window.clearTimeout(timer);
+    if (!stopped) clearDownloadRetries();
+  } catch (error) {
+    if (stopped) return;
+    if (startup.stage === 'download') {
+      const delay = reserveDownloadRetry();
+      if (delay !== undefined) {
+        interrupted = error;
+        armWatchdog();
+        window.setTimeout(reloadWhenOnline, delay);
+        return;
+      }
+    }
+    if (startup.stage === 'session' && !navigator.onLine) {
+      interrupted = error;
+      return;
+    }
+    failure(failed[startup.stage], error);
   }
 }
 

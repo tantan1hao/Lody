@@ -2,7 +2,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,6 +17,7 @@ let session = false;
 let asset: 'pending' | 'failed' | 'ready' = 'ready';
 let navigations = 0;
 let assetRequests = 0;
+let completedAssetBytes = 0;
 const pending = new Set<ServerResponse>();
 const web = new URL('../../../apps/web-oss/', import.meta.url);
 const buildTimeoutMs = 300_000;
@@ -39,6 +40,10 @@ beforeAll(async () => {
   const html = await readFile(join(dist, 'index.html'), 'utf8');
   const appPath = html.match(/\bimport\("(?<path>\/assets\/[^"]+\.js)"\)/)?.groups?.path;
   if (!appPath) throw new Error('Missing application module in production HTML');
+  const otherAssets = [...html.matchAll(/<link\b[^>]*href="([^"]+)"[^>]*\bdata-lody-boot\b/g)]
+    .map(([, path]) => path)
+    .filter((path) => path.endsWith('.wasm'));
+  for (const path of otherAssets) completedAssetBytes += (await stat(join(dist, path))).size;
 
   server = createServer(async (request, response) => {
     const path = new URL(request.url!, 'http://localhost').pathname;
@@ -74,9 +79,17 @@ beforeAll(async () => {
     if (path.startsWith('/assets/')) {
       try {
         const content = await readFile(join(dist, path));
-        const type = path.endsWith('.js') ? 'text/javascript'
-          : path.endsWith('.css') ? 'text/css' : 'application/wasm';
-        response.writeHead(200, { 'Content-Type': type }).end(content);
+        const type = path.endsWith('.js')
+          ? 'text/javascript'
+          : path.endsWith('.css')
+            ? 'text/css'
+            : 'application/wasm';
+        response
+          .writeHead(200, {
+            'Content-Type': type,
+            'Cache-Control': 'public, max-age=31536000, immutable',
+          })
+          .end(content);
       } catch {
         response.writeHead(404).end();
       }
@@ -122,12 +135,17 @@ afterEach(async () => {
   await page?.close();
 });
 
-async function openWithPendingScript() {
+async function timeOutWithPendingScript() {
   asset = 'pending';
   await page.clock.pauseAt(Date.now() + 60_000);
   await page.goto(origin, { waitUntil: 'commit' });
   await expect.poll(() => assetRequests).toBe(1);
-  await page.clock.fastForward(20_000);
+  await expect
+    .poll(() => page.locator('#boot-status').textContent())
+    .toBe(`正在加载 Lody OSS… ${completedAssetBytes} 字节`);
+  await page.clock.runFor(19_999);
+  expect(await page.getByRole('alert').count()).toBe(0);
+  await page.clock.runFor(1);
 }
 
 async function appMounted() {
@@ -136,21 +154,74 @@ async function appMounted() {
 }
 
 describe.sequential('Web OSS startup', { timeout: 12_000 }, () => {
-  it('shows the pending script and elapsed time after twenty seconds', async () => {
-    await openWithPendingScript();
-    expect(await page.getByRole('alert').innerText({ timeout: 1500 })).toMatch(/脚本还没下完.*已等 20 秒/s);
+  it('shows the stalled download, received bytes and elapsed time after twenty seconds', async () => {
+    await timeOutWithPendingScript();
+    expect(await page.getByRole('alert').innerText({ timeout: 1500 })).toContain(
+      `加载超时：下载应用资源，已下载 ${completedAssetBytes} 字节，已等 20 秒`
+    );
     expect(await page.getByRole('button', { name: '重试' }).isVisible()).toBe(true);
   });
 
-  it('shows the script download failure and a retry button', async () => {
+  it.each([/\/assets\/main-.*\.js$/, /\/assets\/loro_wasm_bg-.*\.wasm$/])(
+    'reaches the app after one interrupted download (%s)',
+    async (path) => {
+      let interrupted = false;
+      await page.route(path, async (route) => {
+        if (!interrupted) {
+          interrupted = true;
+          await route.abort('connectionreset');
+          return;
+        }
+        await route.continue();
+      });
+      await page.goto(origin, { waitUntil: 'commit' });
+      await appMounted();
+      expect(interrupted).toBe(true);
+      expect(navigations).toBe(2);
+      expect(await page.getByRole('alert').count()).toBe(0);
+    }
+  );
+
+  it('waits for the connection to return before reloading an interrupted boot', async () => {
+    await page.route(
+      /\/assets\/main-.*\.js$/,
+      async (route) => {
+        await page.context().setOffline(true);
+        await route.abort('connectionreset');
+      },
+      { times: 1 }
+    );
+    await page.goto(origin, { waitUntil: 'commit' });
+    await page.getByText('应用资源下载中断，正在等待网络恢复…').waitFor();
+    expect(navigations).toBe(1);
+    expect(await page.getByRole('alert').count()).toBe(0);
+
+    await page.context().setOffline(false);
+    await appMounted();
+    expect(navigations).toBe(2);
+  });
+
+  it('stops after repeated download failures and lets the user retry', async () => {
     asset = 'failed';
-    await page.goto(origin);
-    expect(await page.getByRole('alert').innerText({ timeout: 1500 })).toContain('脚本加载失败');
-    expect(await page.getByRole('button', { name: '重试' }).isVisible()).toBe(true);
+    await page.goto(origin, { waitUntil: 'commit' });
+    const retry = page.getByRole('button', { name: '重试' });
+    await retry.waitFor();
+    expect(await page.getByRole('alert').innerText()).toContain('应用资源下载失败');
+    await page.getByText('诊断信息', { exact: true }).click();
+    expect(await page.getByRole('alert').innerText()).toContain(`URL: ${origin}/`);
+    await page.clock.fastForward(20_000);
+    expect(navigations).toBe(3);
+    expect(assetRequests).toBe(3);
+
+    asset = 'ready';
+    await retry.click();
+    await appMounted();
+    expect(navigations).toBe(4);
+    expect(assetRequests).toBe(4);
   });
 
   it('reloads the document after timeout and opens the app on success', async () => {
-    await openWithPendingScript();
+    await timeOutWithPendingScript();
     await page.clock.resume();
     asset = 'ready';
     await page.getByRole('button', { name: '重试' }).click({ timeout: 1500 });
@@ -169,10 +240,16 @@ describe.sequential('Web OSS startup', { timeout: 12_000 }, () => {
 
   it('opens the actual login form without requesting the application', async () => {
     session = false;
+    const requestedAssets: string[] = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith('/assets/')) requestedAssets.push(path);
+    });
     await page.goto(`${origin}/login`);
     await page.getByLabel('用户名').waitFor({ timeout: 1500 });
     expect(await page.getByLabel('密码').getAttribute('type')).toBe('password');
     expect(await page.getByRole('button', { name: '登录' }).isVisible()).toBe(true);
+    expect(requestedAssets).toEqual([]);
     expect(assetRequests).toBe(0);
   });
 

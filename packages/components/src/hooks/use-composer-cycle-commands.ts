@@ -88,3 +88,8 @@ export function useComposerCycleCommands(params: {
     enabled
   );
 }
+
+export function ComposerCycleCommands(props: Parameters<typeof useComposerCycleCommands>[0]) {
+  useComposerCycleCommands(props);
+  return null;
+}

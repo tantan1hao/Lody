@@ -1,20 +1,27 @@
-import { type ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
-import { tasksFeatureEnabledAtom } from '@/atoms/settings';
+import { settingsDialogOpenAtom, tasksFeatureEnabledAtom } from '@/atoms/settings';
 import { useIsMobile } from '../hooks/use-mobile';
 import { useTaskIndexSync } from '../hooks/use-task-index';
 import { MobileWorkspaceLayout } from './mobile/mobile-workspace-layout';
-import { WebWorkspaceLayout } from './web-workspace-layout';
 import { BugReportDialogContainer } from './bug-report/bug-report-dialog-container';
 import { JoinCommunityDialogContainer } from './settings/join-community-dialog-container';
 import { StuckConnectionBannerContainer } from './stuck-connection-banner';
-import { DesktopSettingsModal } from './settings/desktop-settings-modal';
 import { TaskQuickAddDialogContainer } from './tasks/task-quick-add-dialog-container';
 import { TaskStatusWatcher } from './tasks/task-status-watcher';
 export {
   getMobileMainLayoutContentClassName,
   getMobileMainLayoutRootClassName,
 } from './workspace-layout-utils';
+
+const DesktopSettingsModal = lazy(() =>
+  import('./settings/desktop-settings-modal').then((module) => ({
+    default: module.DesktopSettingsModal,
+  }))
+);
+const WebWorkspaceLayout = lazy(() =>
+  import('./web-workspace-layout').then((module) => ({ default: module.WebWorkspaceLayout }))
+);
 
 export function WorkspaceRuntimeShell({
   children,
@@ -53,6 +60,7 @@ export function MainLayout({
   // Behind the beta gate none of this mounts: no index subscription, no status
   // watcher, no quick-add dialog listening for its open atom.
   const tasksEnabled = useAtomValue(tasksFeatureEnabledAtom);
+  const settingsOpen = useAtomValue(settingsDialogOpenAtom);
 
   return (
     <WorkspaceRuntimeShell workspaceReady={workspaceReady}>
@@ -67,7 +75,11 @@ export function MainLayout({
       {workspaceReady ? <BugReportDialogContainer /> : null}
       <JoinCommunityDialogContainer />
       <StuckConnectionBannerContainer />
-      {workspaceReady ? <DesktopSettingsModal /> : null}
+      {workspaceReady && settingsOpen ? (
+        <Suspense fallback={null}>
+          <DesktopSettingsModal />
+        </Suspense>
+      ) : null}
     </WorkspaceRuntimeShell>
   );
 }

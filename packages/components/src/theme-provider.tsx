@@ -13,7 +13,7 @@ import {
   DEFAULT_VSCODE_THEME_SELECTION,
   applyVSCodeThemeCssVariables,
   createLodyVSCodeShikiThemeName,
-  getBundledVSCodeThemeByIdSync,
+  getSelectableBundledVSCodeThemeByIdSync,
   getCachedBundledVSCodeThemes,
   getRegisteredLodyVSCodeThemeForDiffs,
   isSelectableBundledVSCodeThemeId,
@@ -162,7 +162,7 @@ function LodyThemeProvider({
       return undefined;
     }
 
-    const activeTheme = getBundledVSCodeThemeByIdSync(activeThemeId);
+    const activeTheme = getSelectableBundledVSCodeThemeByIdSync(activeThemeId);
     if (!activeTheme) {
       return undefined;
     }
@@ -214,7 +214,7 @@ export const useActiveVSCodeThemeId = (): string | undefined => {
 export const useActiveVSCodeTheme = (): LodyResolvedVSCodeTheme | undefined => {
   const activeThemeId = useActiveVSCodeThemeId();
   return useMemo(
-    () => (activeThemeId ? getBundledVSCodeThemeByIdSync(activeThemeId) : undefined),
+    () => (activeThemeId ? getSelectableBundledVSCodeThemeByIdSync(activeThemeId) : undefined),
     [activeThemeId]
   );
 };

@@ -22,6 +22,11 @@ import { defineBuildInfo, getBuildInfo } from '../../packages/components/vite-bu
 
 const buildInfo = getBuildInfo();
 
+// Icons shared by the workspace shell, home and sidebar are small enough to
+// travel together when HTTP cache is disabled.
+const workspaceIcons =
+  /\/lucide-react\/dist\/esm\/icons\/(?:arrow-up|arrow-up-right|circle-check|circle-question-mark|clock|folder|hand|laptop|layout-grid|list-todo|message-circle|messages-square|minus|monitor-smartphone|panel-left|user|users|zap)\.js$/;
+
 function webBuildMetadata(): Plugin {
   return {
     name: 'lody-web-build-metadata',
@@ -39,11 +44,60 @@ function webBootAssets(): Plugin {
   return {
     name: 'lody-web-boot-assets',
     apply: 'build',
+    transform(code, id) {
+      const wasmFetch = id.endsWith('/loro-crdt/bundler/loro_wasm.js')
+        ? 'fetch(module)'
+        : id === '/__vite-plugin-wasm-helper'
+          ? 'fetch(url)'
+          : undefined;
+      if (!wasmFetch) return;
+      if (!code.includes(wasmFetch)) throw new Error(`Unrecognized Web WASM loader: ${id}`);
+      return `const fetchStartupWasm = (source) => {
+        const bytes = globalThis.__lodyStartupWasm?.get(new URL(source, document.baseURI).href);
+        return bytes
+          ? bytes.then((body) => new Response(body, { headers: { 'Content-Type': 'application/wasm' } }))
+          : fetch(source);
+      };\n${code.replace(wasmFetch, 'fetchStartupWasm' + wasmFetch.slice('fetch'.length))}`;
+    },
     async writeBundle(output, bundle) {
       const entry = Object.values(bundle).find((asset) => asset.type === 'chunk' && asset.isEntry);
       if (!entry || entry.type !== 'chunk' || entry.imports.length !== 0) {
         throw new Error('Web boot must be a self-contained entry');
       }
+      if (entry.dynamicImports.length !== 1) {
+        throw new Error('Web boot must dynamically import exactly one application entry');
+      }
+      const app = bundle[entry.dynamicImports[0]];
+      if (!app || app.type !== 'chunk') throw new Error('Missing Web application entry');
+      const assets = new Set<string>();
+      function addScript(name: string) {
+        const chunk = bundle[name];
+        if (chunk?.type !== 'chunk' || chunk === entry || assets.has(name)) return;
+        const diagramRuntime = Object.keys(chunk.modules).find(
+          (id) => isMermaidRuntimeDependency(id) || id.includes('/node_modules/mermaid/')
+        );
+        if (diagramRuntime) {
+          throw new Error(
+            `Mermaid runtime is in the Web startup graph: ${name} (${diagramRuntime})`
+          );
+        }
+        assets.add(name);
+        chunk.imports.forEach(addScript);
+        chunk.viteMetadata?.importedCss.forEach((file) => assets.add(file));
+      }
+      addScript(app.fileName);
+      for (const prefix of ['loro_wasm_bg-', 'flock_wasm_bg-']) {
+        const name = Object.keys(bundle).find(
+          (file) => file.startsWith(`assets/${prefix}`) && file.endsWith('.wasm')
+        );
+        if (!name) throw new Error(`Missing Web startup asset ${prefix}`);
+        assets.add(name);
+      }
+      const preloads = Array.from(
+        assets,
+        (name) =>
+          `<link rel="preload" as="fetch" crossorigin href="/${name}" data-lody-boot${name.endsWith('.wasm') ? ' data-lody-boot-wasm' : ''}>`
+      ).join('\n    ');
       const directory = output.dir!;
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');
@@ -56,8 +110,14 @@ function webBootAssets(): Plugin {
       if (!script.test(html)) throw new Error('Missing Web boot script tag');
       await writeFile(
         htmlPath,
-        html.replace(script, () => `<script type="module">${code}</script>`)
-          .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`),
+        html
+          .replace(script, () => `<script type="module">${code}</script>`)
+          // Keep asset hints inert until the inline boot confirms a session.
+          .replace(
+            '</head>',
+            () => `    <template id="boot-assets">\n    ${preloads}\n    </template>\n  </head>`
+          )
+          .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`)
       );
       await Promise.all(
         Object.entries(bundle)
@@ -65,7 +125,7 @@ function webBootAssets(): Plugin {
           .map(async ([name]) => {
             const path = resolve(directory, name);
             await writeFile(`${path}.gz`, gzipSync(await readFile(path), { level: 9 }));
-          }),
+          })
       );
     },
   };
@@ -85,6 +145,10 @@ export default defineConfig({
     alias: [
       ...loroCrdtBundlerAlias(),
       ...rendererBundleAliases(),
+      {
+        find: /^posthog-js$/,
+        replacement: resolve(__dirname, 'src/lib/disabled-posthog.ts'),
+      },
       {
         find: '@lody/components',
         replacement: resolve(__dirname, '../../packages/components/src'),
@@ -107,11 +171,16 @@ export default defineConfig({
     minify: true,
     cssMinify: true,
     sourcemap: false,
+    // The icon catalog resolves URLs eagerly; let the browser fetch only icons it renders.
+    assetsInlineLimit: (file) =>
+      /\/components\/icons\/file-icons\/[^?]+\.svg$/.test(file) ? false : undefined,
     rollupOptions: {
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
-          return isMermaidRuntimeDependency(id) ? 'mermaid-deps' : undefined;
+          if (isMermaidRuntimeDependency(id)) return 'mermaid-deps';
+          if (workspaceIcons.test(id)) return 'workspace-icons';
+          return undefined;
         },
       },
     },

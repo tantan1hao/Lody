@@ -1,7 +1,7 @@
 import type { MachineMeta, SessionMeta, WfCardMeta } from '@lody/shared';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import { extractWfCardIdsFromText } from '@/lib/wf-card-mentions';
+import { extractWfCardIds } from '@/lib/wf-card-ids';
 import type { CardItem } from './jiangong-view';
 
 type SyncedWfCard = WfCardMeta & { session?: string };
@@ -24,7 +24,7 @@ export function resolveWfOwnerCard(
     (card) => card.session && (card.session === session.id || card.session === session.acpSessionId)
   );
   if (synced || !session.title) return synced;
-  const ids = extractWfCardIdsFromText(session.title, 2);
+  const ids = extractWfCardIds([session.title], 2);
   if (ids.length !== 1) return undefined;
   return board.find((card) => card.card.toLowerCase() === ids[0]);
 }

@@ -1,13 +1,16 @@
 import { getSessionRoomId, type ElectronCliState, type SessionId } from '@lody/shared';
 import { useAtomValue } from 'jotai';
 import { useParams } from '@tanstack/react-router';
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 import { localMachineIdAtom } from '@/atoms/local-probe';
 import { sessionMetaAtomFamily } from '@/atoms/doc-meta';
 import { sessionLiveStatusAtomFamily } from '@/atoms/presence';
 import { useElectronCliDaemon } from '@/hooks/use-electron-cli-daemon';
-import { TerminalDock } from './terminal/terminal-dock';
 import { createElectronTerminalChannel } from './terminal/electron-terminal-channel';
+
+const TerminalDock = lazy(() =>
+  import('./terminal/terminal-dock').then((module) => ({ default: module.TerminalDock }))
+);
 
 // The terminal can only attach once the daemon is actually up (running/degraded).
 function canUseTerminalCliPhase(phase: ElectronCliState['phase']): boolean {
@@ -54,10 +57,12 @@ export function TerminalDockHost() {
   if (!isElectron || !terminalChannel) return null;
 
   return (
-    <TerminalDock
-      channel={terminalChannel}
-      sessionId={terminalSessionId}
-      canCreateTerminal={canCreateTerminal}
-    />
+    <Suspense fallback={null}>
+      <TerminalDock
+        channel={terminalChannel}
+        sessionId={terminalSessionId}
+        canCreateTerminal={canCreateTerminal}
+      />
+    </Suspense>
   );
 }
