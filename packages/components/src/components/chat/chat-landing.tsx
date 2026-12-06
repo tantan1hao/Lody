@@ -4806,12 +4806,11 @@ function WorkspaceChatLanding({
     setChatExcludedPr,
     setChatExcludedMachines,
   ]);
-  /* Per-surface "show archived" toggle. Transient (not persisted): we
-     want each fresh visit to default to active conversations, archived
-     mode is an explicit user gesture for the current session only. The
-     home and project surfaces have independent flags so toggling on
-     one doesn't leak into the other. */
-  const [mobileHomeShowArchived, setMobileHomeShowArchived] = useState(false);
+  /* Per-surface "show archived" toggle for the project screen.
+     Transient (not persisted): we want each fresh visit to default to
+     active conversations, archived mode is an explicit user gesture for
+     the current session only. The home Chat tab no longer toggles — its
+     header archive icon navigates to the archive page instead. */
   const [mobileProjectShowArchived, setMobileProjectShowArchived] = useState(false);
 
   /* Member lookup table for the conversation row's owner avatar. The
@@ -4858,10 +4857,10 @@ function WorkspaceChatLanding({
     const myUserId = userId ?? null;
     /* `sessionListAtom` and `archivedSessionListAtom` live in
        different jotai atoms (see `atoms/doc-meta.ts`) — the active
-       list excludes archived items and vice versa. Pick the right
-       source based on the toggle; the per-item predicates below stay
-       the same so scope / machine / kind filters work in both views. */
-    const sourceSessions = mobileHomeShowArchived ? visibleArchivedSessions : visibleSessions;
+       list excludes archived items and vice versa. The home Chat tab
+       always shows active conversations; archived ones are reached via
+       the archive page. */
+    const sourceSessions = visibleSessions;
     const activityCache = new Map<
       SessionId,
       ReturnType<typeof getEffectiveSessionActivitySummary>
@@ -5020,13 +5019,11 @@ function WorkspaceChatLanding({
     mobileOpenerRowResolver,
     liveSessionStatuses,
     machines,
-    mobileHomeShowArchived,
     onlineMachineIds,
     showProjectSharing,
     t,
     teamMembersByUserId,
     userId,
-    visibleArchivedSessions,
     visibleLocalProjectAccess,
     visibleLocalProjectMap,
     visibleSessions,
@@ -6584,7 +6581,7 @@ function WorkspaceChatLanding({
               'sidebar.localProjects.remove.waitingForDevice',
               'Waiting for device…'
             ),
-            archiveToggleLabel: t('chat.mobileHome.archiveToggleLabel', '归档'),
+            archiveOpenLabel: t('chat.mobileHome.archiveOpenLabel', '归档'),
             filterBarToggleLabel: t('chat.mobileHome.filterBarToggleLabel', '过滤器'),
             newChatAriaLabel: t('chat.mobileHome.newChatAriaLabel', '新建对话'),
             searchAriaLabel: t('common.search', '搜索'),
@@ -6705,8 +6702,12 @@ function WorkspaceChatLanding({
             }
             setMobileNewChatOpen(true);
           }}
-          showArchived={mobileHomeShowArchived}
-          onShowArchivedToggle={() => setMobileHomeShowArchived((prev) => !prev)}
+          onArchiveOpen={() => {
+            void navigate({
+              to: '/$workspaceName/archive',
+              params: { workspaceName: workspaceSlug },
+            });
+          }}
           /* First-run onboarding CTA — opens the localized download page in
              the external browser (same handler the desktop no-machine hint
              uses). */

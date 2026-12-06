@@ -129,7 +129,15 @@ diff --git a/dist/transport/streams.cjs b/dist/transport/streams.cjs
  		})();
 +		this.setRoomStatus(session, "disconnected");
  		return session.teardownPromise;
-@@ -1736,24 +1742,23 @@
+@@ -1572,3 +1578,6 @@
+ 				snapshotUpload: this.options.snapshotUpload,
+-				reconnectConfig: this.options.reconnectConfig,
++				fetch: this.options.metaFetch,
++				reconnectConfig: this.options.metaFetch
++					? { ...this.options.reconnectConfig, initialSyncHardTimeoutMs: 0 }
++					: this.options.reconnectConfig,
+ 				shardUrls: this.options.shardUrls,
+@@ -1736,24 +1745,23 @@
  	}
 +	setRoomStatus(session, status) {
 +		const connectionStatus = mapConnectionStatus(status);
@@ -267,7 +275,15 @@ diff --git a/dist/transport/streams.js b/dist/transport/streams.js
  		})();
 +		this.setRoomStatus(session, "disconnected");
  		return session.teardownPromise;
-@@ -1730,24 +1736,23 @@
+@@ -1566,3 +1572,6 @@
+ 				snapshotUpload: this.options.snapshotUpload,
+-				reconnectConfig: this.options.reconnectConfig,
++				fetch: this.options.metaFetch,
++				reconnectConfig: this.options.metaFetch
++					? { ...this.options.reconnectConfig, initialSyncHardTimeoutMs: 0 }
++					: this.options.reconnectConfig,
+ 				shardUrls: this.options.shardUrls,
+@@ -1730,24 +1739,23 @@
  	}
 +	setRoomStatus(session, status) {
 +		const connectionStatus = mapConnectionStatus(status);
@@ -313,7 +329,15 @@ diff --git a/dist/transport/streams.js b/dist/transport/streams.js
 diff --git a/dist/transport/streams.d.ts b/dist/transport/streams.d.ts
 --- a/dist/transport/streams.d.ts
 +++ b/dist/transport/streams.d.ts
-@@ -375,3 +375,3 @@
+@@ -223,2 +223,7 @@
++  /**
++   * Metadata-only fetch for clients that own the initial download idle timeout.
++   * Supplying this disables the fixed initial sync deadline for that room.
++   */
++  readonly metaFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+   /** Optional Durable Streams base URL. */
+   readonly baseUrl?: string;
+@@ -375,3 +380,3 @@
    onLatency(_listener: (latencyMs: number) => void): () => void;
 -  reconnect(): Promise<void>;
 +  reconnect(options?: { resetBackoff?: boolean }): Promise<void>;

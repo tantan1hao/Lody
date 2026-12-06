@@ -32,6 +32,15 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
   Web OSS uses Streams-only sync. Machine visibility comes from the existing Machine Flock
   owner fallback, and official machine enrollment stays gated separately.
 
+- Web OSS meta snapshot maintenance replays into a fresh, pull-only Flock.
+  Upload at that replay's acknowledged Streams cursor and recheck the current
+  snapshot position before PUT. A live workspace replica may contain edits that
+  have never reached the stream. Keep maintenance outside workspace readiness
+  and cancel it when the durable transport detaches. Read the snapshot and its
+  suffix separately so slow responses hold no SQLite iterator open. Resume
+  only from a fully applied response. Use transfer inactivity deadlines, and
+  start new maintenance rounds only from visible pages.
+
 ## Workspace switching
 
 - The `$workspaceName` route owns the render-time target slug. Workspace-scoped UI must
@@ -41,3 +50,17 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
   projection and disables queries, Machine Flock, sharing, and eager-sync inputs. Provider-
   external consumers such as `RuntimeProvider` retain their existing default behavior. Explicit
   `workspaceId` / `enabled` options remain fenced by the route scope and cannot reopen stale work.
+
+## Web OSS metadata download
+
+- Finite metadata reads renew their two-minute idle budget for each 4 KiB
+  received. The first join has a separate 45-second budget outside active
+  reads. Background reconciliation waits for the first metadata join.
+- Reconnect preserves durable metadata cursors. An explicit replay protocol
+  error or three consecutive joins without download progress abandons the
+  suspect cursor after closing the failed transport.
+- An interrupted multipart bootstrap can reuse a complete snapshot at its
+  advertised snapshot offset. Its remaining increments always go through
+  normal Streams catch-up and the repo persistence barrier before a cursor
+  advances. A timed-out transport cannot complete that barrier after recovery
+  has started a new attempt.

@@ -301,9 +301,9 @@ export type MobileHomeScreenLabels = {
      caller also passes `showTasksTab`. */
   tasksTab?: string;
   settingsTab?: string;
-  /** aria-label for the archive-toggle chip in the header. Toggles the
-     Chat tab between active and archived conversations. */
-  archiveToggleLabel?: string;
+  /** aria-label for the archive icon in the header. Opens the archive
+     page — the same surface as /$workspaceName/archive. */
+  archiveOpenLabel?: string;
   /** aria-label for the chip after search that shows/hides the Chat
      filter pill bar (Team Tasks / Group / Filters). */
   filterBarToggleLabel?: string;
@@ -515,9 +515,9 @@ export type MobileHomeScreenProps = {
      list via `chats` when this is true and the active list when it's
      false. */
   showArchived?: boolean;
-  /** Fires when the user taps the Archive chip in the header. Only
+  /** Fires when the user taps the Archive icon in the header. Only
      rendered when both this callback and the Chat tab are active. */
-  onShowArchivedToggle?: () => void;
+  onArchiveOpen?: () => void;
 };
 
 /* Home header workspace chip — shared `WorkspaceAvatar` so logo /
@@ -1317,7 +1317,7 @@ export function MobileHomeScreen({
   onNewChat,
   onDownloadClient,
   showArchived = false,
-  onShowArchivedToggle,
+  onArchiveOpen,
 }: MobileHomeScreenProps) {
   const { t } = useTranslation();
   const setDrawerOpen = useSetAtom(mobileDrawerOpenAtom);
@@ -1620,10 +1620,10 @@ export function MobileHomeScreen({
             {/* Trailing header actions — same canvas liquid-glass discs as
                the in-session mobile header (`GlassIconButton`). */}
             <div className="relative z-10 flex shrink-0 items-center justify-end gap-2">
-              {selectedTab === 'chat' && onShowArchivedToggle ? (
+              {selectedTab === 'chat' && onArchiveOpen ? (
                 <GlassIconButton
-                  label={labels.archiveToggleLabel ?? '归档'}
-                  onClick={onShowArchivedToggle}
+                  label={labels.archiveOpenLabel ?? '归档'}
+                  onClick={onArchiveOpen}
                   className={cn(showArchived && 'text-primary')}
                 >
                   <Archive className="h-5 w-5 text-current" aria-hidden="true" strokeWidth={1.75} />

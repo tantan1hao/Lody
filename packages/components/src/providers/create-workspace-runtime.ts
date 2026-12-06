@@ -96,6 +96,9 @@ import {
 import type { LodyControlConnectionState } from '@/atoms/control-connection';
 import { createManagedStoreCache } from './store-ref-tracker';
 import { startStateReconciliation } from './state-reconciliation';
+import { startMetaSnapshotHealer } from './meta-snapshot-healer';
+import { createMetaSyncFetch } from './meta-sync-fetch';
+import { createMetaCursorRecovery, createMetaSyncAttempt } from './meta-sync-recovery';
 import { waitForRoomToSync } from './room-sync';
 import {
   createLocalReconnectLoop,
@@ -174,6 +177,7 @@ type RuntimeDeps = {
   syncMode?: PlatformSyncMode;
   selfHostedStreams?: SelfHostedStreamsConfig;
   onWorkspaceMetaReadyChange?: (ready: boolean) => void;
+  onWorkspaceMetaSyncBytes?: (bytes: number) => void;
   onControlConnectionStateChange?: (state: LodyControlConnectionState) => void;
   onDocMetaPatch?: (roomId: string, patch: unknown) => void;
   onPresenceSnapshot?: (states: LodyPresenceStateMap) => void;
@@ -220,6 +224,7 @@ const formatTransportError = (error: unknown): string => {
 
 const RECONNECTING_STATUS_DISPLAY_DELAY_MS = 1_000;
 const META_FIRST_SYNC_TIMEOUT_MS = 120_000;
+const WEB_META_PROCESSING_TIMEOUT_MS = 45_000;
 const DOC_STREAM_CREATE_TIMEOUT_MS = 10_000;
 const MACHINE_RPC_TRANSPORT_READY_TIMEOUT_MS = 30_000;
 const LOCAL_MACHINE_ID_READY_TIMEOUT_MS = 2_000;
@@ -466,6 +471,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   // False only on the local-only platform: no Streams member, no token
   // provider, no cloud presence/RPC — zero cloud I/O by construction.
   const cloudPlaneEnabled = syncMode !== 'local';
+  const useMetaDownloadIdleTimeout =
+    eagerSyncSurface === 'web' && syncMode === 'cloud' && deps.selfHostedStreams !== undefined;
+
   let notifyTargetRouteChange = (): void => {};
   const targetRouter = new WorkspaceTargetRouter({
     repo,
@@ -488,6 +496,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   let machineRpcStreamsClientReady: Promise<LoroStreamsJsonStreamClient> | null = null;
   let transportStreamsBaseUrl: string | null = null;
   let detachMetaRoomStatusListener: (() => void) | null = null;
+  let stopMetaSnapshotHealer: (() => void) | undefined;
   // Meta room health tracker, registered in roomSyncRegistry like every other
   // room (durable sessions, presence). Recreated fresh on each
   // ensureMetaRoomSynced cycle so stale first-sync/status state from a
@@ -497,6 +506,54 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   let initialMetaSyncFailed = false;
   let metaFirstSyncRecovery: Promise<void> | null = null;
   let metaRemoteCursorInvalidated = false;
+  let metaSyncBytes = 0;
+  let publishedMetaSyncBytes = 0;
+  let metaDownloadGeneration = 0;
+  let workspaceMetaFetch: ReturnType<typeof createMetaSyncFetch> | undefined;
+  let metaTransportLifetime: AbortController | undefined;
+  let webMetaAttempt: ReturnType<typeof createMetaSyncAttempt> | undefined;
+  let discardMetaCursorOnRecovery = false;
+  const metaCursorRecovery = createMetaCursorRecovery();
+  const startWebMetaAttempt = () => {
+    if (!useMetaDownloadIdleTimeout) return;
+    const owner = metaTransportLifetime;
+    const attempt = createMetaSyncAttempt(WEB_META_PROCESSING_TIMEOUT_MS, (error) =>
+      owner?.abort(error)
+    );
+    webMetaAttempt = attempt;
+    return attempt;
+  };
+  const recordWebMetaFailure = (
+    error: unknown,
+    attempt: ReturnType<typeof createMetaSyncAttempt> | undefined
+  ) => {
+    if (attempt && metaCursorRecovery.shouldResetCursor(error, attempt.receivedBytes)) {
+      discardMetaCursorOnRecovery = true;
+    }
+  };
+  const resetMetaSyncBytes = () => {
+    metaSyncBytes = 0;
+    publishedMetaSyncBytes = 0;
+    deps.onWorkspaceMetaSyncBytes?.(0);
+  };
+  const createWorkspaceMetaFetch = () => {
+    const generation = ++metaDownloadGeneration;
+    return createMetaSyncFetch({
+      idleMs: META_FIRST_SYNC_TIMEOUT_MS,
+      onBytes: (delta) => {
+        if (disposePromise || generation !== metaDownloadGeneration || initialMetaSyncCompleted) {
+          return;
+        }
+        metaSyncBytes = Math.max(0, metaSyncBytes + delta);
+        // Limit React updates on fast connections while counting every byte for the watchdog.
+        const displayBytes = Math.floor(metaSyncBytes / 100_000) * 100_000;
+        if (displayBytes !== publishedMetaSyncBytes) {
+          publishedMetaSyncBytes = displayBytes;
+          deps.onWorkspaceMetaSyncBytes?.(displayBytes);
+        }
+      },
+    });
+  };
   const metaSyncState = (): RoomSyncState => metaTracker?.getSyncState() ?? 'idle';
 
   // workspaceId is required and provided at initialization
@@ -2650,6 +2707,8 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       streamsTokenProvider?.invalidate();
       streamsTokenProvider = null;
     }
+    stopMetaSnapshotHealer?.();
+    stopMetaSnapshotHealer = undefined;
     detachMetaRoomStatusListener?.();
     detachMetaRoomStatusListener = null;
     metaTracker?.dispose();
@@ -2660,6 +2719,16 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     initialMetaSyncFailed = false;
     metaFirstSyncRecovery = null;
     metaRemoteCursorInvalidated = false;
+    webMetaAttempt?.cancel();
+    webMetaAttempt = undefined;
+    metaTransportLifetime?.abort();
+    metaTransportLifetime = undefined;
+    if (invalidateTokenProvider) {
+      metaCursorRecovery.reset();
+      discardMetaCursorOnRecovery = false;
+      metaDownloadGeneration++;
+      workspaceMetaFetch = undefined;
+    }
     clearReconnectingStatusTimer();
     reconnectingStatusVisible = false;
     localReconnectLoop?.stop();
@@ -2682,6 +2751,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       await repo.removeTransport('cloud', { close: true }).catch(() => undefined);
       transportAttached = false;
     }
+    resetMetaSyncBytes();
     localLoroTransport = null;
     localMachineMonitorTransport?.stop();
     localMachineMonitorTransport = null;
@@ -2806,15 +2876,38 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   const createStreamsDurableTransport = (
     activeStreamsTokenProvider: LoroStreamsTokenProvider,
     streamsBaseUrl: string
-  ): StreamsTransportAdapter =>
-    new StreamsTransportAdapter({
+  ): StreamsTransportAdapter => {
+    const lifetime = useMetaDownloadIdleTimeout ? new AbortController() : undefined;
+    const download = lifetime ? (workspaceMetaFetch ??= createWorkspaceMetaFetch()) : undefined;
+    metaTransportLifetime = lifetime;
+    return new StreamsTransportAdapter({
       bucketId: LORO_STREAMS_BUCKET_ID,
       metaStreamId: getLoroMetaStreamId(workspaceId),
       docStreamId: (docId) => getLoroStreamIdForDocId(workspaceId, docId),
       flockDocStreamId: (flockDocId) => flockDocId,
       auth: activeStreamsTokenProvider.createAuthCallback(),
       remoteCursorStore,
-      snapshotCodec: streamsSnapshotCodec,
+      snapshotCodec: lifetime
+        ? {
+            ...streamsSnapshotCodec,
+            decompress: async (bytes) => {
+              lifetime.signal.throwIfAborted();
+              const decoded = await streamsSnapshotCodec.decompress(bytes);
+              lifetime.signal.throwIfAborted();
+              return decoded;
+            },
+          }
+        : streamsSnapshotCodec,
+      metaFetch:
+        lifetime && download
+          ? (input, init) => {
+              const signal = init?.signal
+                ? AbortSignal.any([init.signal, lifetime.signal])
+                : lifetime.signal;
+              signal.throwIfAborted();
+              return download(input, { ...init, signal }, webMetaAttempt);
+            }
+          : undefined,
       baseUrl: streamsBaseUrl,
       shardUrls: getLoroStreamsShardUrls(
         streamsBaseUrl,
@@ -2830,12 +2923,16 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         await repo.flush();
       },
       onPersistMeta: async () => {
+        lifetime?.signal.throwIfAborted();
         await repo.flush();
+        // A blocked flush may finish after recovery started another transport.
+        lifetime?.signal.throwIfAborted();
       },
       onPersistFlockDoc: async () => {
         await repo.flush();
       },
     });
+  };
 
   const attachCloudMetaHealthTracker = (): void => {
     // The per-transport binding is stable across cloud detach/attach cycles
@@ -3025,12 +3122,25 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     console.debug('Joining repo meta room', { workspaceId });
     const joinStartedAt = Date.now();
     const joinCursorBypassed = isMetaRemoteCursorBypassActive();
+    const attempt = startWebMetaAttempt();
+    const join = repo.joinMetaRoom();
     try {
-      metaSub = await repo.joinMetaRoom();
+      const lease = await (attempt ? attempt.wait(join) : join);
+      if (attempt && (disposePromise || webMetaAttempt !== attempt)) {
+        lease.unsubscribe();
+        return;
+      }
+      metaSub = lease;
       if (cloudTransportAttached) {
         attachCloudMetaHealthTracker();
       }
     } catch (error) {
+      attempt?.finish();
+      if (attempt) {
+        void join.then((lease) => lease.unsubscribe()).catch(() => {});
+        if (disposePromise || webMetaAttempt !== attempt) return;
+        recordWebMetaFailure(error, attempt);
+      }
       initialMetaSyncCompleted = false;
       initialMetaSyncFailed = true;
       currentMetaTracker.markFirstSyncFailed();
@@ -3048,7 +3158,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         status: 'error',
         error,
       });
-      void invalidateMetaRemoteCursor('Failed to join repo meta room', error);
+      if (!attempt) void invalidateMetaRemoteCursor('Failed to join repo meta room', error);
       notifyConnectionStateInputsChanged();
       return;
     }
@@ -3064,11 +3174,13 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     const watchMetaFirstSync = (
       failureMessage: string,
       timeoutMessage: string,
-      watchPhase: 'initial' | 'recovery'
+      watchPhase: 'initial' | 'recovery',
+      webAttempt: ReturnType<typeof createMetaSyncAttempt> | undefined
     ): Promise<void> => {
       const startedAt = Date.now();
       const watchCursorBypassed = isMetaRemoteCursorBypassActive();
-      const firstSyncPromise = currentMetaSub.firstSyncedWithRemote;
+      const firstSync = currentMetaSub.firstSyncedWithRemote;
+      const firstSyncPromise = webAttempt ? webAttempt.wait(firstSync) : firstSync;
       // Each watch invocation reports exactly one terminal meta-sync outcome.
       // The success/failure handlers and the timeout race can otherwise both
       // fire (e.g. slow reject after a timeout), so guard double-emit here.
@@ -3076,15 +3188,28 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       console.info('createWorkspaceRuntime: waiting for repo meta room first remote sync', {
         workspaceId,
         status: currentMetaSub.status,
-        timeoutMs: META_FIRST_SYNC_TIMEOUT_MS,
+        ...(useMetaDownloadIdleTimeout
+          ? {
+              downloadIdleTimeoutMs: META_FIRST_SYNC_TIMEOUT_MS,
+              processingTimeoutMs: WEB_META_PROCESSING_TIMEOUT_MS,
+            }
+          : { timeoutMs: META_FIRST_SYNC_TIMEOUT_MS }),
       });
-      void firstSyncPromise
+      const observeFirstSync = firstSyncPromise
         .then(() => {
-          if (disposePromise || metaSub !== currentMetaAggregate) {
+          webAttempt?.finish();
+          if (
+            disposePromise ||
+            metaSub !== currentMetaAggregate ||
+            (webAttempt && webMetaAttempt !== webAttempt)
+          )
             return;
-          }
           initialMetaSyncCompleted = true;
           initialMetaSyncFailed = false;
+          if (webAttempt === webMetaAttempt) webMetaAttempt = undefined;
+          metaCursorRecovery.reset();
+          discardMetaCursorOnRecovery = false;
+          resetMetaSyncBytes();
           currentMetaTracker.markFirstSynced();
           clearMetaRemoteCursorBypass();
           // Claim the single-outcome slot on success so a later transient
@@ -3098,6 +3223,27 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           });
           notifyConnectionStateInputsChanged();
           workspaceMetaFirstSynced = true;
+          if (
+            !stopMetaSnapshotHealer &&
+            deps.selfHostedStreams &&
+            eagerSyncSurface === 'web' &&
+            !electronLocalDataPlane &&
+            streamsTokenProvider &&
+            transportStreamsBaseUrl
+          ) {
+            stopMetaSnapshotHealer = startMetaSnapshotHealer({
+              streamUrl: createLoroStreamUrl({
+                baseUrl: transportStreamsBaseUrl,
+                bucketId: LORO_STREAMS_BUCKET_ID,
+                streamId: getLoroMetaStreamId(workspaceId),
+              }),
+              auth: streamsTokenProvider.createAuthCallback(),
+              isJoined: () =>
+                !disposePromise &&
+                metaSub === currentMetaAggregate &&
+                currentMetaSub.status === 'joined',
+            });
+          }
           scheduleStartupAcpCapabilitiesRefresh();
           // Browser session bodies are loaded on demand. Native eager-sync
           // starts after the first meta join and is idempotent across recovery.
@@ -3106,9 +3252,14 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
           }
         })
         .catch((error: unknown) => {
-          if (disposePromise || metaSub !== currentMetaAggregate || initialMetaSyncCompleted) {
+          webAttempt?.finish();
+          if (
+            disposePromise ||
+            metaSub !== currentMetaAggregate ||
+            initialMetaSyncCompleted ||
+            (webAttempt && webMetaAttempt !== webAttempt)
+          )
             return;
-          }
           initialMetaSyncCompleted = false;
           initialMetaSyncFailed = true;
           currentMetaTracker.markFirstSyncFailed();
@@ -3129,9 +3280,14 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
             status: currentMetaSub.status,
             error,
           });
-          void invalidateMetaRemoteCursor(failureMessage, error);
+          if (webAttempt) recordWebMetaFailure(error, webAttempt);
+          else void invalidateMetaRemoteCursor(failureMessage, error);
           notifyConnectionStateInputsChanged();
         });
+
+      if (useMetaDownloadIdleTimeout) {
+        return observeFirstSync;
+      }
 
       // Liveness invariant: meta room remote sync must either complete or enter
       // a reconnectable state within a bounded time. The local task list may be
@@ -3183,7 +3339,8 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       const recovery = watchMetaFirstSync(
         'Failed to recover repo meta room sync',
         'Timed out waiting for repo meta room sync recovery',
-        'recovery'
+        'recovery',
+        startWebMetaAttempt()
       ).finally(() => {
         if (metaFirstSyncRecovery === recovery) {
           metaFirstSyncRecovery = null;
@@ -3215,7 +3372,8 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     void watchMetaFirstSync(
       'Failed to sync repo meta room',
       'Timed out waiting for repo meta room initial sync',
-      'initial'
+      'initial',
+      attempt
     );
   };
 
@@ -3229,7 +3387,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       initialMetaSyncFailed,
     });
 
-    await invalidateMetaRemoteCursor(reason, new Error(reason));
+    if (!useMetaDownloadIdleTimeout) {
+      await invalidateMetaRemoteCursor(reason, new Error(reason));
+    }
     await teardownTransport({
       stopPresence: false,
       stopRpcClients: false,
@@ -3246,6 +3406,17 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       return;
     }
 
+    if (discardMetaCursorOnRecovery) {
+      discardMetaCursorOnRecovery = false;
+      // The cached bootstrap snapshot may belong to the same obsolete stream.
+      metaDownloadGeneration++;
+      workspaceMetaFetch = undefined;
+      await invalidateMetaRemoteCursor(
+        'Web metadata replay failed without progress',
+        new Error(reason)
+      );
+    }
+    if (disposePromise || !authToken) return;
     await attachTransportAdapter({ startPresence: false });
     if (disposePromise) {
       return;
@@ -4573,7 +4744,13 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
   document.addEventListener('visibilitychange', handleVisibilityChange);
   stateReconciliation = startStateReconciliation({
     repo,
-    canReconcile: () => transportAttached && !disposePromise && isBrowserOnline(),
+    // The initial meta join already owns replay. A reconciliation read can
+    // start another bootstrap from the same unsaved cursor while it is running.
+    canReconcile: () =>
+      transportAttached &&
+      !disposePromise &&
+      isBrowserOnline() &&
+      (!useMetaDownloadIdleTimeout || initialMetaSyncCompleted),
     getSessionHistories: () => new Map(observedSessionHistories),
     refreshPresence: () => presenceTransport.refreshSnapshot(),
     withReconnectConnection: isSelfHostedAppPlatform()

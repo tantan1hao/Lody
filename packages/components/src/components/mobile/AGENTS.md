@@ -98,7 +98,10 @@ embedded` lazy-imported from `../tasks/tasks-workspace.tsx` (`embedded`
   skips safe-area BaseHeader under the home chrome), and the chat/projects
   group stays mounted-but-hidden so pull-to-refresh and scroll position
   survive tab round-trips. Sticky header is one chrome row:
-  workspace | search (middle blank) | archive/settings. Search fills the
+  workspace | search (middle blank) | archive/settings. The trailing
+  archive disc navigates to `/$workspaceName/archive` — the archive page
+  owns archived rows; the home Chat tab lists active conversations only.
+  Search fills the
   gap between avatar and trailing discs at rest; on pull (or ambient
   offline/reconnect/refresh) search does a fast top→bottom fade
   (`HEADER_SEARCH_EXIT_MS` = 150ms) and only then does the
@@ -167,7 +170,12 @@ embedded` lazy-imported from `../tasks/tasks-workspace.tsx` (`embedded`
   release transitions back automatically.
 - Chrome: `mobile-workspace-layout.tsx`, `mobile-workspace-tabbar.tsx`,
   `mobile-sidebar-drawer.tsx` (sidebar swipe-to-open code is retained but
-  disabled), `mobile-connection-status.tsx`.
+  disabled), `mobile-connection-status.tsx`. The drawer overlay is z-50:
+  app-level modal chrome must paint above page-level fixed chrome (the home
+  dashboard's z-40 command bar otherwise covers the drawer footer).
+  Non-home mobile surfaces that need the drawer mount their own
+  PanelLeft trigger (aria-label 打开侧栏) — the archive page header and
+  the jiangong mobile headers open mobileDrawerOpenAtom the same way.
 - Lists: `mobile-chat-list.tsx`, `mobile-swipeable-row.tsx` (iOS-Mail-style
   row actions; also `touch-action: pan-y`), `mobile-filter-pill-bar.tsx`,
   `mobile-filter-drawer.tsx`, `mobile-inline-picker.tsx`.
