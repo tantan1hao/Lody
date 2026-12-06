@@ -145,7 +145,7 @@ describe('collectBackgroundTasks', () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({
       kind: 'subagent',
-      status: 'failed',
+      status: 'stopped',
       rawStatus: 'killed',
       prompt: 'Audit the auth module',
       actor: 'reviewer',

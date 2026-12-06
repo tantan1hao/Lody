@@ -1,0 +1,69 @@
+{
+ "tasks": [
+  {
+   "task": "bsample01",
+   "kind": "bash",
+   "description": "示例后台命令 1",
+   "end": "completed",
+   "exit_code": 0,
+   "output_last_line": "bsample01 line 3"
+  },
+  {
+   "task": "bsample02",
+   "kind": "bash",
+   "description": "示例后台命令 2",
+   "end": "failed",
+   "exit_code": 2,
+   "output_last_line": "error: sample failure (exit 2)"
+  },
+  {
+   "task": "bsample03",
+   "kind": "bash",
+   "description": "示例后台命令 3",
+   "end": "completed",
+   "exit_code": 0,
+   "output_last_line": "bsample03 line 3"
+  },
+  {
+   "task": "bsample04",
+   "kind": "bash",
+   "description": "示例后台命令 4",
+   "end": "killed",
+   "exit_code": null,
+   "output_last_line": "bsample04 line 3"
+  },
+  {
+   "task": "bsample05",
+   "kind": "bash",
+   "description": "示例后台命令 5",
+   "end": "running",
+   "exit_code": null,
+   "output_last_line": "bsample05 line 2"
+  },
+  {
+   "task": "asample01",
+   "kind": "agent",
+   "description": "示例子代理 1",
+   "end": "completed",
+   "exit_code": null,
+   "output_last_line": "asample01 line 3"
+  },
+  {
+   "task": "asample02",
+   "kind": "agent",
+   "description": "示例子代理 2",
+   "end": "failed",
+   "exit_code": null,
+   "output_last_line": "error: sample agent failure"
+  },
+  {
+   "task": "asample03",
+   "kind": "agent",
+   "description": "示例子代理 3",
+   "end": "running",
+   "exit_code": null,
+   "output_last_line": "asample03 line 2"
+  }
+ ],
+ "tasks_dir_in_sample": "/tmp/claude-sample/tasks"
+}

@@ -131,9 +131,13 @@ export type CcRulingTable =
   | ReadonlyMap<string, string | null>
   | Readonly<Record<string, string | null>>;
 
+function isRulingMap(rulings: CcRulingTable): rulings is ReadonlyMap<string, string | null> {
+  return rulings instanceof Map;
+}
+
 function rulingText(card: string | undefined, rulings: CcRulingTable | undefined): string | null | undefined {
   if (!card || !rulings) return undefined;
-  if (rulings instanceof Map) return rulings.has(card) ? rulings.get(card) : undefined;
+  if (isRulingMap(rulings)) return rulings.has(card) ? rulings.get(card) : undefined;
   return Object.prototype.hasOwnProperty.call(rulings, card) ? rulings[card] : undefined;
 }
 

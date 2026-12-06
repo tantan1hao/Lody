@@ -2,7 +2,7 @@ import type { ACPSessionId, MessageContent } from '../ai';
 import type { LocalProjectHistoryProvider } from '../project';
 import type { SessionHistoryInput } from '../schema';
 import type { AcpContentBlock, AcpSessionNotification } from './schema';
-import { applyNotificationOnHistoryWithChange } from './history-apply';
+import { applyNotificationOnHistoryWithChange, notificationTimestamp } from './history-apply';
 
 export type BuildHistoryReplayImportOptions = {
   acpSessionId: string;
@@ -120,7 +120,7 @@ export function buildHistoryReplayImport(
           createUserEntry({
             id: createId(),
             text,
-            timestamp: now(),
+            timestamp: notificationTimestamp(notification) ?? now(),
             userId: options.userId,
             acpSessionId: options.acpSessionId,
             provider,

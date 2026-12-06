@@ -1,0 +1,50 @@
+[
+ {
+  "id": "assistant:1ec8b09a-f789-4857-9c78-ae740f1e144a",
+  "role": "assistant",
+  "timestamp": "2026-12-05T13:58:34.294Z",
+  "endedAt": 1796484944713,
+  "finished": true,
+  "items": [
+   {
+    "status": "failed",
+    "kind": "execute",
+    "toolName": "Bash",
+    "toolCallId": "toolu_01MhVysdm6ALiHzNZXJgvQ4m",
+    "type": "tool_call",
+    "content": [
+     {
+      "content": {
+       "type": "text",
+       "text": "示例说明 A"
+      },
+      "type": "content"
+     },
+     {
+      "command": "示例命令 A",
+      "type": "terminal_command",
+      "args": []
+     },
+     {
+      "type": "terminal_output",
+      "truncated": false,
+      "stream": "combined",
+      "output": "Exit code 143\nCommand timed out after 9m 50s"
+     }
+    ],
+    "title": "示例命令 A"
+   },
+   {
+    "status": "failed",
+    "actor": "Claude task",
+    "toolUseId": "toolu_01MhVysdm6ALiHzNZXJgvQ4m",
+    "taskId": "bz7izt9ew",
+    "type": "subagent_task",
+    "isBackgrounded": true,
+    "summary": "示例说明 A",
+    "taskKind": "background",
+    "description": "示例说明 A"
+   }
+  ]
+ }
+]

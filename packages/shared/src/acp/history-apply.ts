@@ -1239,6 +1239,11 @@ export const buildMessageContentFromNotification = (
       const activityKind = getToolCallActivityKind((update as ToolCallUpdateWithMeta)._meta);
       const isSchedulingTool = toolName !== undefined && SCHEDULING_TOOL_NAMES.has(toolName);
       const launchTool = toolName ?? update.title;
+      const launchDescription = asRecordOrUndefined(update.rawInput)?.description;
+      const description =
+        typeof launchDescription === 'string' && launchDescription.trim()
+          ? launchDescription.slice(0, 200)
+          : undefined;
       const backgroundTask =
         update.status !== 'failed' &&
         (launchTool === 'Bash' || launchTool === 'Agent' || launchTool === 'Task')
@@ -1265,6 +1270,9 @@ export const buildMessageContentFromNotification = (
                 backgroundTaskId: backgroundTask.taskId,
                 outputFile: backgroundTask.outputFile,
                 ...(backgroundTask.agentId ? { agentId: backgroundTask.agentId } : {}),
+                // The launch description is what the tasks panel shows as the row
+                // label; rawInput is otherwise stripped, so keep it here.
+                ...(description !== undefined ? { description } : {}),
               }
             : isSchedulingTool
               ? asRecordOrUndefined(update.rawOutput)
@@ -1331,6 +1339,18 @@ export type ApplyNotificationOnHistoryOptions = {
 };
 
 /**
+ * Replayed Claude records carry their original transcript timestamp on the
+ * notification (see the acp-extension-claude replay loop). Live notifications
+ * do not send one, so history falls back to the arrival time.
+ */
+export const notificationTimestamp = (
+  notification: AcpSessionNotification
+): string | undefined => {
+  const timestamp = (notification as { timestamp?: unknown }).timestamp;
+  return typeof timestamp === 'string' && timestamp.trim() ? timestamp : undefined;
+};
+
+/**
  * Applies ACP notifications onto session history by mutating the `history` array in-place.
  *
  * Why a class:
@@ -1353,6 +1373,9 @@ class NotificationOnHistoryApplier {
   // where the task first appeared (keyed by `taskId`).
   private readonly subagentTaskEntryIndexById = new Map<string, number>();
   private readonly touchedAssistantEntryIndices = new Set<number>();
+  /** Replay notifications carry the original transcript time; live ones do not. */
+  private currentNotificationTimestamp: string | undefined;
+  private currentNotificationStartedAtMs: number | undefined;
   private changed = false;
 
   constructor(
@@ -1376,6 +1399,11 @@ class NotificationOnHistoryApplier {
 
     for (const notification of notifications) {
       const { update } = notification;
+      this.currentNotificationTimestamp = notificationTimestamp(notification);
+      const startedAtMs = this.currentNotificationTimestamp
+        ? Date.parse(this.currentNotificationTimestamp)
+        : NaN;
+      this.currentNotificationStartedAtMs = Number.isFinite(startedAtMs) ? startedAtMs : undefined;
 
       const turnId =
         update._meta?.lody &&
@@ -1540,7 +1568,7 @@ class NotificationOnHistoryApplier {
         id: this.targetAssistantEntryId,
         role: 'assistant',
         items: [] as unknown as SessionHistoryInput['items'],
-        timestamp: this.now(),
+        timestamp: this.currentNotificationTimestamp ?? this.now(),
         userId: undefined,
         read: undefined,
         modelInfo: this.model,
@@ -1567,7 +1595,7 @@ class NotificationOnHistoryApplier {
       id: this.targetAssistantEntryId ?? this.createId(),
       role: 'assistant',
       items: [] as unknown as SessionHistoryInput['items'],
-      timestamp: this.now(),
+      timestamp: this.currentNotificationTimestamp ?? this.now(),
       userId: undefined,
       read: undefined,
       modelInfo: this.model,
@@ -1742,6 +1770,9 @@ class NotificationOnHistoryApplier {
     items.push({
       ...incoming,
       status: incoming.status || 'pending',
+      ...(incoming.startedAt === undefined && this.currentNotificationStartedAtMs !== undefined
+        ? { startedAt: this.currentNotificationStartedAtMs }
+        : {}),
       content: incoming.content
         ? compactToolCallContentForHistory(incoming.content, {
             kind: (incoming.kind ?? undefined) as ToolKind | null | undefined,

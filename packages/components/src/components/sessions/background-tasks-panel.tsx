@@ -127,12 +127,7 @@ export function BackgroundTasksView({
   const [stoppedTimes, setStoppedTimes] = useState(() => new Map<string, number>());
   const tasks = useMemo(
     () =>
-      collectBackgroundTasks(history ?? []).map((task): BackgroundTask => {
-        const stoppedAt = stoppedTimes.get(`${sessionId}:${task.id}`);
-        return stoppedAt !== undefined && task.status !== 'completed'
-          ? { ...task, status: 'stopped', rawStatus: 'stopped', endedAtMs: stoppedAt }
-          : task;
-      }),
+      collectBackgroundTasks(history ?? [], (taskId) => stoppedTimes.get(`${sessionId}:${taskId}`)),
     [history, sessionId, stoppedTimes]
   );
   const [selection, setSelection] = useState<{ sessionId: SessionId; taskId: string }>();
@@ -156,28 +151,33 @@ export function BackgroundTasksView({
     requestTaskControl,
     isDetailVisible
   );
-  const { failed, stopped, running, recent, historyTasks, quickQueries } = useMemo(() => {
-    const failed: BackgroundTask[] = [];
-    const stopped: BackgroundTask[] = [];
-    const running: BackgroundTask[] = [];
-    const recent: BackgroundTask[] = [];
-    const historyTasks: BackgroundTask[] = [];
-    const quickQueries: BackgroundTask[] = [];
-    for (const task of tasks) {
-      if (task.status === 'failed') failed.push(task);
-      else if (task.status === 'stopped') stopped.push(task);
-      else if (task.status === 'running') running.push(task);
-      else if (task.isQuickQuery) quickQueries.push(task);
-      else if (
-        task.endedAtMs !== undefined &&
-        task.endedAtMs >= windowMs - RECENT_MS &&
-        task.endedAtMs <= windowMs
-      )
-        recent.push(task);
-      else historyTasks.push(task);
-    }
-    return { failed, stopped, running, recent, historyTasks, quickQueries };
-  }, [tasks, windowMs]);
+  const { failed, stopped, running, ended, unknown, recent, historyTasks, quickQueries } =
+    useMemo(() => {
+      const failed: BackgroundTask[] = [];
+      const stopped: BackgroundTask[] = [];
+      const running: BackgroundTask[] = [];
+      const ended: BackgroundTask[] = [];
+      const unknown: BackgroundTask[] = [];
+      const recent: BackgroundTask[] = [];
+      const historyTasks: BackgroundTask[] = [];
+      const quickQueries: BackgroundTask[] = [];
+      for (const task of tasks) {
+        if (task.status === 'failed') failed.push(task);
+        else if (task.status === 'stopped') stopped.push(task);
+        else if (task.status === 'running') running.push(task);
+        else if (task.status === 'ended') ended.push(task);
+        else if (task.status === 'unknown') unknown.push(task);
+        else if (task.isQuickQuery) quickQueries.push(task);
+        else if (
+          task.endedAtMs !== undefined &&
+          task.endedAtMs >= windowMs - RECENT_MS &&
+          task.endedAtMs <= windowMs
+        )
+          recent.push(task);
+        else historyTasks.push(task);
+      }
+      return { failed, stopped, running, ended, unknown, recent, historyTasks, quickQueries };
+    }, [tasks, windowMs]);
 
   const jump = (historyId: string) => {
     requestScrollToHistory({ sessionId, historyId });
@@ -268,6 +268,24 @@ export function BackgroundTasksView({
             {running.map(renderTask)}
           </TaskGroup>
         ) : null}
+        {ended.length > 0 ? (
+          <TaskGroup
+            title={t('sessions.backgroundTasks.groupEnded', 'Ended ({{count}})', {
+              count: ended.length,
+            })}
+          >
+            {ended.map(renderTask)}
+          </TaskGroup>
+        ) : null}
+        {unknown.length > 0 ? (
+          <TaskGroup
+            title={t('sessions.backgroundTasks.groupUnknown', 'No completion record ({{count}})', {
+              count: unknown.length,
+            })}
+          >
+            {unknown.map(renderTask)}
+          </TaskGroup>
+        ) : null}
         {recent.length > 0 ? (
           <TaskGroup
             title={t(
@@ -314,7 +332,9 @@ function useTaskClocks(tasks: readonly BackgroundTask[]) {
     return { nowMs, windowMs: nowMs };
   });
   useEffect(() => {
-    const hasRunning = tasks.some((task) => task.status === 'running');
+    const hasRunning = tasks.some(
+      (task) => task.status === 'running' && !task.startIsTurnTime && task.startedAtMs !== undefined
+    );
     let timer: number | undefined;
     let nextWindowChange = -Infinity;
     function tick() {
@@ -469,6 +489,7 @@ function StatusIcon({ status }: { status: BackgroundTask['status'] }) {
     case 'running':
       return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />;
     case 'completed':
+    case 'ended':
       return <Check className="h-3.5 w-3.5 shrink-0 text-status-success" />;
     case 'failed':
       return <X className="h-3.5 w-3.5 shrink-0 text-status-danger" />;
@@ -481,8 +502,21 @@ function StatusIcon({ status }: { status: BackgroundTask['status'] }) {
 
 function KindIcon({ kind }: { kind: BackgroundTask['kind'] }) {
   if (kind === 'shell') return <SquareTerminal className="h-3.5 w-3.5 shrink-0 opacity-60" />;
-  if (kind === 'scheduled') return <Clock className="h-3.5 w-3.5 shrink-0 opacity-60" />;
+  if (kind === 'scheduled' || kind === 'monitor')
+    return <Clock className="h-3.5 w-3.5 shrink-0 opacity-60" />;
   return <Bot className="h-3.5 w-3.5 shrink-0 opacity-60" />;
+}
+
+function useKindLabel() {
+  const { t } = useTranslation();
+  return (kind: BackgroundTask['kind']) =>
+    kind === 'shell'
+      ? t('sessions.backgroundTasks.kind.shell', 'Background command')
+      : kind === 'scheduled'
+        ? t('sessions.backgroundTasks.kind.scheduled', 'Scheduled task')
+        : kind === 'monitor'
+          ? t('sessions.backgroundTasks.kind.monitor', 'Monitor')
+          : t('sessions.backgroundTasks.kind.subagent', 'Subagent');
 }
 
 function useStatusLabel() {
@@ -497,8 +531,10 @@ function useStatusLabel() {
         return t('sessions.backgroundTasks.status.failed', 'Failed');
       case 'stopped':
         return t('sessions.backgroundTasks.status.stopped', 'Stopped');
+      case 'ended':
+        return t('sessions.backgroundTasks.status.ended', 'Ended');
       case 'unknown':
-        return t('sessions.backgroundTasks.status.unknown', 'Unknown');
+        return t('sessions.backgroundTasks.status.unknown', 'No completion record');
     }
   };
 }
@@ -530,8 +566,18 @@ function TaskRow({
 }) {
   const { t } = useTranslation();
   const statusLabel = useStatusLabel();
+  const kindLabel = useKindLabel();
+  const duration = backgroundTaskDurationMs(task, nowMs);
   return (
     <div
+      data-background-task-row
+      data-task-id={task.id}
+      data-task-kind={task.kind === 'shell' ? 'command' : task.kind}
+      data-task-state={task.status === 'unknown' ? 'no_end_record' : task.status}
+      data-task-exit-code={task.exitCode}
+      data-task-has-output={Boolean(task.outputFile || task.terminalOutput)}
+      data-task-output-file={task.outputFile}
+      data-task-name={task.name}
       className={cn(
         'flex min-w-0 items-center gap-1',
         task.status === 'failed' && 'rounded-md bg-status-danger/10'
@@ -547,7 +593,7 @@ function TaskRow({
           <KindIcon kind={task.kind} />
           <span
             className={cn(
-              'min-w-0 flex-1 truncate font-medium',
+              'min-w-0 flex-1 wrap-anywhere font-medium',
               task.status === 'failed' ? 'text-status-danger' : 'text-foreground'
             )}
             title={task.description ?? task.name}
@@ -555,13 +601,28 @@ function TaskRow({
             {task.name}
           </span>
         </div>
-        <div className="flex items-center gap-2 pl-10 text-[11px] tabular-nums text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-10 text-[11px] tabular-nums text-muted-foreground">
+          <span>{kindLabel(task.kind)}</span>
           <span className={cn(task.status === 'failed' && 'text-status-danger')}>
             {statusLabel(task.status)}
+            {task.exitCode !== undefined ? ` (exit ${task.exitCode})` : ''}
           </span>
-          <span>{formatClock(task.startedAtMs, nowMs)}</span>
-          <span>{formatBackgroundTaskDuration(backgroundTaskDurationMs(task, nowMs))}</span>
+          {task.startedAtMs !== undefined ? (
+            <span>
+              {task.startIsTurnTime
+                ? t('sessions.backgroundTasks.turnStartedAt', 'Turn started {{time}}', {
+                    time: formatClock(task.startedAtMs, nowMs),
+                  })
+                : formatClock(task.startedAtMs, nowMs)}
+            </span>
+          ) : null}
+          {duration !== undefined ? (
+            <span data-task-duration>{formatBackgroundTaskDuration(duration)}</span>
+          ) : null}
         </div>
+        {task.status === 'failed' && task.kind === 'subagent' && task.error ? (
+          <div className="pl-10 text-[11px] wrap-anywhere text-status-danger">{task.error}</div>
+        ) : null}
       </button>
       {onShowDetails ? (
         <Button type="button" size="sm" variant="ghost" onClick={onShowDetails}>
@@ -705,24 +766,13 @@ function BackgroundTaskDetail({
     }
   };
   const statusLabel = useStatusLabel();
-  const kindLabel =
-    task.kind === 'shell'
-      ? t('sessions.backgroundTasks.kind.shell', 'Background command')
-      : task.kind === 'scheduled'
-        ? t('sessions.backgroundTasks.kind.scheduled', 'Scheduled task')
-        : t('sessions.backgroundTasks.kind.subagent', 'Subagent');
+  const kindLabel = useKindLabel();
   const usageParts: string[] = [];
   if (task.usage?.totalTokens !== undefined) usageParts.push(`${task.usage.totalTokens} tokens`);
   if (task.usage?.toolUses !== undefined) usageParts.push(`${task.usage.toolUses} tools`);
   const body = task.command ?? task.prompt;
   const terminal = useRef<HTMLPreElement>(null);
   const followOutput = useRef(true);
-  const file = useBackgroundTaskOutput(
-    sessionId,
-    usesNativeOutput ? undefined : task.outputFile,
-    running,
-    requestOutputFile
-  );
   const nativeText = nativeOutput?.text;
   const showSteps = usesNativeOutput && task.kind === 'subagent';
   const steps = useMemo(
@@ -730,6 +780,21 @@ function BackgroundTaskDetail({
     [nativeText, showSteps]
   );
   const nativeReadUnavailable = !nativeOutput || nativeOutput.error !== undefined;
+  // The native (task-control) channel serves live sessions on machines that still run
+  // the task registry. Archived sessions and old machines answer with an error, so the
+  // output file is the durable fallback; read it only once the native channel has
+  // settled, so a working native read never races the file.
+  const nativeUsable =
+    usesNativeOutput && task.nativeTaskId !== undefined && requestTaskControl !== undefined;
+  const readFile =
+    !nativeUsable || (nativeOutput !== undefined && nativeOutput.error !== undefined);
+  const file = useBackgroundTaskOutput(
+    sessionId,
+    readFile ? task.outputFile : undefined,
+    running,
+    requestOutputFile
+  );
+  const nativePending = nativeUsable && nativeOutput === undefined;
   const output = useMemo(() => {
     if (usesNativeOutput && nativeText) return showSteps ? undefined : nativeText;
     const syncedText = file?.text || task.terminalOutput;
@@ -810,19 +875,28 @@ function BackgroundTaskDetail({
           <div className="grid grid-cols-2 gap-3">
             <DetailField label={t('sessions.backgroundTasks.field.status', 'Status')}>
               {statusLabel(task.status)}
-              {task.rawStatus && task.rawStatus !== task.status ? (
+              {task.exitCode !== undefined ? ` (exit ${task.exitCode})` : ''}
+              {task.rawStatus && task.rawStatus !== task.status && task.status !== 'ended' ? (
                 <span className="text-muted-foreground"> ({task.rawStatus})</span>
               ) : null}
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.kind', 'Type')}>
-              {kindLabel}
+              {kindLabel(task.kind)}
               {task.actor ? <span className="text-muted-foreground"> · {task.actor}</span> : null}
             </DetailField>
-            <DetailField label={t('sessions.backgroundTasks.field.started', 'Started')}>
+            <DetailField
+              label={
+                task.startIsTurnTime
+                  ? t('sessions.backgroundTasks.field.turnStarted', 'Turn started')
+                  : t('sessions.backgroundTasks.field.started', 'Started')
+              }
+            >
               <span className="tabular-nums">{formatClock(task.startedAtMs, nowMs)}</span>
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.ended', 'Ended')}>
-              <span className="tabular-nums">{formatClock(task.endedAtMs, nowMs)}</span>
+              <span className="tabular-nums">
+                {formatClock(task.endIsTurnTime ? undefined : task.endedAtMs, nowMs)}
+              </span>
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.duration', 'Duration')}>
               <span className="tabular-nums">
@@ -893,20 +967,27 @@ function BackgroundTaskDetail({
               >
                 {output}
               </pre>
+            ) : nativePending ? (
+              <p className="text-sm text-muted-foreground">
+                {t('sessions.backgroundTasks.output.reading', 'Reading task output…')}
+              </p>
             ) : (
               <p className="text-sm text-muted-foreground">
                 {t('sessions.backgroundTasks.output.empty', 'This task has no readable output')}
-                {usesNativeOutput ? (
-                  nativeOutput?.error && nativeOutput.error !== 'unavailable' ? (
-                    ` · ${nativeOutput.error}`
-                  ) : null
-                ) : (
-                  <>
-                    {' · '}
-                    {file?.error === 'binary'
-                      ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
-                      : file?.error && file.error !== 'unavailable'
-                        ? file.error
+                {' · '}
+                {file?.error === 'binary'
+                  ? t('sessions.backgroundTasks.output.binary', 'The output file is not text.')
+                  : file?.code === 'file_not_found'
+                    ? t(
+                        'sessions.backgroundTasks.output.fileGone',
+                        'The output file is no longer available.'
+                      )
+                    : file?.error && file.error !== 'unavailable'
+                      ? file.error
+                      : usesNativeOutput &&
+                          nativeOutput?.error &&
+                          nativeOutput.error !== 'unavailable'
+                        ? nativeOutput.error
                         : task.outputFile
                           ? t(
                               'sessions.backgroundTasks.output.fileUnavailable',
@@ -916,10 +997,11 @@ function BackgroundTaskDetail({
                               'sessions.backgroundTasks.output.unavailable',
                               'This session has not published a readable output source for the task.'
                             )}
-                  </>
-                )}
               </p>
             )}
+            {task.outputFile ? (
+              <p className="break-all font-mono text-xs text-muted-foreground">{task.outputFile}</p>
+            ) : null}
           </section>
           {running ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -1038,7 +1120,20 @@ function BackgroundTaskDetail({
               <div className="whitespace-pre-wrap break-words">{task.summary}</div>
             </DetailField>
           ) : null}
-          {task.error ? (
+          {task.stopReason === 'time_limit' || task.stopReason === 'session_restart' ? (
+            <DetailField label={t('sessions.backgroundTasks.field.stopReason', 'Why it stopped')}>
+              {task.stopReason === 'time_limit'
+                ? t(
+                    'sessions.backgroundTasks.reason.timeLimit',
+                    'Reached its background time limit.'
+                  )
+                : t(
+                    'sessions.backgroundTasks.reason.sessionRestart',
+                    'The previous session ended while the task was running.'
+                  )}
+            </DetailField>
+          ) : null}
+          {task.error && task.status === 'failed' ? (
             <DetailField label={t('sessions.backgroundTasks.field.error', 'Error')}>
               <div className="whitespace-pre-wrap break-words text-status-danger">{task.error}</div>
             </DetailField>

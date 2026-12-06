@@ -20,6 +20,9 @@ export type BrainTask = {
    * product（成品在哪）。旧台账没有这些字段，照常显示。
    */
   kind?: string;
+  project?: string;
+  round?: number;
+  talk?: string;
   sessionId?: string;
   deadline?: string;
   product?: string;
@@ -49,6 +52,11 @@ function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
+export function brainRound(value: unknown): number | undefined {
+  const round = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  return typeof round === 'number' && Number.isSafeInteger(round) && round >= 0 ? round : undefined;
+}
+
 export function timeOf(iso: string | undefined): number {
   if (!iso) return 0;
   const t = Date.parse(iso);
@@ -73,22 +81,25 @@ export function parseBrainTasks(raw: unknown): BrainTasksBoard | null {
   for (const item of obj.tasks) {
     if (!item || typeof item !== 'object') continue;
     const t = item as Record<string, unknown>;
-    const id = str(t.id);
+    const id = str(t.id) ? t.id as string : undefined;
     const title = str(t.title);
     if (!id || !title || seen.has(id)) continue;
     seen.add(id);
     tasks.push({
       id,
-      title,
+      title: t.title as string,
       status: str(t.status) ?? '进行中',
       kind: str(t.kind),
+      project: str(t.project),
+      round: brainRound(t.round),
+      talk: typeof t.talk === 'string' ? t.talk : undefined,
       sessionId: str(t.sessionId),
       deadline: str(t.deadline),
       product: str(t.product),
       owner: str(t.owner),
       startedAt: str(t.startedAt),
       updatedAt: str(t.updatedAt),
-      note: str(t.note),
+      note: str(t.note) ? t.note as string : undefined,
     });
   }
   return {
