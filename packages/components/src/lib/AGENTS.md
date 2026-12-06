@@ -101,3 +101,11 @@ coarse error code misdescribes them:
 - "owner session mismatch" — a startup race (the client derives the owner from
   synced session meta, the machine from the live session) that also arrives as
   `permission_denied`. The only correct advice is "try again".
+
+Claude background task rows derive their kind and state from the same history
+classifier. Associated Bash results need a background launch notice, structured
+task ID or output source, or explicit background input. Legacy lifecycle
+`taskKind` and `isBackgrounded` do not establish that a Bash ran in the background.
+Match resumed agents to their original launch by native ID and use the latest
+lifecycle status. Turn timestamps may anchor a row, but cannot supply elapsed
+task time. Use the sanitized `bg-panel-truth` fixtures when changing these rules.

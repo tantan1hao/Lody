@@ -1,0 +1,73 @@
+[
+ {
+  "id": "assistant:8bd59b6b-a3a6-469b-b5bd-8859a7783170",
+  "role": "assistant",
+  "timestamp": "2026-12-05T12:31:09.932Z",
+  "endedAt": 1796474378813,
+  "finished": true,
+  "items": [
+   {
+    "status": "completed",
+    "kind": "think",
+    "toolName": "Agent",
+    "toolCallId": "toolu_01BXro54N4sT6c1C12xMT5ZD",
+    "type": "tool_call",
+    "content": [
+     {
+      "content": {
+       "type": "text",
+       "text": "示例提示词"
+      },
+      "type": "content"
+     },
+     {
+      "content": {
+       "type": "text",
+       "text": "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a32e6adffa9ecce24 (internal ID - do not mention to user. Use SendMessage with to: 'a32e6adffa9ecce24', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives — do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using.\noutput_file: /private/tmp/claude-501/-Users-user-proj/9ba8f1da-8cad-40da-98ea-466157c1fe7d/tasks/a32e6adffa9ecce24.output\nDo NOT Read or tail this file via the shell tool — it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification."
+      },
+      "type": "content"
+     }
+    ],
+    "title": "示例说明 A"
+   },
+   {
+    "status": "failed",
+    "actor": "Claude task",
+    "error": "Agent terminated early due to an API error: 示例错误信息",
+    "taskId": "a32e6adffa9ecce24",
+    "toolUseId": "toolu_01KAXoRoTeeQzJpCuJeq8iur",
+    "type": "subagent_task",
+    "isBackgrounded": true,
+    "summary": "Agent terminated early due to an API error: 示例错误信息",
+    "taskKind": "background",
+    "description": "示例说明 A"
+   }
+  ]
+ },
+ {
+  "id": "assistant:1ec8b09a-f789-4857-9c78-ae740f1e144a",
+  "role": "assistant",
+  "timestamp": "2026-12-05T13:58:34.294Z",
+  "endedAt": 1796484944713,
+  "finished": true,
+  "items": [
+   {
+    "status": "completed",
+    "kind": "other",
+    "toolName": "SendMessage",
+    "toolCallId": "toolu_01KAXoRoTeeQzJpCuJeq8iur",
+    "type": "tool_call",
+    "content": [
+     {
+      "content": {
+       "type": "text",
+       "text": "{\"success\":true,\"message\":\"Resuming agent a32e6ad\",\"resumedAgentId\":\"a32e6adffa9ecce24\",\"pin\":{\"id\":\"a32e6adffa9ecce24\",\"name\":\"a32e6adffa9ecce24\",\"ref\":\"dc5a7c\"}}"
+      },
+      "type": "content"
+     }
+    ],
+    "title": "SendMessage"
+   }
+  ]
+ }
+]
