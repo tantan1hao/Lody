@@ -1,9 +1,8 @@
-import { useRef } from 'react';
+import { lazy, Suspense, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { SessionId } from '@lody/shared';
 import { ChatLanding } from '@/components/chat/chat-landing';
-import SessionDetail from '@/components/sessions/session-detail';
 import { AppThemeShell } from '@/components/app-theme-shell';
 import { Drawer, DrawerContent, DrawerTitle } from '@/ui/drawer';
 import { VaulDrawerBody } from '@/components/mobile/vaul-drawer-edge-back-zone';
@@ -13,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 
 const CHAT_ROUTE_ID = '/$workspaceName/_auth/chat';
 const SESSION_ROUTE_ID = '/$workspaceName/_auth/sessions/$sessionId';
+const SessionDetail = lazy(() => import('@/components/sessions/session-detail'));
 
 /* Top offset for the session drawer's left-edge drag zone: it must clear the
    chrome above the conversation so the header back button and the horizontally
@@ -172,19 +172,21 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
           <VaulDrawerBody topInset={SESSION_DRAWER_BODY_TOP_INSET}>
             {rendered && (
               <AppThemeShell>
-                <SessionDetail
-                  sessionId={rendered.id}
-                  urlTab={rendered.tab}
-                  /* Nested PR/Browser drawers are themselves Vaul portals on
+                <Suspense fallback={null}>
+                  <SessionDetail
+                    sessionId={rendered.id}
+                    urlTab={rendered.tab}
+                    /* Nested PR/Browser drawers are themselves Vaul portals on
                      `document.body`. While this session drawer is closing we
                      still sticky-mount SessionDetail so the conversation can
                      slide out, but we must clear nested surface URL flags —
                      otherwise an open Browser/PR stays on top of Home for the
                      exit animation and flashes a few frames. */
-                  urlPrNumber={open ? rendered.pr : undefined}
-                  urlBrowser={open ? rendered.browser : false}
-                  onMobileBack={handleClose}
-                />
+                    urlPrNumber={open ? rendered.pr : undefined}
+                    urlBrowser={open ? rendered.browser : false}
+                    onMobileBack={handleClose}
+                  />
+                </Suspense>
               </AppThemeShell>
             )}
           </VaulDrawerBody>

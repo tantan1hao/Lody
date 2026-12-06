@@ -31,6 +31,7 @@ export const applyVSCodeThemeCssVariables = (..._args: unknown[]): void => {};
 export const compactThemeSelection = (selection: unknown): unknown => selection;
 export const createLodyVSCodeShikiThemeName = (..._args: unknown[]): string => 'lody';
 export const getBundledVSCodeThemeByIdSync = (..._args: unknown[]): undefined => undefined;
+export const getSelectableBundledVSCodeThemeByIdSync = getBundledVSCodeThemeByIdSync;
 export const getCachedBundledVSCodeThemes = (..._args: unknown[]): readonly unknown[] | undefined =>
   undefined;
 export const getRegisteredLodyVSCodeThemeForDiffs = (..._args: unknown[]): undefined => undefined;

@@ -14,7 +14,7 @@ const originalInnerWidth = window.innerWidth;
 
 vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (options: { component: () => ReactNode }) => ({
-    ...options,
+    options,
     useParams: () => routerState,
   }),
   Navigate: (props: Record<string, unknown>) => {
@@ -27,7 +27,9 @@ vi.mock('../src/components/settings/billing-setting', () => ({
   BillingSettingsComponent: () => createElement('p', null, 'billing-settings'),
 }));
 
-import { BillingSettingsRoute } from '../src/routes/$workspaceName/_auth/settings/billing';
+import { Route } from '../src/routes/$workspaceName/_auth/settings/billing';
+
+const BillingSettingsRoute = Route.options.component!;
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }

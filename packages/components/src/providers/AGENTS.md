@@ -20,6 +20,9 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
   live Streams connections.
 - Release any one-shot document handle or subscription that is not already owned by the
   workspace runtime.
+- Browser home and sidebar render from metadata. Start session body sync on an
+  explicit open (including a direct session URL) or send. The background session
+  eager-sync coordinator runs on Electron and the native mobile shell only.
 
 ## Self-hosted composition
 

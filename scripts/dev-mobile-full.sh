@@ -40,8 +40,10 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 const webOss = process.env.WEB_OSS_DIR;
@@ -109,7 +111,7 @@ function sendJson(res, body) {
 }
 
 function configureFixtures(server) {
-  server.middlewares.use((req, res, next) => {
+  server.middlewares.use(async (req, res, next) => {
     const url = req.url?.split('?')[0];
     if (url === '/.well-known/lody-oss.json') {
       sendJson(res, ossJson);
@@ -125,6 +127,28 @@ function configureFixtures(server) {
       res.setHeader('cache-control', 'no-store');
       res.end('ok');
       return;
+    }
+    // Vite preview's dynamic compression excludes WASM. Serve the same
+    // precompressed assets that nginx uses for the production Web build.
+    const asset = distDir && /^\/assets\/[\w.-]+\.(js|css|wasm)$/.exec(url ?? '');
+    if (asset && req.method === 'GET' && /\bgzip\b/.test(req.headers['accept-encoding'] ?? '')) {
+      const contentTypes = { js: 'text/javascript', css: 'text/css', wasm: 'application/wasm' };
+      const sidecar = path.join(distDir, `${asset[0]}.gz`);
+      try {
+        const { size } = await stat(sidecar);
+        res.writeHead(200, {
+          'content-type': contentTypes[asset[1]],
+          'content-encoding': 'gzip',
+          'content-length': size,
+          'cache-control': 'public, max-age=31536000, immutable',
+          'access-control-allow-origin': '*',
+          vary: 'Accept-Encoding',
+        });
+        pipeline(createReadStream(sidecar), res, () => {});
+        return;
+      } catch (error) {
+        if (error.code !== 'ENOENT') return next(error);
+      }
     }
     next();
   });

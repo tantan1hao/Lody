@@ -1,5 +1,7 @@
 import { MobileHomeDashboard } from '@/components/mobile/mobile-home-dashboard';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -56,12 +58,9 @@ import {
 } from 'lucide-react';
 import { Button } from '@/ui/button';
 
-import {
-  type AgentSelection,
-  type AcpSessionSelectOption,
-  WorktreeCheckboxPill,
-  type WorkdirMode,
-} from '@/components/shared';
+import type { AcpSessionSelectOption } from '@/components/shared/acp-session-select';
+import type { AgentSelection } from '@/components/shared/agent-selector';
+import { WorktreeCheckboxPill, type WorkdirMode } from '@/components/shared/workdir-mode-selector';
 import { cn } from '@/lib/utils';
 import { getIpcServices, onIpcEvent, sendIpc } from '@/lib/electron-ipc-client';
 import {
@@ -140,12 +139,7 @@ import {
   resolvePendingAgentRoleSelection,
 } from '@/lib/composer-agent-roles';
 import { buildAgentRoleFormValueFromRunConfig } from '@/lib/agent-role-form';
-import {
-  AgentRoleEditorDialog,
-  openAgentRoleEditorForCreate,
-  openAgentRoleEditorForEdit,
-  type AgentRoleEditorState,
-} from '@/components/settings/agent-role-editor-dialog';
+import type { AgentRoleEditorState } from '@/components/settings/agent-role-editor-dialog';
 import { useAcpSelectorOptions } from '@/hooks/use-acp-selector-options';
 import {
   useAgentRoleAvailability,
@@ -195,7 +189,7 @@ import {
 import { wrapPastedTextChipLabel } from '@/components/mentions/mention-chips';
 
 import { ErrorBoundary } from '@/components/error-boundary';
-import { ChatLandingView, type ChatLandingHintType } from './chat-landing-view';
+import type { ChatLandingHintType } from './chat-landing-view';
 import { BranchSelector, getSelectorTagClassName } from './chat-landing-selectors';
 import {
   extractIssuePRMentionsFromText,
@@ -258,13 +252,7 @@ import {
   type LocalProjectSelection,
   type UnifiedProjectSelection,
 } from './unified-project-selector';
-import {
-  DesktopMachineMenu,
-  DesktopPermissionModeButton,
-  DesktopRunConfigMenu,
-} from '@/components/sessions/desktop-run-config-menu';
 import { resolvePermissionModeFace } from '@/lib/permission-mode-face';
-import { SessionUsagePopover } from '@/components/sessions/session-usage-popover';
 import { MachinePairingDialog } from './machine-pairing-dialog';
 import {
   DATE_BUCKET_THIS_MONTH,
@@ -290,27 +278,14 @@ import {
   type MobileProjectsSubTab,
 } from '@/components/mobile/mobile-home-screen';
 import type { FilterPill, MultiSelectPill } from '@/components/mobile/mobile-filter-pill-bar';
-import type { MobileConversationKind } from '@/components/mobile/mobile-project-screen';
-import {
-  MobileProjectScreen,
-  type MobileConversationItem,
-  type MobileProjectContext,
+import type {
+  MobileConversationItem,
+  MobileConversationKind,
+  MobileProjectContext,
 } from '@/components/mobile/mobile-project-screen';
-import { MobileLocalProjectSettings } from '@/components/mobile/mobile-local-project-settings';
-import { MobileGithubProjectSettings } from '@/components/mobile/mobile-github-project-settings';
-import {
-  MobileNewChatSheet,
-  type MobileNewChatSheetContentProps,
-} from '@/components/mobile/mobile-new-chat-sheet';
-import { MobileWorkspaceSwitcherSheet } from '@/components/mobile/mobile-workspace-switcher-sheet';
-import { MobileCreateWorkspaceSheet } from '@/components/mobile/mobile-create-workspace-sheet';
-import { MobileSessionRunConfig } from '@/components/mobile/mobile-session-run-config';
-import { ChatComposer } from '@/components/chat/chat-composer';
+import type { MobileNewChatSheetContentProps } from '@/components/mobile/mobile-new-chat-sheet';
 import { useSessionMcpSelection } from '@/hooks/use-session-mcp-selection';
-import {
-  MobileProjectFileBrowser,
-  type MobileProjectFileBrowserHandle,
-} from '@/components/files/mobile-project-file-browser';
+import type { MobileProjectFileBrowserHandle } from '@/components/files/mobile-project-file-browser';
 import {
   createLocalProjectIpcFileTransport,
   createLocalProjectRpcFileTransport,
@@ -320,13 +295,7 @@ import { GitHubRepoFileProvider } from '@/lib/github-repo-file-provider';
 import type { FileWorkspaceProvider } from '@/lib/file-workspace-provider';
 import { Tabs, TabsList, TabsTrigger } from '@/ui/tabs';
 import { Folder as FolderIcon, GitBranch as GitBranchIcon } from 'lucide-react';
-import { AddLocalProjectDialogContainer } from '@/components/local-projects/add-local-project-dialog-container';
-import {
-  MobileInlinePicker,
-  MobileInlinePickerCoordinator,
-  MobileInlinePickerRowSlot,
-  type MobileInlinePickerOption,
-} from '@/components/mobile/mobile-inline-picker';
+import type { MobileInlinePickerOption } from '@/components/mobile/mobile-inline-picker';
 import {
   buildChildSessionsByParent,
   buildSidebarOpenerRowResolver,
@@ -339,7 +308,6 @@ import {
   isThoughtLevelSelector,
   type AcpSelectConfigOptionSelector,
 } from '@/components/shared/acp-selector-options';
-import { useComposerCycleCommands } from '@/hooks/use-composer-cycle-commands';
 import { chatScopeAtom, mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
 import { openMobileChatTab } from '@/components/mobile/mobile-patch-1202';
 import { resolveMainBrainSession } from '@/lib/main-brain-session';
@@ -384,6 +352,90 @@ import {
   getChatLandingVisibleComposerStatus,
   isChatLandingMachineReachable,
 } from './chat-landing-derived';
+
+const loadDesktopRunConfigMenu = () => import('@/components/sessions/desktop-run-config-menu');
+const DesktopMachineMenu = lazy(() =>
+  loadDesktopRunConfigMenu().then((m) => ({ default: m.DesktopMachineMenu }))
+);
+const DesktopRunConfigMenu = lazy(() =>
+  loadDesktopRunConfigMenu().then((m) => ({ default: m.DesktopRunConfigMenu }))
+);
+const DesktopPermissionModeButton = lazy(() =>
+  loadDesktopRunConfigMenu().then((m) => ({ default: m.DesktopPermissionModeButton }))
+);
+const loadMobileInlinePicker = () => import('@/components/mobile/mobile-inline-picker');
+const MobileInlinePicker = lazy(() =>
+  loadMobileInlinePicker().then((m) => ({ default: m.MobileInlinePicker }))
+) as typeof import('@/components/mobile/mobile-inline-picker').MobileInlinePicker;
+const MobileInlinePickerCoordinator = lazy(() =>
+  loadMobileInlinePicker().then((m) => ({ default: m.MobileInlinePickerCoordinator }))
+);
+const MobileInlinePickerRowSlot = lazy(() =>
+  loadMobileInlinePicker().then((m) => ({ default: m.MobileInlinePickerRowSlot }))
+);
+const loadAgentRoleEditor = () => import('@/components/settings/agent-role-editor-dialog');
+const AgentRoleEditorDialog = lazy(() =>
+  loadAgentRoleEditor().then((m) => ({ default: m.AgentRoleEditorDialog }))
+);
+const ComposerCycleCommands = lazy(() =>
+  import('@/hooks/use-composer-cycle-commands').then((m) => ({ default: m.ComposerCycleCommands }))
+);
+const SessionUsagePopover = lazy(() =>
+  import('@/components/sessions/session-usage-popover').then((m) => ({
+    default: m.SessionUsagePopover,
+  }))
+);
+const MobileSessionRunConfig = lazy(() =>
+  import('@/components/mobile/mobile-session-run-config').then((m) => ({
+    default: m.MobileSessionRunConfig,
+  }))
+);
+const MobileNewChatSheet = lazy(() =>
+  import('@/components/mobile/mobile-new-chat-sheet').then((m) => ({
+    default: m.MobileNewChatSheet,
+  }))
+);
+const AddLocalProjectDialogContainer = lazy(() =>
+  import('@/components/local-projects/add-local-project-dialog-container').then((m) => ({
+    default: m.AddLocalProjectDialogContainer,
+  }))
+);
+const ChatLandingView = lazy(() =>
+  import('./chat-landing-view').then((module) => ({ default: module.ChatLandingView }))
+);
+const ChatComposer = lazy(() =>
+  import('./chat-composer').then((module) => ({ default: module.ChatComposer }))
+);
+const MobileProjectScreen = lazy(() =>
+  import('@/components/mobile/mobile-project-screen').then((m) => ({
+    default: m.MobileProjectScreen,
+  }))
+);
+const MobileWorkspaceSwitcherSheet = lazy(() =>
+  import('@/components/mobile/mobile-workspace-switcher-sheet').then((m) => ({
+    default: m.MobileWorkspaceSwitcherSheet,
+  }))
+);
+const MobileCreateWorkspaceSheet = lazy(() =>
+  import('@/components/mobile/mobile-create-workspace-sheet').then((m) => ({
+    default: m.MobileCreateWorkspaceSheet,
+  }))
+);
+const MobileProjectFileBrowser = lazy(() =>
+  import('@/components/files/mobile-project-file-browser').then((module) => ({
+    default: module.MobileProjectFileBrowser,
+  }))
+);
+const MobileLocalProjectSettings = lazy(() =>
+  import('@/components/mobile/mobile-local-project-settings').then((module) => ({
+    default: module.MobileLocalProjectSettings,
+  }))
+);
+const MobileGithubProjectSettings = lazy(() =>
+  import('@/components/mobile/mobile-github-project-settings').then((module) => ({
+    default: module.MobileGithubProjectSettings,
+  }))
+);
 
 interface ChatLandingProps {
   workspaceSlug: string;
@@ -1931,7 +1983,7 @@ function WorkspaceChatLanding({
       getChatLandingAgentSelectionsForMachine(executorConfigs, selectedAgent?.machineId ?? null),
     [executorConfigs, selectedAgent?.machineId]
   );
-  useComposerCycleCommands({
+  const composerCycleProps: React.ComponentProps<typeof ComposerCycleCommands> = {
     mode: {
       values: modeOptions.map((option) => option.value),
       current: selectedModeId,
@@ -1964,7 +2016,7 @@ function WorkspaceChatLanding({
           },
         }
       : null,
-  });
+  };
 
   // ── Machine online check (context-dependent) ──
   const hasAnyOnlineMachine = useMemo(() => {
@@ -3621,7 +3673,8 @@ function WorkspaceChatLanding({
   /* Creating a Role from the composer opens on the configuration already in
      front of the user — "save what I am about to run" is the whole reason the
      entry point is here rather than only in Settings. */
-  const handleAgentRoleCreate = useCallback(() => {
+  const handleAgentRoleCreate = useCallback(async () => {
+    const { openAgentRoleEditorForCreate } = await loadAgentRoleEditor();
     setAgentRoleEditor(
       openAgentRoleEditorForCreate(
         buildAgentRoleFormValueFromRunConfig({
@@ -3642,9 +3695,11 @@ function WorkspaceChatLanding({
     selectedModelId,
   ]);
   const handleAgentRoleEdit = useCallback(
-    (roleId: AgentRoleId) => {
+    async (roleId: AgentRoleId) => {
       const role = composerAgentRoleItems.find((entry) => entry.role.id === roleId)?.role;
-      if (role) setAgentRoleEditor(openAgentRoleEditorForEdit(role));
+      if (!role) return;
+      const { openAgentRoleEditorForEdit } = await loadAgentRoleEditor();
+      setAgentRoleEditor(openAgentRoleEditorForEdit(role));
     },
     [composerAgentRoleItems]
   );
@@ -6298,13 +6353,22 @@ function WorkspaceChatLanding({
     belowComposerNode: mobileSheetBelowComposerNode,
   };
 
-  const mobileNewChatSheetNode = (
-    <MobileNewChatSheet
-      open={mobileNewChatOpen}
-      onOpenChange={setMobileNewChatOpen}
-      {...mobileNewChatSheetContentProps}
-    />
-  );
+  const openedMobileWorkspaceSheet = useRef(false);
+  const openedMobileCreateWorkspaceSheet = useRef(false);
+  if (mobileWorkspaceSheetOpen) openedMobileWorkspaceSheet.current = true;
+  if (mobileCreateWorkspaceOpen) openedMobileCreateWorkspaceSheet.current = true;
+  const openedMobileNewChat = useRef(false);
+  if (mobileNewChatOpen) openedMobileNewChat.current = true;
+  const mobileNewChatSheetNode = openedMobileNewChat.current ? (
+    <Suspense fallback={null}>
+      {mobileNewChatOpen ? <ComposerCycleCommands {...composerCycleProps} /> : null}
+      <MobileNewChatSheet
+        open={mobileNewChatOpen}
+        onOpenChange={setMobileNewChatOpen}
+        {...mobileNewChatSheetContentProps}
+      />
+    </Suspense>
+  ) : null;
 
   if (isMobile && mobileProjectContext) {
     return (
@@ -6380,34 +6444,38 @@ function WorkspaceChatLanding({
           fileNavSegments={mobileFileNavSegments}
           onFileNavBack={() => mobileFileBrowserRef.current?.goBack()}
           filesTabContent={({ onScrollActivity, bottomTabBarVisible }) => (
-            <MobileProjectFileBrowser
-              key={mobileProjectFileProviderKey ?? 'no-provider'}
-              ref={mobileFileBrowserRef}
-              provider={mobileProjectFileProvider}
-              onPathChange={setMobileFileNavSegments}
-              onScrollActivity={onScrollActivity}
-              bottomTabBarVisible={bottomTabBarVisible}
-              message={
-                mobileProjectFileProvider
-                  ? undefined
-                  : t('workspace.projects.filesUnavailable', 'Files are unavailable.')
-              }
-            />
+            <Suspense fallback={null}>
+              <MobileProjectFileBrowser
+                key={mobileProjectFileProviderKey ?? 'no-provider'}
+                ref={mobileFileBrowserRef}
+                provider={mobileProjectFileProvider}
+                onPathChange={setMobileFileNavSegments}
+                onScrollActivity={onScrollActivity}
+                bottomTabBarVisible={bottomTabBarVisible}
+                message={
+                  mobileProjectFileProvider
+                    ? undefined
+                    : t('workspace.projects.filesUnavailable', 'Files are unavailable.')
+                }
+              />
+            </Suspense>
           )}
           /* Both project kinds get a real per-project Settings tab. Local
              projects expose team-share + ACP history sync + worktree
              scripts; GitHub repos expose the repo-level worktree setup +
              cleanup scripts. */
           settingsTabContent={
-            mobileProjectContext.kind === 'local' ? (
-              <MobileLocalProjectSettings
-                machineId={mobileProjectContext.machineId}
-                projectId={mobileProjectContext.projectId}
-                onRemoved={handleMobileProjectBack}
-              />
-            ) : (
-              <MobileGithubProjectSettings repoFullName={mobileProjectContext.fullName} />
-            )
+            <Suspense fallback={null}>
+              {mobileProjectContext.kind === 'local' ? (
+                <MobileLocalProjectSettings
+                  machineId={mobileProjectContext.machineId}
+                  projectId={mobileProjectContext.projectId}
+                  onRemoved={handleMobileProjectBack}
+                />
+              ) : (
+                <MobileGithubProjectSettings repoFullName={mobileProjectContext.fullName} />
+              )}
+            </Suspense>
           }
         />
       </>
@@ -6436,9 +6504,7 @@ function WorkspaceChatLanding({
           startOnHome={
             !preSelectedContext && !preSelectedRepo && !preSelectedMachine && !preSelectedProject
           }
-          actionOverview={
-            <MobileHomeDashboard onHandToBrain={handleHandRadarToBrain} />
-          }
+          actionOverview={<MobileHomeDashboard onHandToBrain={handleHandRadarToBrain} />}
           workspace={mobileHomeWorkspace}
           workspaceOptions={mobileHomeWorkspaceOptions}
           machines={mobileHomeMachines}
@@ -6647,56 +6713,64 @@ function WorkspaceChatLanding({
           onDownloadClient={handleDownloadClient}
         />
         {multiWorkspaceAvailable ? (
-          <>
-            <MobileWorkspaceSwitcherSheet
-              open={mobileWorkspaceSheetOpen}
-              onOpenChange={setMobileWorkspaceSheetOpen}
-              userEmail={currentUser?.email ?? null}
-              workspaces={mobileHomeWorkspaceOptions}
-              onSelect={handleMobileHomeWorkspaceSelect}
-              /* "Create Workspace" pops the dedicated mobile create sheet
+          <Suspense fallback={null}>
+            {openedMobileWorkspaceSheet.current ? (
+              <MobileWorkspaceSwitcherSheet
+                open={mobileWorkspaceSheetOpen}
+                onOpenChange={setMobileWorkspaceSheetOpen}
+                userEmail={currentUser?.email ?? null}
+                workspaces={mobileHomeWorkspaceOptions}
+                onSelect={handleMobileHomeWorkspaceSelect}
+                /* "Create Workspace" pops the dedicated mobile create sheet
                  below — it's a 2-field form (name + slug), so a focused
                  bottom-sheet beats a full-screen settings detour. The
                  switcher closes first (via its own onOpenChange) so the
                  create sheet appears in a clean stack. "Invite members"
                  still routes to settings since that surface owns the
                  actual invite-link / member-list UI. */
-              onCreateWorkspace={() => {
-                setMobileCreateWorkspaceOpen(true);
-              }}
-              onInviteMembers={() => {
-                void navigate({
-                  to: '/$workspaceName/settings/account',
-                  params: { workspaceName: workspaceSlug },
-                });
-              }}
-              labels={{
-                title: t('organization.switchWorkspace', '切换工作空间'),
-                workspacesHeading: t('organization.workspaces', 'Workspaces'),
-                createWorkspace: t('organization.createNew', 'Create Workspace'),
-                inviteMembers: t('organization.inviteMembers', 'Invite members'),
-              }}
-            />
-            <MobileCreateWorkspaceSheet
-              open={mobileCreateWorkspaceOpen}
-              onOpenChange={setMobileCreateWorkspaceOpen}
-              onCreated={(createdSlug) => {
-                void navigate({
-                  to: '/$workspaceName/chat',
-                  params: { workspaceName: createdSlug },
-                });
-              }}
-            />
-          </>
+                onCreateWorkspace={() => {
+                  setMobileCreateWorkspaceOpen(true);
+                }}
+                onInviteMembers={() => {
+                  void navigate({
+                    to: '/$workspaceName/settings/account',
+                    params: { workspaceName: workspaceSlug },
+                  });
+                }}
+                labels={{
+                  title: t('organization.switchWorkspace', '切换工作空间'),
+                  workspacesHeading: t('organization.workspaces', 'Workspaces'),
+                  createWorkspace: t('organization.createNew', 'Create Workspace'),
+                  inviteMembers: t('organization.inviteMembers', 'Invite members'),
+                }}
+              />
+            ) : null}
+            {openedMobileCreateWorkspaceSheet.current ? (
+              <MobileCreateWorkspaceSheet
+                open={mobileCreateWorkspaceOpen}
+                onOpenChange={setMobileCreateWorkspaceOpen}
+                onCreated={(createdSlug) => {
+                  void navigate({
+                    to: '/$workspaceName/chat',
+                    params: { workspaceName: createdSlug },
+                  });
+                }}
+              />
+            ) : null}
+          </Suspense>
         ) : null}
         {mobileNewChatSheetNode}
-        <AddLocalProjectDialogContainer
-          open={addProjectOpen}
-          onOpenChange={handleAddProjectOpenChange}
-          initialMachineId={addProjectInitialMachineId}
-          onAdded={handleLocalProjectAdded}
-          onLocated={handleLocalProjectAdded}
-        />
+        {addProjectOpen ? (
+          <Suspense fallback={null}>
+            <AddLocalProjectDialogContainer
+              open={addProjectOpen}
+              onOpenChange={handleAddProjectOpenChange}
+              initialMachineId={addProjectInitialMachineId}
+              onAdded={handleLocalProjectAdded}
+              onLocated={handleLocalProjectAdded}
+            />
+          </Suspense>
+        ) : null}
       </>
     );
   }
@@ -6710,100 +6784,107 @@ function WorkspaceChatLanding({
         className="hidden"
         onChange={handleAttachmentInputChange}
       />
-      <ChatLandingView
-        tone={tone}
-        isMobile={isMobile}
-        navRootRef={keyboardNavRef}
-        mentionSource={mentionSource}
-        availableCommands={availableCommands}
-        skillAgent={skillAgent}
-        title={title}
-        promptValue={prompt}
-        onPromptChange={setPrompt}
-        onPromptKeyDown={handlePromptKeyDown}
-        onPromptPaste={handlePromptPaste}
-        onImageDrop={handleImageDrop}
-        promptPlaceholder={promptPlaceholder}
-        promptEnterKeyHint={promptEnterKeyHint}
-        promptRef={promptTextareaRef}
-        pastedTextDrafts={pastedTextDrafts}
-        onPastedTextDraftsChange={setPastedTextDrafts}
-        onMentionRangesChange={handleMentionRangesChange}
-        persistedMentions={persistedMentionRanges}
-        imageItems={imageItems}
-        attachmentAddDisabled={submitting || (!canAddMoreImages && !canAddMoreFiles)}
-        onAttachmentAddClick={handleOpenAttachmentPicker}
-        onImageRemove={handleRemoveImage}
-        onImageRetry={handleRetryImage}
-        fileItems={fileItems}
-        onFileRemove={handleRemoveFile}
-        onFileRetry={handleRetryFile}
-        mcp={mcpSelection.menu}
-        topSelector={<div className="w-full min-w-0">{topSelectorNode}</div>}
-        footerSelector={footerSelectorNode}
-        bottomBar={bottomBarNode}
-        onSessionSkill={availableSessionSkills.length === 0 ? undefined : handleSessionSkill}
-        availableSessionSkills={availableSessionSkills}
-        activeSessionSkill={activeSessionSkill}
-        composerNotice={composerNoticeNode}
-        composerStatusMessage={visibleComposerStatus?.message}
-        composerStatusTone={visibleComposerStatus?.tone}
-        submitDisabled={submitDisabled}
-        submissionPending={submitting}
-        onSubmit={() => {
-          void handleSubmit();
-        }}
-        submitLabel={t('chat.send')}
-        submittingLabel={t('chat.submitting')}
-        hintType={hintType}
-        noMachineVariant={isElectron ? 'daemon-starting' : 'download-client'}
-        hintDownloadClientMessage={t('chat.cliHint.downloadClient')}
-        hintDownloadClientLabel={t('chat.cliHint.downloadClientButton')}
-        hintDaemonStartingMessage={t('chat.cliHint.daemonStarting')}
-        hintReportBugLabel={t('chat.cliHint.reportBug')}
-        hintNoAgentConfigMessage={t('chat.cliHint.noAgentConfig')}
-        hintGoToSettingsLabel={t('chat.cliHint.goToSettings')}
-        hintDiscordMessage={t(
-          'chat.cliHint.discordMessage',
-          'Have questions? Join our Discord community for help.'
-        )}
-        hintDiscordLabel={t('chat.cliHint.discordLink', 'Discord')}
-        onDownloadClient={handleDownloadClient}
-        onReportBug={handleReportBug}
-        onGoToAgentSettings={handleGoToAgentSettings}
-        onOpenMobileDrawer={() => openMobileDrawer(true)}
-        leftSidebarExpandSlot={
-          !isMobile && isLeftSidebarCollapsed ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={() => setLeftSidebarCollapsed(false)}
-              aria-label={t('chat.leftSidebar.show', 'Show navigation sidebar')}
-              className="h-7 w-7 shrink-0 text-muted-foreground"
-            >
-              <PanelLeft className="h-4 w-4" />
-            </Button>
-          ) : null
-        }
-        resetKeys={[workspaceId, workspaceSlug, contextType, isMobile]}
-        errorLabels={{
-          somethingWentWrong: t('common.somethingWentWrong', 'Something went wrong'),
-          composerCrashed: t(
-            'chat.composerCrashed',
-            'The chat composer failed to render. Your draft is preserved below.'
-          ),
-          tryAgain: t('common.tryAgain', 'Try again'),
-          unavailable: t('common.unavailable', 'Unavailable'),
-        }}
-      />
-      <AddLocalProjectDialogContainer
-        open={addProjectOpen}
-        onOpenChange={handleAddProjectOpenChange}
-        initialMachineId={addProjectInitialMachineId}
-        onAdded={handleLocalProjectAdded}
-        onLocated={handleLocalProjectAdded}
-      />
+      <Suspense fallback={null}>
+        <ComposerCycleCommands {...composerCycleProps} />
+        <ChatLandingView
+          tone={tone}
+          isMobile={isMobile}
+          navRootRef={keyboardNavRef}
+          mentionSource={mentionSource}
+          availableCommands={availableCommands}
+          skillAgent={skillAgent}
+          title={title}
+          promptValue={prompt}
+          onPromptChange={setPrompt}
+          onPromptKeyDown={handlePromptKeyDown}
+          onPromptPaste={handlePromptPaste}
+          onImageDrop={handleImageDrop}
+          promptPlaceholder={promptPlaceholder}
+          promptEnterKeyHint={promptEnterKeyHint}
+          promptRef={promptTextareaRef}
+          pastedTextDrafts={pastedTextDrafts}
+          onPastedTextDraftsChange={setPastedTextDrafts}
+          onMentionRangesChange={handleMentionRangesChange}
+          persistedMentions={persistedMentionRanges}
+          imageItems={imageItems}
+          attachmentAddDisabled={submitting || (!canAddMoreImages && !canAddMoreFiles)}
+          onAttachmentAddClick={handleOpenAttachmentPicker}
+          onImageRemove={handleRemoveImage}
+          onImageRetry={handleRetryImage}
+          fileItems={fileItems}
+          onFileRemove={handleRemoveFile}
+          onFileRetry={handleRetryFile}
+          mcp={mcpSelection.menu}
+          topSelector={<div className="w-full min-w-0">{topSelectorNode}</div>}
+          footerSelector={footerSelectorNode}
+          bottomBar={bottomBarNode}
+          onSessionSkill={availableSessionSkills.length === 0 ? undefined : handleSessionSkill}
+          availableSessionSkills={availableSessionSkills}
+          activeSessionSkill={activeSessionSkill}
+          composerNotice={composerNoticeNode}
+          composerStatusMessage={visibleComposerStatus?.message}
+          composerStatusTone={visibleComposerStatus?.tone}
+          submitDisabled={submitDisabled}
+          submissionPending={submitting}
+          onSubmit={() => {
+            void handleSubmit();
+          }}
+          submitLabel={t('chat.send')}
+          submittingLabel={t('chat.submitting')}
+          hintType={hintType}
+          noMachineVariant={isElectron ? 'daemon-starting' : 'download-client'}
+          hintDownloadClientMessage={t('chat.cliHint.downloadClient')}
+          hintDownloadClientLabel={t('chat.cliHint.downloadClientButton')}
+          hintDaemonStartingMessage={t('chat.cliHint.daemonStarting')}
+          hintReportBugLabel={t('chat.cliHint.reportBug')}
+          hintNoAgentConfigMessage={t('chat.cliHint.noAgentConfig')}
+          hintGoToSettingsLabel={t('chat.cliHint.goToSettings')}
+          hintDiscordMessage={t(
+            'chat.cliHint.discordMessage',
+            'Have questions? Join our Discord community for help.'
+          )}
+          hintDiscordLabel={t('chat.cliHint.discordLink', 'Discord')}
+          onDownloadClient={handleDownloadClient}
+          onReportBug={handleReportBug}
+          onGoToAgentSettings={handleGoToAgentSettings}
+          onOpenMobileDrawer={() => openMobileDrawer(true)}
+          leftSidebarExpandSlot={
+            !isMobile && isLeftSidebarCollapsed ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => setLeftSidebarCollapsed(false)}
+                aria-label={t('chat.leftSidebar.show', 'Show navigation sidebar')}
+                className="h-7 w-7 shrink-0 text-muted-foreground"
+              >
+                <PanelLeft className="h-4 w-4" />
+              </Button>
+            ) : null
+          }
+          resetKeys={[workspaceId, workspaceSlug, contextType, isMobile]}
+          errorLabels={{
+            somethingWentWrong: t('common.somethingWentWrong', 'Something went wrong'),
+            composerCrashed: t(
+              'chat.composerCrashed',
+              'The chat composer failed to render. Your draft is preserved below.'
+            ),
+            tryAgain: t('common.tryAgain', 'Try again'),
+            unavailable: t('common.unavailable', 'Unavailable'),
+          }}
+        />
+      </Suspense>
+      {addProjectOpen ? (
+        <Suspense fallback={null}>
+          <AddLocalProjectDialogContainer
+            open={addProjectOpen}
+            onOpenChange={handleAddProjectOpenChange}
+            initialMachineId={addProjectInitialMachineId}
+            onAdded={handleLocalProjectAdded}
+            onLocated={handleLocalProjectAdded}
+          />
+        </Suspense>
+      ) : null}
       {managedMachineEnrollment ? (
         <MachinePairingDialog
           open={machinePairingDialogOpen}
@@ -6824,14 +6905,18 @@ function WorkspaceChatLanding({
           onConfigureAgents={() => openSettings('agents')}
         />
       ) : null}
-      <AgentRoleEditorDialog
-        editor={agentRoleEditor}
-        accessibleRoles={workspaceAgentRoles}
-        onChange={setAgentRoleEditor}
-        onClose={() => setAgentRoleEditor(null)}
-        onSaved={handleAgentRoleSaved}
-        source="chat_landing"
-      />
+      {agentRoleEditor ? (
+        <Suspense fallback={null}>
+          <AgentRoleEditorDialog
+            editor={agentRoleEditor}
+            accessibleRoles={workspaceAgentRoles}
+            onChange={setAgentRoleEditor}
+            onClose={() => setAgentRoleEditor(null)}
+            onSaved={handleAgentRoleSaved}
+            source="chat_landing"
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }
