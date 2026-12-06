@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import type { BrainTask } from '../jiangong/brain-tasks';
-import { timeOf } from '../jiangong/brain-tasks';
+import type { BrainLaneCounts } from '../jiangong/brain-tasks';
+import { sortBrainNeedsYou, timeOf } from '../jiangong/brain-tasks';
 import { isShelvedFailure } from '../jiangong/wf-card-activity';
 import type { RadarHomeCard, RadarSync } from './mobile-radar-cards';
 import { RadarHomeList } from './mobile-radar-list';
@@ -34,7 +34,18 @@ export type HomeGlanceRow = {
   title: string;
 };
 
-export type HomeGlanceModel = { kind: 'clear' } | { kind: 'rows'; rows: HomeGlanceRow[] };
+/** 首页「要你处理」逐行列出的一件事：标题、期限、说明、成品在哪。 */
+export type HomeNeedsYouItem = {
+  id: string;
+  title: string;
+  deadline?: string;
+  note?: string;
+  product?: string;
+};
+
+export type HomeGlanceModel =
+  | { kind: 'clear' }
+  | { kind: 'rows'; rows: HomeGlanceRow[]; needsYouItems: HomeNeedsYouItem[] };
 
 type GlanceEntry = { title: string; updatedAtMs: number; rank: number };
 
@@ -89,14 +100,19 @@ function currentCards(
   );
 }
 
-/** 要你定 / 在跑 / 没过+没验全。三项都是 0 时不排三行。 */
+/**
+ * 要你定 / 在跑 / 没过+没验全。三项都是 0 时不排三行。
+ * brain（主脑泳道计数）存在时：「要你定」「在跑」只算主脑台账里等长官 / 进行中的，
+ * 旧流程卡不再混进这两个数；「要你定」的每一件逐行列在 needsYouItems 里。
+ * brain 为 null（没台账、一条都没有、旧数据）时按旧逻辑混合显示。
+ */
 export function buildHomeGlance({
-  brainTasks,
+  brain,
   cards,
   nowMs,
   pausedProjects = [],
 }: {
-  brainTasks: readonly BrainTask[];
+  brain: BrainLaneCounts | null;
   cards: readonly HomeGlanceCard[];
   nowMs: number;
   pausedProjects?: readonly string[];
@@ -104,11 +120,13 @@ export function buildHomeGlance({
   const decide: GlanceEntry[] = [];
   const run: GlanceEntry[] = [];
   const miss: GlanceEntry[] = [];
-  for (const task of brainTasks) {
-    const updatedAtMs = timeOf(task.updatedAt);
-    const entry = { title: task.title, updatedAtMs, rank: 0 };
-    if (task.status === '等长官') decide.push(entry);
-    else if (task.status === '进行中' && isFresh(updatedAtMs, nowMs)) run.push(entry);
+  if (brain) {
+    for (const task of brain.needsYou) {
+      decide.push({ title: task.title, updatedAtMs: timeOf(task.updatedAt), rank: 0 });
+    }
+    for (const task of brain.running) {
+      run.push({ title: task.title, updatedAtMs: timeOf(task.updatedAt), rank: 0 });
+    }
   }
   for (const card of currentCards(cards, pausedProjects)) {
     const entry = { title: card.title, updatedAtMs: card.updatedAtMs ?? 0, rank: 0 };
@@ -117,11 +135,11 @@ export function buildHomeGlance({
     const waiting = card.tone === 'wait';
     if (!waiting && !isFresh(entry.updatedAtMs, nowMs)) continue;
     if (card.running || card.tone === 'run') {
-      run.push(entry);
+      if (!brain) run.push(entry);
       continue;
     }
     if (waiting) {
-      decide.push(entry);
+      if (!brain) decide.push(entry);
       continue;
     }
     if (card.tone === 'bad') {
@@ -140,6 +158,15 @@ export function buildHomeGlance({
       { id: 'run', count: run.length, title: headline(run) },
       { id: 'miss', count: miss.length, title: headline(miss) },
     ],
+    needsYouItems: brain
+      ? sortBrainNeedsYou(brain.needsYou, new Date(nowMs)).map((task) => ({
+          id: task.id,
+          title: task.title,
+          deadline: task.deadline,
+          note: task.note,
+          product: task.product,
+        }))
+      : [],
   };
 }
 
@@ -173,6 +200,32 @@ export function MobileHomeGlance({
           {row.title ? <span data-home-glance-title>{row.title}</span> : null}
         </button>
       ))}
+      {model.needsYouItems.length ? (
+        <div data-needs-you-list>
+          {model.needsYouItems.map((item) => (
+            <div key={item.id} data-needs-you-item={item.id}>
+              <div className="mobile-needs-you-head">
+                <span data-needs-you-title className="mobile-needs-you-title">{item.title}</span>
+                {item.deadline ? (
+                  <span data-needs-you-deadline className="mobile-needs-you-deadline">
+                    期限 {item.deadline}
+                  </span>
+                ) : null}
+              </div>
+              {item.note ? (
+                <p data-needs-you-note className="mobile-needs-you-note">
+                  {item.note}
+                </p>
+              ) : null}
+              {item.product ? (
+                <p data-needs-you-product className="mobile-needs-you-product">
+                  {t('mobile.home.glance.productAt', '成品在哪：{{where}}', { where: item.product })}
+                </p>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -203,6 +256,9 @@ export function MobileHomeFeed({
         cards={cards}
         now={now}
         sync={sync}
+        needsYouCount={
+          glance.kind === 'rows' ? glance.rows.find((row) => row.id === 'decide')?.count ?? 0 : 0
+        }
         onOpen={onOpenCard}
         onHandToBrain={onHandToBrain}
       />

@@ -1,5 +1,6 @@
-import { TalkToOwnerButton } from '../jiangong/talk-to-owner';
 import { useState, type ReactNode } from 'react';
+import { PanelLeft } from 'lucide-react';
+import { TalkToOwnerButton } from '../jiangong/talk-to-owner';
 import { latestWfCards } from './latest-wf-cards';
 
 export type MobileJiangongTone = 'run' | 'wait' | 'warn' | 'bad' | 'ok' | 'off';
@@ -143,6 +144,7 @@ export function MobileJiangongScreen({
   nowMs,
   onBack,
   onOpen,
+  onOpenDrawer,
 }: {
   cards: readonly MobileJiangongCard[];
   projectTabs?: ReactNode;
@@ -157,6 +159,8 @@ export function MobileJiangongScreen({
   nowMs?: number;
   onBack: () => void;
   onOpen: (sessionId: string) => void;
+  /** 打开侧栏抽屉。不传就不显示触发按钮。 */
+  onOpenDrawer?: () => void;
 }) {
   const clock = nowMs ?? Date.now();
   const [picked, setPicked] = useState<FilterMode | null>(null);
@@ -173,6 +177,16 @@ export function MobileJiangongScreen({
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden bg-background text-foreground">
       <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border/50 px-2">
+        {onOpenDrawer ? (
+          <button
+            type="button"
+            aria-label="打开侧栏"
+            onClick={onOpenDrawer}
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl"
+          >
+            <PanelLeft className="h-5 w-5" aria-hidden="true" />
+          </button>
+        ) : null}
         <button
           type="button"
           aria-label="返回"

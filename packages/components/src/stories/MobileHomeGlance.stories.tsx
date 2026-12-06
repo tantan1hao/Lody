@@ -8,15 +8,26 @@ const now = Date.parse('2026-12-03T12:05:00.000Z');
 const hour = 60 * 60 * 1000;
 
 const rows = buildHomeGlance({
-  brainTasks: [
-    {
-      id: 'decide',
-      title: '需要你拍板的发布日期',
-      status: '等长官',
-      updatedAt: '2026-12-03T12:00:00.000Z',
-    },
-    { id: 'run', title: '首页空态', status: '进行中', updatedAt: '2026-12-03T11:00:00.000Z' },
-  ],
+  brain: {
+    needsYou: [
+      {
+        id: 'decide',
+        title: '需要你拍板的发布日期',
+        status: '等长官',
+        updatedAt: '2026-12-03T12:00:00.000Z',
+        deadline: '12-03 16:00',
+        note: '回 是 或 否',
+        product: '/scratch/report.html',
+      },
+      {
+        id: 'decide2',
+        title: '另一件要定',
+        status: '等长官',
+        updatedAt: '2026-12-03T10:00:00.000Z',
+      },
+    ],
+    running: [{ id: 'run', title: '首页空态', status: '进行中', updatedAt: '2026-12-03T11:00:00.000Z' }],
+  },
   cards: [
     { tone: 'bad', title: '登录回归没过', updatedAtMs: Date.parse('2026-12-03T07:00:00.000Z') },
     { tone: 'warn', title: '截图没验全', updatedAtMs: Date.parse('2026-12-03T11:30:00.000Z') },

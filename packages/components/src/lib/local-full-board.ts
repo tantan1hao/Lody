@@ -26,6 +26,12 @@ type LocalBoardFile = {
     runs?: unknown;
     seedSessions?: boolean;
   };
+  /**
+   * 主脑台账（机器信息 brainTasks 键的合成数据），本地手机验收用；和
+   * wfBoard 一起从 /.well-known/lody-board.json 读进来，写到 local-full
+   * 机器上。缺省时不写这个键，界面按旧逻辑走。
+   */
+  brainTasks?: unknown;
 };
 
 export const localFullCcRulingsAtom = atom<Readonly<Record<string, string | null>>>({});
@@ -41,9 +47,10 @@ declare global {
 }
 
 let loadedBoard: LocalWfBoard | null = null;
-let boardRequest: Promise<LocalWfBoard | null> | undefined;
+let loadedBrainTasks: unknown;
+let boardRequest: Promise<LocalBoardFile | null> | undefined;
 
-function readLocalBoard(): Promise<LocalWfBoard | null> {
+function readLocalBoardFile(): Promise<LocalBoardFile | null> {
   if (boardRequest) return boardRequest;
   const startupBoard = globalThis.__lodyStartupBoard;
   globalThis.__lodyStartupBoard = undefined;
@@ -54,8 +61,8 @@ function readLocalBoard(): Promise<LocalWfBoard | null> {
     )
   )
     .then((value: unknown) => {
-      const board = (value as LocalBoardFile | null)?.wfBoard;
-      return board && typeof board === 'object' ? board : null;
+      const file = value as LocalBoardFile | null;
+      return file && typeof file === 'object' ? file : null;
     })
     .catch(() => null)
     .finally(() => {
@@ -94,21 +101,29 @@ function materializeBoard(board: LocalWfBoard): LocalWfBoard {
 
 function applyLocalFullBoard(
   wfBoard: LocalWfBoard,
+  brainTasks: unknown,
   userId: string | null,
   setMachines: (update: (prev: Record<string, MachineMeta>) => Record<string, MachineMeta>) => void,
   setSessions: (update: (prev: Record<string, SessionMeta>) => Record<string, SessionMeta>) => void
 ): void {
   setMachines((prev) => {
-    if (machineHasBoard(prev)) return prev;
+    const roomId = getMachineRoomId(LOCAL_FULL_MACHINE_ID);
+    if (machineHasBoard(prev)) {
+      // 机器行已经在了（同一会话里早先发过）：合成 brainTasks 变了才单独补这个键。
+      const current = prev[roomId] as (MachineMeta & { brainTasks?: unknown }) | undefined;
+      if (brainTasks === undefined || current?.brainTasks === brainTasks) return prev;
+      return { ...prev, [roomId]: { ...current, brainTasks } as MachineMeta };
+    }
     return {
       ...prev,
-      [getMachineRoomId(LOCAL_FULL_MACHINE_ID)]: {
+      [roomId]: {
         id: LOCAL_FULL_MACHINE_ID,
         name: 'Local',
         cliVersion: '0.0.0',
         os: 'local',
         sessions: [],
         wfBoard,
+        ...(brainTasks !== undefined ? { brainTasks } : {}),
       } as MachineMeta,
     };
   });
@@ -176,15 +191,16 @@ export function useLocalFullBoard(): void {
     const materialized = materializeBoard(board);
     const rulings = materialized.ccRulings;
     if (rulings && typeof rulings === 'object' && !Array.isArray(rulings)) setRulings(rulings);
-    applyLocalFullBoard(materialized, userId, setMachines, setSessions);
+    applyLocalFullBoard(materialized, loadedBrainTasks, userId, setMachines, setSessions);
   };
 
   useEffect(() => {
     let cancelled = false;
-    void readLocalBoard()
-      .then((board) => {
-        if (cancelled || !board) return;
-        loadedBoard = materializeBoard(board);
+    void readLocalBoardFile()
+      .then((file) => {
+        if (cancelled || !file) return;
+        loadedBoard = materializeBoard(file.wfBoard ?? {});
+        loadedBrainTasks = file.brainTasks;
         publish(loadedBoard);
       })
       .catch(() => undefined);

@@ -539,7 +539,11 @@ export function MobileSidebarDrawer({
 
       <div
         className={cn(
-          'pointer-events-none absolute inset-0 z-40 overflow-hidden',
+          /* z-50: the drawer is app-level modal chrome and must paint above
+             page-level fixed chrome — the home dashboard's z-40 command bar
+             otherwise sits over the drawer's footer (same z, later in DOM)
+             and blocks its archive icon on phones. */
+          'pointer-events-none absolute inset-0 z-50 overflow-hidden',
           isInteractive ? 'pointer-events-auto visible' : isPresent ? 'visible' : 'hidden'
         )}
         data-sidebar-drawer-closed={isPresent ? undefined : ''}
