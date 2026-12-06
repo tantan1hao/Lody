@@ -81,8 +81,13 @@ export function brainReceipt(raw: unknown, sentAt: number, now: number): BrainRe
   return { state: now >= sentAt + BRAIN_RECEIPT_TIMEOUT ? 'timeout' : 'pending' };
 }
 
-export function recentBrainCommands(meta: Record<string, unknown> | undefined, task: string) {
-  const commands = [];
+export type RecentBrainCommand = { id: string; text: string; at: number };
+
+export function recentBrainCommands(
+  meta: Record<string, unknown> | undefined,
+  task: string
+): RecentBrainCommand[] {
+  const commands: RecentBrainCommand[] = [];
   for (const [key, raw] of Object.entries(meta ?? {})) {
     if (!key.startsWith(BRAIN_COMMAND_PREFIX)) continue;
     const command = jsonRecord(raw);
