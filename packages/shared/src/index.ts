@@ -124,6 +124,7 @@ export * from './live-activity-summary';
 export * from './live-activity-permission-action';
 export * from './convex-site-url';
 export * from './terminal-protocol';
+export * from './wf-sidebar-projection';
 export type { WebSocketMessage } from './message';
 
 export const LORO_STREAMS_BUCKET_ID = 'lody';
