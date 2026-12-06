@@ -7,10 +7,16 @@ import { useVisibleMachineMetas } from '@/hooks/use-visible-machine-metas';
 import { useStableNow } from '@/hooks/use-stable-now';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from '../jiangong/board-freshness';
 import { pickBrainTasks } from '../jiangong/brain-tasks';
-import { useJiangong, type CardItem, type ProjectGroup } from '../jiangong/jiangong-view';
+import {
+  getJiangongCheckpoint,
+  useJiangong,
+  type CardItem,
+  type ProjectGroup,
+} from '../jiangong/jiangong-view';
 import { mobileGreeting, shanghaiHour } from './mobile-patch-1202';
 import { pickRadarHome, type RadarHomeCard } from './mobile-radar-cards';
 import { buildHomeGlance, MobileHomeFeed, type HomeGlanceCard } from './mobile-home-glance';
+import { useHomeCheckpoint } from './use-home-checkpoint';
 
 function glanceCards(groups: readonly ProjectGroup[]): HomeGlanceCard[] {
   const out: HomeGlanceCard[] = [];
@@ -65,6 +71,20 @@ export function MobileHomeDashboard({
       }),
     [projectGroups, holds, machineMeta, now]
   );
+  const checkpoint = useHomeCheckpoint(syncing);
+  const preview = useMemo(() => {
+    if (!checkpoint?.length) return;
+    const { projectGroups, holds } = getJiangongCheckpoint(checkpoint);
+    return {
+      radar: pickRadarHome(checkpoint, now),
+      glance: buildHomeGlance({
+        brainTasks: pickBrainTasks(checkpoint)?.tasks ?? [],
+        cards: glanceCards(projectGroups),
+        nowMs: now,
+        pausedProjects: holds.map((hold) => hold.project),
+      }),
+    };
+  }, [checkpoint, now]);
   const greeting = mobileGreeting(shanghaiHour(new Date(now)));
   const openCard = (card: RadarHomeCard) => {
     if (!card.url || typeof window === 'undefined') return;
@@ -86,7 +106,7 @@ export function MobileHomeDashboard({
       <h1 className="mobile-action-greeting text-[30px] font-semibold leading-tight tracking-tight">
         {greeting.title}
       </h1>
-      {syncing || isLoading ? (
+      {isLoading || (syncing && !preview) ? (
         <div data-home-feed>
           <p className="mobile-action-empty mobile-radar-empty">
             <BoardSyncingText />
@@ -99,14 +119,22 @@ export function MobileHomeDashboard({
         </div>
       ) : (
         <MobileHomeFeed
-          cards={radar.cards}
+          cards={(preview?.radar ?? radar).cards}
           now={now}
-          sync={radar.sync}
-          glance={glance}
+          sync={(preview?.radar ?? radar).sync}
+          glance={preview?.glance ?? glance}
           onOpenCard={openCard}
           onHandToBrain={onHandToBrain}
           onOpenGlance={openJiangong}
-          glanceStatus={<BoardFreshness machines={Object.values(machineMeta)} now={now} />}
+          glanceStatus={
+            <>
+              {syncing && <BoardSyncingText />}
+              <BoardFreshness
+                machines={preview ? (checkpoint ?? []) : Object.values(machineMeta)}
+                now={now}
+              />
+            </>
+          }
         />
       )}
     </section>

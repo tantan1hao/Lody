@@ -19,6 +19,7 @@ import {
   rendererBundleAliases,
 } from '../../packages/components/vite-renderer-bundle-aliases';
 import { defineBuildInfo, getBuildInfo } from '../../packages/components/vite-build-info';
+import { DOWNLOAD_RETRY_KEY } from './src/lib/boot-download-retry-key';
 
 const buildInfo = getBuildInfo();
 
@@ -102,10 +103,32 @@ function webBootAssets(): Plugin {
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');
       // The production watchdog must run even when no external asset can load.
-      const code = entry.code
-        .replace(/import\((['"])\.\/([^'"]+)\1\)/g, 'import("/assets/$2")')
+      const entryUrl = JSON.stringify('/' + app.fileName);
+      const startupCode = entry.code.replace(
+        /import\((['"])\.\/([^'"]+)\1\)/g,
+        `(lodyEntryRetry ? import(${entryUrl}+lodyEntryRetry) : import(${entryUrl}))`
+      );
+      // After a normal reload failed, bypass WebKit's cached failure. Keep the
+      // modulepreload and import URLs identical so they share the successful fetch.
+      const retrySuffix =
+        `const lodyEntryRetry=(()=>{try{return Number(sessionStorage.getItem(${JSON.stringify(DOWNLOAD_RETRY_KEY)}))>1?` +
+        '"?lody-retry=2":""}catch{return ""}})();';
+      // Lazy chunks can import shared exports from the main chunk. Map those
+      // imports to the same retry URL before starting the module graph.
+      const entryImportMap = JSON.stringify({
+        imports: { ['/' + app.fileName]: '/' + app.fileName + '?lody-retry=2' },
+      });
+      const installEntryImportMap =
+        'if(lodyEntryRetry){const map=document.createElement("script");map.type="importmap";' +
+        `map.textContent=${JSON.stringify(entryImportMap)};document.head.append(map);}`;
+      const code = (retrySuffix + installEntryImportMap + startupCode)
+        .replaceAll(
+          JSON.stringify(app.fileName),
+          `(${JSON.stringify(app.fileName)}+lodyEntryRetry)`
+        )
         .replace(/<\/script/gi, '<\\/script');
       const hash = createHash('sha256').update(code).digest('base64');
+      const importMapHash = createHash('sha256').update(entryImportMap).digest('base64');
       const script = /<script type="module"[^>]*src="[^"]+"[^>]*><\/script>/;
       if (!script.test(html)) throw new Error('Missing Web boot script tag');
       await writeFile(
@@ -117,7 +140,10 @@ function webBootAssets(): Plugin {
             '</head>',
             () => `    <template id="boot-assets">\n    ${preloads}\n    </template>\n  </head>`
           )
-          .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`)
+          .replace(
+            "'wasm-unsafe-eval'",
+            `'wasm-unsafe-eval' 'sha256-${hash}' 'sha256-${importMapHash}'`
+          )
       );
       await Promise.all(
         Object.entries(bundle)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import {
   assertColdStartSessionSubscription,
   measureColdStartFixture,
 } from './cold-start-session-browser.mjs';
+import { assertPartialEntryRecovery, webKitExecutable } from './cold-start-webkit-browser.mjs';
 
 const dist = process.env.LODY_COLD_START_DIST ?? fileURLToPath(new URL('./dist', import.meta.url));
 const html = await readFile(resolve(dist, 'index.html'), 'utf8');
@@ -127,6 +129,72 @@ test('cold phone home fits the time, transfer and request budgets before opening
     'board, entry and both WASM downloads must overlap'
   );
 });
+
+test('cold phone home shows checkpoint cards while a multi-megabyte meta tail is still syncing', async (t) => {
+  const scratch = process.env.FLOW_SCRATCH;
+  const { code, result } = await measureColdStartFixture({
+    dist,
+    largeMetaTail: true,
+    screenshot: scratch && resolve(scratch, 'cold-home-meta-tail.png'),
+  });
+  if (scratch) {
+    await writeFile(
+      resolve(scratch, 'home-meta-tail-budget.json'),
+      JSON.stringify(result, null, 2)
+    );
+  }
+  t.diagnostic(
+    JSON.stringify({
+      home: result.home,
+      homeContentMs: result.homeContentMs,
+      meta: result.transfers.filter(({ path }) => decodeURIComponent(path).includes(':meta')),
+    })
+  );
+  assert.equal(code, 0, 'checkpoint cards must fit the existing cold startup budgets');
+  assert.equal(result.home, 'task-rows');
+  assert.ok(
+    result.transfers.some(
+      ({ path, endMs }) =>
+        /^\/ds\/lody\/lw_local:meta(?:\/bootstrap)?$/.test(decodeURIComponent(path)) &&
+        endMs === undefined
+    ),
+    'the tail must still be downloading when checkpoint cards appear'
+  );
+});
+
+test('the entry retry bypasses a URL that stays unusable after a mid-download reset', async (t) => {
+  const scratch = process.env.FLOW_SCRATCH;
+  t.diagnostic(
+    JSON.stringify(
+      await assertPartialEntryRecovery({
+        dist,
+        log: scratch && resolve(scratch, 'cached-entry-rst.jsonl'),
+        emulateCachedFailure: true,
+      })
+    )
+  );
+});
+
+test(
+  'WebKit reaches home after an entry download is reset midway',
+  {
+    skip:
+      !existsSync(webKitExecutable) && process.env.LODY_REQUIRE_WEBKIT !== '1'
+        ? 'Playwright WebKit is not installed'
+        : false,
+  },
+  async (t) => {
+    const scratch = process.env.FLOW_SCRATCH;
+    t.diagnostic(
+      JSON.stringify(
+        await assertPartialEntryRecovery({
+          dist,
+          log: scratch && resolve(scratch, 'webkit-entry-rst.jsonl'),
+        })
+      )
+    );
+  }
+);
 
 test('inline watchdog allows 60 seconds of progress and fails after 20 seconds idle', async (t) => {
   const wasmAssets = bootAssets.filter((url) => url.endsWith('.wasm'));

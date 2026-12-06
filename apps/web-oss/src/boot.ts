@@ -1,7 +1,8 @@
 import { renderBootFailure } from '../../../packages/components/src/lib/boot-failure';
+import { preloadHomeCheckpoint } from '../../../packages/components/src/lib/home-checkpoint-request';
+import { DOWNLOAD_RETRY_KEY } from './lib/boot-download-retry-key';
 
 const TIMEOUT_MS = 20_000;
-const DOWNLOAD_RETRY_KEY = 'lody:boot-download-retries';
 const DOWNLOAD_RETRY_DELAYS_MS = [350, 1000];
 
 function reserveDownloadRetry(): number | undefined {
@@ -152,7 +153,7 @@ async function boot(root: HTMLElement): Promise<void> {
     stopped = true;
     window.clearTimeout(timer);
     abort.abort();
-    // Safari can retain a failed module load for this document.
+    // Reload the module graph. The inline bootstrap gives the entry a fresh URL.
     location.reload();
   }
 
@@ -179,6 +180,7 @@ async function boot(root: HTMLElement): Promise<void> {
     startup.stage = 'download';
     progress();
     if (location.pathname === '/' || location.pathname.endsWith('/chat')) {
+      preloadHomeCheckpoint(abort.signal);
       globalThis.__lodyStartupBoard = fetch('/.well-known/lody-board.json', {
         cache: 'no-store',
         signal: abort.signal,

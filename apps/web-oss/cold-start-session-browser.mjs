@@ -81,7 +81,10 @@ async function startFixture({ dist, board }) {
   }
 }
 
-async function seedStreams(origin) {
+const metaStreamPath = `/ds/lody/${encodeURIComponent(workspaceId + ':meta')}`;
+const metaTailBytes = 3_400_000;
+
+async function seedStreams(origin, largeMetaTail) {
   // Resolve from components so the fixture and the production renderer use the same
   // versions. The CommonJS transport cannot load its ESM-only Streams dependency.
   const importRepo = (name) =>
@@ -91,7 +94,21 @@ async function seedStreams(origin) {
     importRepo('loro-repo/transport/streams'),
   ]);
   const { LoroList, LoroMap, LoroText } = require('loro-crdt');
-  const repo = await LoroRepo.create({});
+  let metaSnapshot;
+  const repo = await LoroRepo.create(
+    largeMetaTail
+      ? {
+          metaPersistDebounceMs: 60_000,
+          storageAdapter: {
+            async loadMeta() {},
+            async loadDoc() {},
+            async save(payload) {
+              if (payload.type === 'meta-snapshot') metaSnapshot = payload.snapshot;
+            },
+          },
+        }
+      : {}
+  );
   try {
     await repo.addTransport(
       'streams',
@@ -154,6 +171,25 @@ async function seedStreams(origin) {
     }
     const report = await repo.sync({ scope: 'full', docIds });
     assert.ok(report.ok, 'synthetic metadata and history must be published to Streams');
+    if (largeMetaTail) {
+      await repo.persistMetaNow();
+      assert.ok(metaSnapshot?.length, 'the repository must export a checkpoint');
+      const metaUrl = origin + metaStreamPath;
+      const head = await fetch(metaUrl, { method: 'HEAD' });
+      const offset = head.headers.get('Stream-Next-Offset');
+      assert.ok(head.ok && offset);
+      const snapshot = await fetch(`${metaUrl}/snapshot/${encodeURIComponent(offset)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: metaSnapshot,
+      });
+      assert.ok(snapshot.ok, `checkpoint upload returned ${snapshot.status}`);
+
+      await repo.upsertDocMeta('cold-start-tail-fixture', { payload: 'x'.repeat(metaTailBytes) });
+      assert.ok((await repo.sync({ scope: 'meta' })).ok, 'the tail must be published to Streams');
+      const tail = await fetch(`${metaUrl}?offset=${offset}`);
+      assert.ok(tail.ok && (await tail.arrayBuffer()).byteLength >= metaTailBytes);
+    }
   } finally {
     await repo.destroy();
   }
@@ -164,7 +200,7 @@ function getSessionStreamId(url) {
   return /^\/ds\/lody\/([^/]+:s:[^/]+)(?:\/|$)/.exec(path)?.[1];
 }
 
-export async function withColdStartFixture({ dist }, drive) {
+export async function withColdStartFixture({ dist, largeMetaTail = false }, drive) {
   const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
   try {
     // An empty board disables the dev entry's local fallback session. The rows
@@ -173,7 +209,7 @@ export async function withColdStartFixture({ dist }, drive) {
     await writeFile(board, '{}');
     const fixture = await startFixture({ dist, board });
     try {
-      await seedStreams(fixture.origin);
+      await seedStreams(fixture.origin, largeMetaTail);
       return await drive(fixture.origin);
     } finally {
       await fixture.stop();
@@ -290,8 +326,8 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
   });
 }
 
-export async function measureColdStartFixture({ dist, screenshot }) {
-  return withColdStartFixture({ dist }, async (origin) => {
+export async function measureColdStartFixture({ dist, screenshot, largeMetaTail }) {
+  return withColdStartFixture({ dist, largeMetaTail }, async (origin) => {
     const child = spawn(
       process.execPath,
       [fileURLToPath(new URL('./scripts/cold-start-check.mjs', import.meta.url)), origin],
