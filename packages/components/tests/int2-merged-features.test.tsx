@@ -93,11 +93,14 @@ it('shows the Chinese data saver banner after three slow HTTP probes', async () 
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const store = createStore();
+  const originalObserver = globalThis.PerformanceObserver;
   try {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing local HTTP port');
     store.set(lodyConnectionProbeUrlAtom, `http://127.0.0.1:${address.port}/probe`);
     store.set(lodyControlConnectionStateAtom, 'online');
+    // Node’s observer reports real HTTP timing, outside this test’s fake clock.
+    vi.stubGlobal('PerformanceObserver', undefined);
     vi.useFakeTimers({ toFake: ['performance'] });
     let pending = once(server, 'request');
     await mount(
@@ -117,6 +120,7 @@ it('shows the Chinese data saver banner after three slow HTTP probes', async () 
     expect(container.querySelector('[role="status"]')?.textContent).toBe('网慢，已切省流');
   } finally {
     await act(() => store.set(lodyConnectionProbeUrlAtom, null));
+    vi.stubGlobal('PerformanceObserver', originalObserver);
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

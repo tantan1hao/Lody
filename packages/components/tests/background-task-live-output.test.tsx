@@ -188,6 +188,8 @@ it('keeps the current Bash output until the ten-second data saver poll', async (
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing local HTTP port');
 
+    // Node’s observer reports real HTTP timing, outside this test’s fake clock.
+    vi.stubGlobal('PerformanceObserver', undefined);
     vi.useFakeTimers({ toFake: ['performance'] });
     const store = createStore();
     store.set(lodyControlConnectionStateAtom, 'online');
@@ -217,6 +219,7 @@ it('keeps the current Bash output until the ten-second data saver poll', async (
     await advancePoll(1);
     expect(terminalOutput()).toContain('fixture advanced on slow network');
   } finally {
+    vi.unstubAllGlobals();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
