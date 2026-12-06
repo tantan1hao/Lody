@@ -2001,7 +2001,8 @@ const SessionDetail = ({
             title: draftTitle || undefined,
             titleSource: draftTitle ? 'draft' : undefined,
           },
-          pendingHistoryEntry
+          pendingHistoryEntry,
+          { fromComposer: true }
         );
         // Marks the first message read for the sender and bubbles activity to
         // the parent session, matching the ordinary send path. The child's own

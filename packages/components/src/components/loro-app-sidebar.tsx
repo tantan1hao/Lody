@@ -135,9 +135,13 @@ import {
   type SidebarUpdatedBucketKey,
   type SidebarUpdatedItem,
 } from '@/components/sidebar-updated-session-list';
-import { groupSidebarWorthSeeing, sidebarWorkflowMetaAtom } from './sidebar-worth-seeing';
+import {
+  groupSidebarWorthSeeing,
+  hasSidebarUnread,
+  sidebarWorkflowMetaAtom,
+} from './sidebar-worth-seeing';
 import { localFullCcRulingsAtom } from '@/lib/local-full-board';
-import { brainLaneCounts, pickBrainTasks } from './jiangong/brain-tasks';
+import { brainLaneCounts, pickBrainTasks, timeOf, type BrainTask } from './jiangong/brain-tasks';
 import { SidebarBrainTaskSection } from './sidebar-brain-tasks';
 import { SidebarUpdateBanner } from '@/components/sidebar-update-banner';
 import { UpdateChangelogDialog } from '@/components/update-changelog-dialog';
@@ -1402,6 +1406,15 @@ export const LocalProjectItem = memo(function LocalProjectItem({
   );
 }, localProjectItemPropsEqual);
 
+function brainAttentionAt(task: BrainTask, session: SessionMeta): number {
+  return (
+    timeOf(task.updatedAt ?? task.startedAt) ||
+    session.awaitingUserSince ||
+    session.lastMessageAt ||
+    timeOf(session.createdAt)
+  );
+}
+
 export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   const store = useStore();
   const { t, i18n } = useTranslation();
@@ -1608,7 +1621,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     [setOrganizeMode]
   );
   const sessionSidebarCodeChangesOnly = useAtomValue(sessionSidebarCodeChangesOnlyAtom);
-  const { archiveSession, setSessionPinned, updateSessionTitle } = useSessionActions();
+  const { archiveSession, markSessionRead, setSessionPinned, updateSessionTitle } = useSessionActions();
   const { removeLocalProject, preflightLocalProjectRemoval, getRemoveLocalProjectImpact } =
     useRemoveLocalProject();
   const liveSessionStatusSessions = useMemo(
@@ -2167,6 +2180,12 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   // Build one complete, mode-independent row model first. Pinned sessions are
   // split from this model below so Workspace and Updated cannot accidentally
   // disagree about which sessions belong in the dedicated top section.
+  const workflowMeta = useAtomValue(sidebarWorkflowMetaAtom);
+  const sidebarSessionsById = useMemo(
+    () => new Map<string, SessionMeta>(sessions.map((session) => [session.id, session])),
+    [sessions]
+  );
+
   const allSidebarItems = useMemo<SidebarUpdatedItem[]>(() => {
     if (sessionsListLoading) return [];
 
@@ -2282,8 +2301,14 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       }
     }
 
-    return items;
+    return items.map((item) => {
+      const session = sidebarSessionsById.get(item.id);
+      if (!session || !workflowMeta.has(session.id)) return item;
+      return { ...item, hasUnreadMessages: hasSidebarUnread(session, { isWorkflowCard: true }) };
+    });
   }, [
+    sidebarSessionsById,
+    workflowMeta,
     chatSessions,
     childSessionsByParent,
     defaultSessionTitle,
@@ -3254,7 +3279,6 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
 
   const [otherWorkflowCollapsed, setOtherWorkflowCollapsed] = useState(true);
   const workflowNow = useStableNow(60_000);
-  const workflowMeta = useAtomValue(sidebarWorkflowMetaAtom);
   const localCcRulings = useAtomValue(localFullCcRulingsAtom);
   // 主脑台账和首页、监工页一样从机器信息缓存读（可见机器索引只收
   // ownerUserId 对得上的机器，会把 local-full 这类不带归属的机器挡在外面）。
@@ -3335,10 +3359,20 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
       label: sectionLabels[key],
       items: rows.flatMap((row): SidebarUpdatedItem[] => {
         const item = items.get(row.sessionId);
-        if (!item) return [];
+        const session = sidebarSessionsById.get(row.sessionId);
+        if (!item || !session) return [];
+        const attentionAt =
+          key === 'attention'
+            ? (session.awaitingUserSince ?? session.lastMessageAt ?? timeOf(session.createdAt))
+            : undefined;
         return [{
           ...item,
           title: row.title,
+          workflowAttentionAt: attentionAt,
+          hasUnreadMessages: hasSidebarUnread(session, {
+            isWorkflowCard: workflowMeta.has(session.id),
+            attentionAt,
+          }),
           sectionLabel: sectionLabels[key],
           workflowOwnerSessionId: row.ownerSessionId,
           workflowStatus: key === 'running'
@@ -3385,8 +3419,16 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     ];
   }, [
     allSidebarItems, localCcRulings, machineMetaMap, mainBrainSession?.id, organizeMode,
-    searchActive, sessions, t, visibleLocalProjectMap, workflowBrain, workflowMeta, workflowNow,
+    searchActive, sessions, sidebarSessionsById, t, visibleLocalProjectMap, workflowBrain, workflowMeta, workflowNow,
   ]);
+
+  const acknowledgeAttention = (id: string, attentionAt?: number) => {
+    const session = sidebarSessionsById.get(id);
+    if (!session || attentionAt === undefined || attentionAt <= (session.lastReadAt ?? 0)) return;
+    void markSessionRead(session.id, attentionAt).catch((error: unknown) => {
+      console.warn('Failed to mark sidebar attention as read', error);
+    });
+  };
 
   const showFullSessionGroups = useAtomValue(sidebarShowFullListAtom);
   const sidebarNavigationItems = useMemo(
@@ -3489,7 +3531,24 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
               group={section.key}
               tasks={section.tasks}
               hasSession={hasSidebarSession}
-              onOpenSession={handleNavigateToSession}
+              hasUnread={(task, id) => {
+                const session = sidebarSessionsById.get(id);
+                return (
+                  !!session &&
+                  hasSidebarUnread(session, {
+                    isWorkflowCard: true,
+                    attentionAt:
+                      section.key === 'attention' ? brainAttentionAt(task, session) : undefined,
+                  })
+                );
+              }}
+              onOpenSession={(id, task) => {
+                const session = sidebarSessionsById.get(id);
+                if (session && section.key === 'attention') {
+                  acknowledgeAttention(id, brainAttentionAt(task, session));
+                }
+                handleNavigateToSession(id);
+              }}
               onOpenJiangong={openBrainJiangong}
               isMobile={isMobile}
             />
@@ -3506,7 +3565,13 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
                 onToggleBucket={section.key === 'other' ? () => setOtherWorkflowCollapsed((value) => !value) : undefined}
                 toggleBucketLabel={section.label}
                 selectedItemId={updatedSelectedItemId}
-                onSelectItem={handleSelectUpdatedItem}
+                onSelectItem={(id) => {
+                  acknowledgeAttention(
+                    id,
+                    section.items.find((item) => item.id === id)?.workflowAttentionAt
+                  );
+                  handleSelectUpdatedItem(id);
+                }}
                 onArchiveItem={handleArchiveSession}
                 onRenameItem={handleRenameSession}
                 onTogglePinItem={handleTogglePinSession}
@@ -3559,6 +3624,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         onMainBrainCardDropped={handleMainBrainCardDropped}
         onMainBrainSessionDropped={handleMainBrainSessionDropped}
         mainBrainStatus={mainBrainStatus}
+        mainBrainUnread={!!mainBrainSession && hasSidebarUnread(mainBrainSession)}
         mainBrainBusy={mainBrainBusy}
         onArchiveClicked={handleArchiveClicked}
         onJiangongClicked={handleJiangongClicked}

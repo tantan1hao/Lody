@@ -13,6 +13,7 @@ export function SidebarBrainTaskSection({
   group,
   tasks,
   hasSession,
+  hasUnread,
   onOpenSession,
   onOpenJiangong,
   isMobile,
@@ -21,7 +22,8 @@ export function SidebarBrainTaskSection({
   group: 'attention' | 'running';
   tasks: BrainTask[];
   hasSession: (sessionId: string) => boolean;
-  onOpenSession: (sessionId: string) => void;
+  hasUnread?: (task: BrainTask, sessionId: string) => boolean;
+  onOpenSession: (sessionId: string, task: BrainTask) => void;
   onOpenJiangong: () => void;
   isMobile: boolean;
 }) {
@@ -38,7 +40,7 @@ export function SidebarBrainTaskSection({
                 <button
                   type="button"
                   data-sidebar-brain-task={task.id}
-                  onClick={() => (linked ? onOpenSession(linked) : onOpenJiangong())}
+                  onClick={() => (linked ? onOpenSession(linked, task) : onOpenJiangong())}
                   className={cn(
                     'flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left',
                     'min-h-9 text-sidebar-foreground transition-colors hover:bg-hover',
@@ -58,6 +60,9 @@ export function SidebarBrainTaskSection({
                       ? t('sidebar.workflow.brainWait', '等长官')
                       : t('sidebar.workflow.brainRun', '进行中')}
                   </span>
+                  {linked && hasUnread?.(task, linked) ? (
+                    <span data-sidebar-unread-dot="" className="h-2 w-2 shrink-0 rounded-full bg-primary" />
+                  ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] leading-tight">{task.title}</span>
                     {(task.deadline || task.note) && (

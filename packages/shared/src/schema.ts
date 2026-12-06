@@ -894,6 +894,8 @@ export type SessionMeta = {
   fromFeedbackPostId?: string;
   lastMessageAt?: number;
   lastReadAt?: number;
+  /** Last accepted message sent from a conversation composer. */
+  lastComposerSendAt?: number;
   /**
    * Timestamp of the last transition into an active status (running/initializing/
    * requestPermission). No longer refreshed periodically. Live working state is
