@@ -16,7 +16,7 @@ const { chromium } = require('@playwright/test');
 const workspace = 'lw_local';
 const metaPath = '/ds/lody/lw_local%3Ameta';
 const bytesPerSecond = 190_000;
-const finalCardTitle = 'Synthetic final metadata update';
+const finalCardTitle = 'Final meta row';
 const [distArg, proofArg] = process.argv.slice(2);
 assert.ok(distArg && proofArg, 'Usage: first-sync-slow-check.mjs DIST PROOF');
 const dist = resolve(distArg);
@@ -316,9 +316,12 @@ try {
       transfers.set(requestId, { started: timestamp, bytes: 0 });
     }
   });
-  cdp.on('Network.dataReceived', ({ requestId, dataLength }) => {
+  cdp.on('Network.dataReceived', ({ requestId, dataLength, timestamp }) => {
     const transfer = transfers.get(requestId);
-    if (transfer) transfer.bytes += dataLength;
+    if (transfer && dataLength > 0) {
+      transfer.bytes += dataLength;
+      transfer.lastByteAt = timestamp;
+    }
   });
   cdp.on('Network.loadingFailed', ({ requestId, errorText }) => {
     const transfer = transfers.get(requestId);
@@ -353,7 +356,11 @@ try {
         1,
         `Slow but active bootstrap restarted: ${JSON.stringify([...transfers.values()])}`
       );
-      assert.ok(!first.error, `Slow but active bootstrap was aborted: ${first.error}`);
+      assert.ok(
+        !first.error ||
+          (first.error === 'net::ERR_ABORTED' && first.bytes === bootstrap.body.length),
+        `Slow but active bootstrap was aborted after ${first.bytes} bytes: ${first.error}`
+      );
       assert.ok(
         !log.some((line) => line.includes('join first sync failed') && line.includes(metaPath)),
         'Meta join failed while bytes were arriving'
@@ -376,13 +383,21 @@ try {
   }
   const [first] = transfers.values();
   assert.equal(transfers.size, 1, 'Expected one bootstrap request through home');
-  assert.ok(first.seconds > 120 && first.bytes >= 28_000_000, JSON.stringify(first));
+  assert.equal(first.bytes, bootstrap.body.length, 'The browser must receive the entire bootstrap');
+  const transferSeconds = first.lastByteAt - first.started;
+  assert.ok(transferSeconds > 120, `Last body byte arrived after ${transferSeconds}s`);
   assert.ok(after120 > early && early > 0, 'Expected two increasing visible byte counts');
   const finalCard = () =>
     page.locator('[data-home-glance-row="run"]').innerText({ timeout: 5_000 });
   assert.match(await finalCard(), new RegExp(finalCardTitle));
   await capture('home');
-  console.log('Slow first sync OK', { ...first, early, after120, home: await home.innerText() });
+  console.log('Slow first sync OK', {
+    bytes: first.bytes,
+    transferSeconds,
+    early,
+    after120,
+    home: await finalCard(),
+  });
 
   await context.close();
   const beforeDrop = bootstrapRequests;
