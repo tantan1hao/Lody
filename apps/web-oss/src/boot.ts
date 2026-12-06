@@ -230,8 +230,10 @@ async function boot(root: HTMLElement): Promise<void> {
   }
 }
 
-// Rollup also reuses this module's preload helper from application chunks.
-if (import.meta.env.DEV || new URL(import.meta.url).pathname === location.pathname) {
+// Start from the inline document or the dev entry in index.html. Rollup also
+// imports a copy of this module for its preload helper, even in non-production builds.
+const bootPath = new URL(import.meta.url).pathname;
+if (bootPath === location.pathname || bootPath === '/src/boot.ts') {
   const root = document.getElementById('root');
   if (root) void boot(root);
 }

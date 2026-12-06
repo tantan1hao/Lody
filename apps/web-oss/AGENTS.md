@@ -22,6 +22,8 @@ and keep `gzip_static on`. Avoid on-the-fly gzip for wasm.
 The tiny boot module is inlined with its CSP hash so it can report failures
 before any application module downloads. Feed both `/` and `/login` the built
 HTML and expose `/session/status` through the same session gate as the Streams API.
+Only the HTML's boot entry starts the watchdog. The emitted copy that Rollup
+uses as a preload helper must stay inert under every `NODE_ENV`.
 
 Startup asset failures get at most two automatic document reloads per boot,
 tracked in session storage. A same-document import can reuse Safari's failed
