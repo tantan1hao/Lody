@@ -97,24 +97,39 @@ describe('deriveLodyConnectionUiState', () => {
   });
 });
 
-it('uses the current probe’s wire time and falls back when that probe has no timing', async () => {
+it('classifies probes from live timing when the shared buffer has no entries', async () => {
   vi.useFakeTimers();
-  const timings = new Map<string, { requestStart: number; responseEnd: number }>();
   const endpoint = 'https://fixture.invalid/probe';
   const queueMs = 2_000;
   let wireMs: number | undefined = 100;
+  let report:
+    | ((entry: { name: string; requestStart: number; responseEnd: number }) => void)
+    | undefined;
+
+  class ProbeObserver {
+    static supportedEntryTypes = ['resource'];
+
+    constructor(callback: (list: { getEntries: () => unknown[] }) => void) {
+      report = (entry) => callback({ getEntries: () => [entry] });
+    }
+
+    observe() {}
+
+    disconnect() {
+      report = undefined;
+    }
+  }
+
+  vi.stubGlobal('PerformanceObserver', ProbeObserver);
   vi.stubGlobal('performance', {
     now: () => Date.now(),
-    getEntriesByName: (url: string) => {
-      const entry = timings.get(url);
-      return entry ? [entry] : [];
-    },
+    getEntriesByName: () => [],
   });
   vi.stubGlobal('fetch', async (url: string) => {
     const requestStart = Date.now() + queueMs;
     const wire = wireMs;
     await new Promise((resolve) => setTimeout(resolve, queueMs + (wire ?? 100)));
-    if (wire !== undefined) timings.set(url, { requestStart, responseEnd: Date.now() });
+    if (wire !== undefined) report?.({ name: url, requestStart, responseEnd: Date.now() });
     return new Response('ok');
   });
 
@@ -140,8 +155,8 @@ it('uses the current probe’s wire time and falls back when that probe has no t
     expect(store.get(dataSaverAtom)).toBe(false);
 
     wireMs = undefined;
-    await vi.advanceTimersByTimeAsync(12_300);
-    expect(store.get(dataSaverAtom)).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.get(dataSaverAtom)).toBe(false);
   } finally {
     dispose();
     vi.unstubAllGlobals();

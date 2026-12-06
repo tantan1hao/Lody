@@ -444,14 +444,14 @@ try {
     return page.evaluate(() => ({
       now: performance.now(),
       transitions: window.bannerTransitions,
-      probes: performance.getEntriesByType('resource')
-        .filter((entry) => new URL(entry.name).searchParams.has('lodyProbe'))
+      probes: window.probeTimings
         .map((entry) => ({
           start: entry.startTime,
           sent: entry.requestStart,
           end: entry.responseEnd,
           wire: entry.requestStart > 0 ? entry.responseEnd - entry.requestStart : null,
           status: entry.responseStatus,
+          inSharedBuffer: performance.getEntriesByName(entry.name, 'resource').length > 0,
         })),
     }));
   }
@@ -478,6 +478,7 @@ try {
     expect(await bannerCount(page)).toBe(slow ? 1 : 0);
     console.log('[30s]', label, starts.length + ' started, ' + samples.length + ' completed');
     expect(samples.length, name + ' completed probes').toBeGreaterThanOrEqual(3);
+    expect(samples.every((probe) => !probe.inSharedBuffer), name + ' probes absent from shared buffer').toBe(true);
     if (slow) {
       // The last started request may still be in flight at the end of the window.
       expect(starts.length, name + ' probe starts in 30s').toBeLessThanOrEqual(20);
@@ -489,6 +490,7 @@ try {
     } else {
       for (const probe of samples) {
         expect(probe.status, name + ' fast probe status').toBe(200);
+        expect(probe.sent - probe.start, name + ' queue before send').toBeGreaterThan(1500);
         expect(probe.wire, name + ' fast probe RTT').not.toBeNull();
         expect(probe.wire, name + ' fast probe RTT').toBeLessThanOrEqual(200);
       }
@@ -551,6 +553,13 @@ try {
       await context.addInitScript(() => {
         localStorage.setItem('lody-language', JSON.stringify('zh_CN'));
         window.probeStarts = [];
+        window.probeTimings = [];
+        new PerformanceObserver((list) => {
+          window.probeTimings.push(...list.getEntries().filter(
+            (entry) => new URL(entry.name).searchParams.has('lodyProbe')
+          ));
+        }).observe({ type: 'resource' });
+
         const nativeFetch = window.fetch;
         window.fetch = (input, init) => {
           if (typeof input === 'string' && new URL(input, location.href).searchParams.has('lodyProbe')) {
@@ -758,6 +767,23 @@ try {
     const composer = page.locator('[data-keyboard-nav="composer"]:visible').last();
     await assertBottomControl(composer, tag + ' session composer, clear');
     await capture(page, tag + '-session-clear');
+    const fullBufferSize = await page.evaluate(async () => {
+      const capacity = performance.getEntriesByType('resource').length;
+      performance.setResourceTimingBufferSize(capacity);
+      const marker = new URL('/session/status?full-timing-buffer', location.origin).href;
+      await (await fetch(marker, { cache: 'no-store' })).text();
+      if (performance.getEntriesByName(marker, 'resource').length !== 0) {
+        throw new Error('Resource Timing buffer still accepts new entries');
+      }
+      return capacity;
+    });
+    console.log('[full timing buffer]', tag, fullBufferSize + ' retained entries');
+    const isProbe = (url) => url.searchParams.has('lodyProbe');
+    await page.route(isProbe, async (route) => {
+      // Hold the request at browser interception, before it reaches the server.
+      await delay(1800);
+      await route.fallback();
+    });
     await observeSessionNetwork(page, tag + ' session', false);
     try {
       await showBannerAndMeasure(page, cdp, sessionTitle, tag + ' session title');
@@ -793,6 +819,7 @@ try {
       throw new Error(tag + ' left the session page before the bar cleared');
     }
     await capture(page, tag + '-session-recovered');
+    await page.unroute(isProbe);
 
     await page.goto(origin + '/local/archive', { waitUntil: 'domcontentloaded', timeout: 20_000 });
     await expect(page.getByRole('heading', { name: '归档' })).toBeVisible({ timeout: 25_000 });

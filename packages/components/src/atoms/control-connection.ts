@@ -87,11 +87,8 @@ const PROBE_TIMEOUT_MS = 8_000;
 const SLOW_ROUND_TRIP_MS = 1_500;
 const REQUIRED_SAMPLES = 3;
 
-function roundTripExcludingQueue(url: string, elapsedMs: number): number {
-  if (typeof performance.getEntriesByName !== 'function') return elapsedMs;
-  const [entry] = performance.getEntriesByName(url, 'resource');
+function roundTripExcludingQueue(entry: PerformanceEntry): number | null {
   if (
-    !entry ||
     !('requestStart' in entry) ||
     !('responseEnd' in entry) ||
     typeof entry.requestStart !== 'number' ||
@@ -99,7 +96,7 @@ function roundTripExcludingQueue(url: string, elapsedMs: number): number {
     entry.requestStart <= 0 ||
     entry.responseEnd < entry.requestStart
   ) {
-    return elapsedMs;
+    return null;
   }
   return entry.responseEnd - entry.requestStart;
 }
@@ -121,10 +118,29 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
     lifetime.signal.addEventListener('abort', cancel, { once: true });
     const timeout = setTimeout(cancel, PROBE_TIMEOUT_MS);
     const started = performance.now();
+    let timingObserver: PerformanceObserver | undefined;
     try {
       // Each URL identifies this fetch in the browser's resource timings.
       const probeUrl = new URL(endpoint, globalThis.location?.href);
       probeUrl.searchParams.set('lodyProbe', `${Date.now()}-${Math.random()}`);
+      let timing: Promise<number | null> | undefined;
+      if (
+        typeof PerformanceObserver === 'function' &&
+        PerformanceObserver.supportedEntryTypes?.includes('resource') !== false
+      ) {
+        // Live observer delivery continues when the shared Resource Timing buffer is full.
+        let reportTiming: (roundTrip: number | null) => void = () => {};
+        timing = new Promise((resolve) => {
+          reportTiming = resolve;
+        });
+        request.signal.addEventListener('abort', () => reportTiming(null), { once: true });
+        timingObserver = new PerformanceObserver((list) => {
+          const entry = list.getEntries().find((entry) => entry.name === probeUrl.href);
+          if (entry) reportTiming(roundTripExcludingQueue(entry));
+        });
+        timingObserver.observe({ entryTypes: ['resource'] });
+      }
+
       const response = await fetch(probeUrl.href, {
         cache: 'no-store',
         redirect: 'error',
@@ -137,7 +153,12 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
         consecutiveNormal = 0;
         return;
       }
-      const roundTrip = roundTripExcludingQueue(probeUrl.href, performance.now() - started);
+      const roundTrip = timing ? await timing : performance.now() - started;
+      if (roundTrip === null || request.signal.aborted) {
+        consecutiveSlow = 0;
+        consecutiveNormal = 0;
+        return;
+      }
       const slow = roundTrip > SLOW_ROUND_TRIP_MS;
       consecutiveSlow = slow ? consecutiveSlow + 1 : 0;
       consecutiveNormal = slow ? 0 : consecutiveNormal + 1;
@@ -148,6 +169,7 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
       consecutiveNormal = 0;
       // Connection failures are handled by the existing connection state.
     } finally {
+      timingObserver?.disconnect();
       clearTimeout(timeout);
       lifetime.signal.removeEventListener('abort', cancel);
       if (!lifetime.signal.aborted) {
