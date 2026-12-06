@@ -1186,6 +1186,14 @@ export type MachineMeta = {
   supportsLocalProjectHistoryRpc?: boolean;
   /** Versioned daemon protocols available to remote and local clients. */
   protocolCapabilities?: MachineProtocolCapabilities;
+  /**
+   * Freshness heartbeat for the wf supervisor board, written into machine info
+   * by the wf board sync. Seconds or milliseconds; values below 1e12 read as
+   * seconds. Lets the sync keep "data N min ago" fresh without rewriting the
+   * whole `wfBoard` blob when board content has not changed. UI freshness
+   * reads the newer of `wfBoardAt` and `wfBoard.at` per machine.
+   */
+  wfBoardAt?: number;
 };
 
 /**
