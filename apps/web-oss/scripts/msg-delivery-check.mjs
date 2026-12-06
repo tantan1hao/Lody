@@ -959,7 +959,8 @@ for (const [label, channel, agentName, sessionId] of [
       throw new Error('prompt-channel steer arrived without a steer marker');
     }
     await fsp.writeFile(path.join(dirs.control, `release-${steerTag}`), 'release\n');
-    const steerTurnId = await waitUntil(async () => await findTurnId(page, steerText), 15000, 'steer bubble');
+    await waitUntil(async () => Boolean(await findTurnId(page, steerText)), 15000, 'steer bubble');
+    const steerTurnId = await findTurnId(page, steerText);
     await page.getByText('引导中·将在当前步骤结束后送达', { exact: true }).waitFor({ state: 'hidden', timeout: 30000 });
     result.uiDeliveredAt = iso(await waitDeliveredByText(page, steerText, 30000));
     await shot(page, `02-${channel}-steer-delivered`);
@@ -1071,7 +1072,8 @@ await scenario('send-fail-receipt-lost', async (result) => {
   gates.holdSessionStreams = true;
   try {
     await sendMessage(page, text);
-    const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'receipt-lost bubble');
+    await waitUntil(async () => Boolean(await findTurnId(page, text)), 15000, 'receipt-lost bubble');
+    const turnId = await findTurnId(page, text);
     result.details.turnId = turnId;
     const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'receipt-lost prompt receipt');
     result.agentReceivedAt = receipt.records[0].ts;
@@ -1184,17 +1186,18 @@ await scenario('offline-catchup', async (result) => {
     await openSession(readerPage, sessionIds.s4);
     // A freshly opened reader page renders its transcript asynchronously, so
     // wait until the five segments actually appear instead of sampling once.
-    const readerTexts = await waitUntil(
+    await waitUntil(
       async () => {
         const texts = await readerPage.evaluate(() =>
           [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
         );
-        return expected.every((segment) => texts.some((rowText) => rowText.includes(segment)))
-          ? texts
-          : null;
+        return expected.every((segment) => texts.some((rowText) => rowText.includes(segment)));
       },
       30000,
       'independent reader sees the five segments'
+    );
+    const readerTexts = await readerPage.evaluate(() =>
+      [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
     );
     const readerPositions = expected.map((segment) => readerTexts.findIndex((t) => t.includes(segment)));
     result.details.readerSegmentPositions = readerPositions;
@@ -1278,7 +1281,8 @@ await scenario('ack-then-cli-restart', async (result) => {
   const text = `WFKILLA ${runId}`;
   result.sentText = text;
   await sendMessage(page, text);
-  const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'kill bubble');
+  await waitUntil(async () => Boolean(await findTurnId(page, text)), 15000, 'kill bubble');
+  const turnId = await findTurnId(page, text);
   result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 20000));
   await shot(page, '06-ack-before-kill');
   cliChild.kill('SIGTERM');
