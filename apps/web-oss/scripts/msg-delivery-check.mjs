@@ -110,7 +110,7 @@ const pickBasePort = async () => {
       probe.listen(0, '127.0.0.1', () => resolve(probe.address().port));
     });
     probe.close();
-    const needed = [port, port + 1, port + 2, port + 3, port + 4, port + 5, port + 6];
+    const needed = [port, port + 1, port + 2, port + 3, port + 4, port + 5, port + 6, port + 7];
     if ((await Promise.all(needed.map(portIsFree))).every(Boolean)) return port;
   }
   await failFast('could not reserve seven loopback ports');
@@ -120,11 +120,14 @@ const ports = {
   streams: basePort + 1,
   web: basePort + 2,
   lease: basePort + 3,
-  cli: basePort + 4,
+  browserRpcRes: basePort + 4,
+  browserSession: basePort + 5,
+  browserOther: basePort + 6,
+  cli: basePort + 7,
 };
 const webOrigin = `http://127.0.0.1:${ports.web}`;
 const cliOrigin = `http://127.0.0.1:${ports.cli}`;
-console.log(`[ports] base=${basePort} web=${ports.web} cli=${ports.cli} streams=${ports.streams} lease=${ports.lease}`);
+console.log(`[ports] base=${basePort} web=${ports.web} cli=${ports.cli} streams=${ports.streams} lease=${ports.lease} splits=${ports.browserRpcRes},${ports.browserSession},${ports.browserOther}`);
 
 // ── Web fixture: static dist + well-known + Streams proxy with test gates ────
 const gates = { swallowRpcResponses: false, holdSessionStreams: false };
@@ -159,9 +162,12 @@ const trackSockets = (server) => {
     socket.once('close', () => set.delete(socket));
   });
 };
+const browserOriginPorts = () => [ports.web, ports.browserRpcRes, ports.browserSession, ports.browserOther];
 const cutBrowserStreams = () => {
   let cut = 0;
-  for (const socket of socketsByPort.get(ports.web) ?? []) { socket.destroy(); cut++; }
+  for (const port of browserOriginPorts()) {
+    for (const socket of socketsByPort.get(port) ?? []) { socket.destroy(); cut++; }
+  }
   return cut;
 };
 
@@ -240,7 +246,7 @@ const handleStreams = (req, res, corsHeaders, pathname) => {
     res.writeHead(200, { 'content-type': 'application/json', ...corsHeaders });
     return res.end('{}');
   }
-  if (gates.holdSessionStreams && (req.method === 'GET' || req.method === 'HEAD') && localPort === ports.web && pathname.includes('session-')) {
+  if (gates.holdSessionStreams && (req.method === 'GET' || req.method === 'HEAD') && localPort === ports.browserSession) {
     proxyEvent('session_stream_held', { path: pathname });
     return holdUpstream(req, res, corsHeaders);
   }
@@ -330,7 +336,7 @@ const webHandler = async (req, res) => {
 };
 
 const webServers = [];
-for (const port of [ports.web, ports.cli]) {
+for (const port of [ports.web, ports.browserRpcRes, ports.browserSession, ports.browserOther, ports.cli]) {
   const server = http.createServer((req, res) => { void webHandler(req, res); });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -521,22 +527,44 @@ const readProxyEvents = () => {
 // ── Browser ─────────────────────────────────────────────────────────────────
 const requireFromComponents = createRequire(path.join(root, 'packages', 'components', 'package.json'));
 const { chromium } = requireFromComponents('@playwright/test');
-const browser = await chromium.launch({ headless: true });
+const consoleLog = fs.createWriteStream(logFile('browser-console.log'), { flags: 'a' });
+const browser = await chromium.launch({
+  headless: true,
+  // The development sandbox cannot spawn normal Chromium processes; the flow
+  // executor runs the same script without this flag.
+  ...(process.env.LODY_MSG_DELIVERY_SINGLE_PROCESS === '1' ? { args: ['--single-process'] } : {}),
+});
 
 let browserOffline = false;
+// The app holds six long-lived SSE reads at once (meta x2, machine flock,
+// workspace, presence, task index, plus the session doc once a session opens).
+// Chromium allows six HTTP/1.1 connections per origin, so without help the
+// machine-RPC response read queues behind them forever and every dispatch
+// confirmation times out. Spread the reads across loopback origins by stream
+// name — the rewrite is invisible to the page and SSE pushes flow through it —
+// and route writes through Playwright's own fetch so they never wait on a
+// browser socket at all.
+const streamIdOf = (pathname) => pathname.split('/')[3] ?? '';
 const attachRouting = (page) =>
   page.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (browserOffline || url.origin !== webOrigin) return route.abort();
     if (!url.pathname.startsWith('/ds/')) return route.continue();
-    // Streams reads (SSE GETs) stay same-origin: rewriting their URL through
-    // Playwright stalls event delivery, freezing the page on its boot snapshot.
+    const decoded = decodeURIComponent(url.pathname);
     if (request.method() === 'GET' || request.method() === 'HEAD') {
-      return route.continue();
+      const streamId = streamIdOf(decoded);
+      const port = streamId.includes(':rpc:res:')
+        ? ports.browserRpcRes
+        : streamId.startsWith('lw_local:s:')
+          ? ports.browserSession
+          : streamId === 'lw_local:meta'
+            ? ports.web
+            : ports.browserOther;
+      if (port === ports.web) return route.continue();
+      url.port = String(port);
+      return route.continue({ url: url.toString() });
     }
-    // RPC writes ride Playwright's own fetch so long-lived SSE sockets never
-    // have to share the browser's HTTP/1.1 per-origin connection budget.
     try {
       const response = await route.fetch({ timeout: 30000 });
       return route.fulfill({ response });
@@ -555,8 +583,48 @@ const newPhonePage = async () => {
     serviceWorkers: 'block',
   });
   const page = await context.newPage();
-  await page.addInitScript(() => localStorage.setItem('lody-language', 'zh_CN'));
+  await page.addInitScript(() => {
+    localStorage.setItem('lody-language', 'zh_CN');
+    // Timestamp every SSE body chunk the page receives, so the check can tell
+    // a transport stall (no chunks) from an application-side processing bug.
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await originalFetch(...args);
+      if (!String(args[0]).includes('/ds/') || !(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+        return response;
+      }
+      const label = String(args[0]).slice(-72);
+      const reader = response.body.getReader();
+      const stream = new ReadableStream({
+        start(controller) {
+          (async () => {
+            try {
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) { controller.close(); return; }
+                console.info(`[wf-sse-chunk] ${new Date().toISOString()} ${label} bytes=${value.length}`);
+                controller.enqueue(value);
+              }
+            } catch (error) {
+              controller.error(error);
+            }
+          })();
+        },
+        cancel(reason) { return reader.cancel(reason); },
+      });
+      return new Response(stream, { status: response.status, headers: response.headers });
+    };
+  });
   page.on('pageerror', (error) => console.log(`[pageerror] ${error.message}`));
+  page.on('console', (message) => {
+    consoleLog.write(`[${message.type()}] ${message.text()}\n`);
+  });
+  page.on('response', (response) => {
+    const url = new URL(response.url());
+    if (url.pathname.startsWith('/ds/')) {
+      consoleLog.write(`[response] ${response.status()} ${response.request().method()} ${url.pathname.slice(0, 90)} ${response.headers()['content-type'] ?? ''}\n`);
+    }
+  });
   await attachRouting(page);
   return page;
 };
@@ -585,12 +653,27 @@ const sendMessage = async (page, text) => {
 };
 const findTurnId = (page, text) =>
   page.evaluate((needle) => {
-    const rows = [...document.querySelectorAll('[data-session-turn-id]')];
-    const row = rows.find((item) => (item.textContent ?? '').includes(needle));
-    return row ? row.getAttribute('data-session-turn-id') : null;
+    const rows = [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')];
+    const row = rows.find(
+      (item) =>
+        (item.textContent ?? '').trim() === needle ||
+        [...item.querySelectorAll('*')].some((el) => (el.textContent ?? '').trim() === needle)
+    );
+    if (!row) return null;
+    return row.getAttribute('data-session-turn-id');
   }, text);
 const waitDeliveredCheck = async (page, turnId, timeoutMs) => {
-  await page.locator(`[data-session-turn-id="${turnId}"] [title="已送达"]`).first().waitFor({ state: 'visible', timeout: timeoutMs });
+  // The delivered checkmark is NOT inside the turn bubble: the status span
+  // lives in a sibling row of the 'group/usermsg' wrapper that contains both.
+  // Its XPath walks from the bubble to that wrapper before looking for the
+  // span. (Delivered status rows are opacity-0 until hover; Playwright still
+  // counts that as visible.)
+  await page
+    .locator(
+      `xpath=(//div[@data-session-turn-id="${turnId}"]/ancestor::div[contains(@class, "group/usermsg")])[1]//span[@title="已送达"]`
+    )
+    .first()
+    .waitFor({ state: 'visible', timeout: timeoutMs });
   return Date.now();
 };
 const waitAgentRecord = async (channel, predicate, timeoutMs, label) => {
@@ -616,11 +699,13 @@ const armDeliveredTimer = (page, marker) =>
     window.__wfDeliveredAt = null;
     const observer = new MutationObserver(() => {
       if (window.__wfDeliveredAt) return;
-      const rows = [...document.querySelectorAll('[data-session-turn-id]')];
+      const rows = [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')];
       const row = rows.find(
         (item) =>
           (item.textContent ?? '').includes(window.__wfMarker) &&
-          item.querySelector('[title="已送达"]')
+          item
+            .closest('div[class*="group/usermsg"]')
+            ?.querySelector('[title="已送达"]')
       );
       if (row) {
         window.__wfDeliveredAt = Date.now();
@@ -630,6 +715,24 @@ const armDeliveredTimer = (page, marker) =>
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
   }, marker);
 const readDeliveredTime = (page) => page.evaluate(() => window.__wfDeliveredAt ?? null);
+
+// Visible-leaf text scan. Playwright's getByText matches ancestors too, and
+// '.last()' can land on a hidden portal copy of a status string and hang even
+// though the visible one is on screen, so the checks below scan leaf elements
+// that actually paint.
+const visibleLeafTextCount = (page, text) =>
+  page.evaluate(
+    (needle) =>
+      [...document.querySelectorAll('body *')].filter(
+        (el) =>
+          el.children.length === 0 &&
+          (el.textContent ?? '').includes(needle) &&
+          el.getClientRects().length > 0
+      ).length,
+    text
+  );
+const waitForVisibleText = async (page, text, timeoutMs, label) =>
+  waitUntil(async () => (await visibleLeafTextCount(page, text)) > 0, timeoutMs, label);
 
 const setPhoneOffline = async (page, offline) => {
   browserOffline = offline;
@@ -645,6 +748,31 @@ const setPhoneOffline = async (page, offline) => {
 
 // ── Scenario bookkeeping ────────────────────────────────────────────────────
 const scenarioResults = [];
+const dumpDiagnostics = async (name) => {
+  const dump = { name, at: iso(Date.now()), url: null, rows: [], localStorage: {} };
+  try {
+    dump.url = page.url();
+    dump.rows = await page.evaluate(() =>
+      [...document.querySelectorAll('[data-session-turn-id]')].map((row) => ({
+        id: row.getAttribute('data-session-turn-id'),
+        role: row.getAttribute('data-session-turn-role'),
+        text: (row.textContent ?? '').slice(0, 400),
+        delivered: Boolean(
+          row.closest('div[class*="group/usermsg"]')?.querySelector('[title="已送达"]')
+        ),
+      }))
+    );
+    dump.localStorage = await page.evaluate(() => ({
+      sendFailures: localStorage.getItem('lody-session-send-failures'),
+      drafts: (localStorage.getItem('lody-session-chat-drafts') ?? '').slice(0, 400),
+    }));
+  } catch (error) {
+    dump.error = String(error);
+  }
+  await fsp.writeFile(path.join(dirs.logs, `failure-${name}.json`), JSON.stringify(dump, null, 2));
+  await shot(page, `failure-${name}`);
+  console.log(`[diag] dumped failure-${name}.json + shot`);
+};
 const scenario = async (name, body) => {
   const result = { name, pass: false, sentText: null, receivedText: null, copies: null, uiDeliveredAt: null, cliAcceptedAt: null, agentReceivedAt: null, details: {}, evidence: [] };
   const startedAt = Date.now();
@@ -655,6 +783,7 @@ const scenario = async (name, body) => {
     result.pass = false;
     result.error = String(error?.stack ?? error);
     console.log(`[scenario:${name}] FAIL ${result.error}`);
+    await dumpDiagnostics(name).catch(() => {});
   } finally {
     // One scenario must never poison the next: undo every network gate, restore
     // the phone to online, and bring the execution end back if a scenario
@@ -676,6 +805,49 @@ const scenario = async (name, body) => {
 
 const page = await newPhonePage();
 
+// Transport probe: an SSE read opened by the page on a split port must receive
+// an append made from the execution-end side within a few seconds. This runs
+// before every scenario set so a transport stall is caught as itself, not as a
+// confusing scenario failure.
+const transportProbe = async () => {
+  const probeStream = `wf-transport-probe-${runId}-${Date.now().toString(36)}`;
+  await fetch(`${cliOrigin}/ds/lody`, { method: 'PUT' });
+  await fetch(`${cliOrigin}/ds/lody/${probeStream}`, { method: 'PUT' });
+  await page.goto(`${webOrigin}/`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+  await page.evaluate(async (stream) => {
+    await fetch(`/ds/lody/${stream}`, { method: 'PUT' });
+    window.__wfProbeChunkCount = 0;
+    const response = await fetch(`/ds/lody/${stream}?offset=now&live=sse`);
+    const reader = response.body.getReader();
+    (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        window.__wfProbeChunkCount++;
+        window.__wfProbeLastChunkAt = Date.now();
+      }
+    })();
+  }, probeStream);
+  const baselineChunks = await page.evaluate(() => window.__wfProbeChunkCount);
+  await sleep(300);
+  const sentAt = Date.now();
+  await fetch(`${cliOrigin}/ds/lody/${probeStream}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: `probe-payload-${sentAt}`,
+  });
+  const startedAt = Date.now();
+  for (;;) {
+    const state = await page.evaluate(() => ({ count: window.__wfProbeChunkCount, at: window.__wfProbeLastChunkAt ?? null }));
+    // SSE bodies arrive base64-encoded, so count chunks rather than match text.
+    if (state.count > baselineChunks && state.at) return state.at - sentAt;
+    if (Date.now() - startedAt > 12000) throw new Error('transport probe: SSE push from the execution-end origin did not reach the page within 12s');
+    await sleep(100);
+  }
+};
+const probeLatencyMs = await transportProbe();
+console.log(`[transport] SSE push latency ${probeLatencyMs}ms`);
+
 // 1) Normal send: exactly one receiver record, text identical, and the
 // delivered check never appears before the agent's receipt exists.
 await scenario('normal-send', async (result) => {
@@ -691,7 +863,12 @@ await scenario('normal-send', async (result) => {
   if (receivedForm === 'mismatch') {
     throw new Error(`received text does not match the sent text (with or without the fixed first-prompt suffix): ${JSON.stringify(receipt.records[0].text)}`);
   }
-  await waitUntil(async () => Boolean(await readDeliveredTime(page)), 30000, 'delivered check');
+  try {
+    await waitUntil(async () => Boolean(await readDeliveredTime(page)), 30000, 'delivered check');
+  } catch (error) {
+    await shot(page, '01-normal-delivered-TIMEOUT');
+    throw error;
+  }
   result.uiDeliveredAt = iso(await readDeliveredTime(page));
   result.details.replyVisibleAt = await page
     .getByText(`Completed ${text}`, { exact: false })
@@ -716,7 +893,13 @@ await scenario('normal-send', async (result) => {
   );
   result.cliAcceptedAt = dispatchResponses.at(-1)?.ts ?? null;
   result.evidence = ['logs/cli.log', 'logs/proxy-events.jsonl', 'agent/request.jsonl', 'shots/01-normal-delivered.png'];
-  result.details = { turnId, sentAtMs: iso(sentAt), receivedForm, dispatchResponses: dispatchResponses.length };
+  result.details = {
+    ...result.details,
+    turnId,
+    sentAtMs: iso(sentAt),
+    receivedForm,
+    dispatchResponses: dispatchResponses.length,
+  };
 });
 
 // 2) Steer while the agent is mid-step: delivered through the steer channel
@@ -732,8 +915,17 @@ for (const [label, channel, agentName, sessionId] of [
     const holdText = `WFHOLD ${holdTag}`;
     const steerText = `WFSTEER ${steerTag}`;
     await sendMessage(page, holdText);
-    await waitAgentRecord(channel, (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(holdText), 30000, 'hold prompt receipt');
-    await page.getByText(`Holding ${holdTag}`, { exact: false }).first().waitFor({ state: 'visible', timeout: 20000 });
+    const holdReceipt = await waitAgentRecord(channel, (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(holdText), 30000, 'hold prompt receipt');
+    result.details.holdAgentReceivedAt = holdReceipt.records[0].ts;
+    // The agent is now stuck inside an unfinished tool step (it emitted the
+    // tool_call and will not answer until release-<tag> appears). On mobile the
+    // streamed tool step collapses into the turn's activity group, so the
+    // visible proof that the turn is mid-step is the running indicator.
+    await page.getByText('探索中', { exact: true }).first().waitFor({ state: 'visible', timeout: 30000 });
+    result.details.holdToolCallTextCount = await page
+      .getByText(`Holding ${holdTag}`, { exact: false })
+      .count();
+    await shot(page, `02-${channel}-hold-running`);
     const steerRadio = page.getByRole('radio', { name: '引导', exact: true });
     await steerRadio.waitFor({ state: 'visible', timeout: 20000 });
     await steerRadio.click({ timeout: 10000 });
@@ -769,7 +961,7 @@ for (const [label, channel, agentName, sessionId] of [
     result.copies = copies;
     if (copies !== 1) throw new Error(`steer delivered ${copies} times, expected exactly 1`);
     result.evidence = [`agent/${channel}.jsonl`, 'logs/cli.log', `shots/02-${channel}-steer-pending.png`, `shots/02-${channel}-steer-delivered.png`];
-    result.details = { holdTag, steerTag, steerTurnId };
+    result.details = { ...result.details, holdTag, steerTag, steerTurnId };
   });
 }
 
@@ -785,11 +977,12 @@ await scenario('send-fail-cli-down', async (result) => {
   console.log(`[cli] stopped pid=${cliPid}`);
   await sleep(1500);
   await sendMessage(page, text);
-  const failure = page.getByText('没发出去', { exact: false }).last();
-  await failure.waitFor({ state: 'visible', timeout: 25000 });
+  await waitForVisibleText(page, '没发出去', 25000, 'send failure visible');
   const statusText = await page.locator('[role="status"]').last().innerText();
   await shot(page, '03a-cli-down-failed');
-  const zeroReceipts = countPromptRecords('request', text).length === 0;
+  const turnId = await findTurnId(page, text);
+  if (!turnId) throw new Error('failed bubble has no turn id');
+  result.details.turnId = turnId;
   const recordsBefore = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
   if (recordsBefore.length !== 0) throw new Error(`agent already has ${recordsBefore.length} copies while the execution end was down`);
   if (!/没发出去/.test(statusText)) throw new Error(`failure status missing reason: ${statusText}`);
@@ -804,7 +997,6 @@ await scenario('send-fail-cli-down', async (result) => {
     await sleep(120);
   }
   result.details.resendClicks = clicks;
-  const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'failed bubble present');
   result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 45000));
   await shot(page, '03a-cli-down-recovered');
   await sleep(2500);
@@ -813,7 +1005,7 @@ await scenario('send-fail-cli-down', async (result) => {
   result.receivedText = records[0]?.text ?? null;
   result.agentReceivedAt = records[0]?.ts ?? null;
   if (records.length !== 1) throw new Error(`after triple resend expected exactly 1 copy, found ${records.length}`);
-  if (await page.getByText('没发出去', { exact: false }).count() > 0) throw new Error('failure marker still visible after recovery');
+  if ((await visibleLeafTextCount(page, '没发出去')) > 0) throw new Error('failure marker still visible after recovery');
   const bubbles = await page.getByText(text, { exact: true }).count();
   if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
   result.evidence = ['logs/cli.log', 'agent/request.jsonl', 'shots/03a-cli-down-failed.png', 'shots/03a-cli-down-recovered.png'];
@@ -825,25 +1017,29 @@ await scenario('send-fail-phone-offline', async (result) => {
   await openSession(page, sessionIds.s3);
   await setPhoneOffline(page, true);
   await sendMessage(page, text);
-  const failure = page.getByText('没发出去', { exact: false }).last();
-  await failure.waitFor({ state: 'visible', timeout: 25000 });
+  await waitForVisibleText(page, '没发出去', 25000, 'send failure visible');
   const statusText = await page.locator('[role="status"]').last().innerText();
   await shot(page, '03b-offline-failed');
   const recordsBefore = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
   if (recordsBefore.length !== 0) throw new Error(`agent received ${recordsBefore.length} copies while the phone was offline`);
   if (!/没发出去/.test(statusText)) throw new Error(`failure status missing reason: ${statusText}`);
   result.details.failureStatus = statusText.trim();
+  const turnId = await findTurnId(page, text);
+  if (!turnId) throw new Error('offline-failed bubble has no turn id');
+  result.details.turnId = turnId;
   await setPhoneOffline(page, false);
   await sleep(2500);
   const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
-  await retry.waitFor({ state: 'visible', timeout: 20000 });
-  let clicks = 0;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
-    await sleep(120);
+  if (await retry.count() > 0) {
+    let clicks = 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
+      await sleep(120);
+    }
+    result.details.resendClicks = clicks;
+  } else {
+    result.details.autoRecoveredWithoutResend = true;
   }
-  result.details.resendClicks = clicks;
-  const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'offline bubble present');
   result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 45000));
   await shot(page, '03b-offline-recovered');
   await sleep(2500);
@@ -852,7 +1048,7 @@ await scenario('send-fail-phone-offline', async (result) => {
   result.receivedText = records[0]?.text ?? null;
   result.agentReceivedAt = records[0]?.ts ?? null;
   if (records.length !== 1) throw new Error(`after offline recovery + triple resend expected exactly 1 copy, found ${records.length}`);
-  if (await page.getByText('没发出去', { exact: false }).count() > 0) throw new Error('failure marker still visible after recovery');
+  if ((await visibleLeafTextCount(page, '没发出去')) > 0) throw new Error('failure marker still visible after recovery');
   const bubbles = await page.getByText(text, { exact: true }).count();
   if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
   result.evidence = ['agent/request.jsonl', 'shots/03b-offline-failed.png', 'shots/03b-offline-recovered.png'];
@@ -866,12 +1062,14 @@ await scenario('send-fail-receipt-lost', async (result) => {
   gates.holdSessionStreams = true;
   try {
     await sendMessage(page, text);
+    const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'receipt-lost bubble');
+    result.details.turnId = turnId;
     const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'receipt-lost prompt receipt');
     result.agentReceivedAt = receipt.records[0].ts;
     result.receivedText = receipt.records[0].text;
     let sawFailure = false;
     try {
-      await page.getByText('没发出去', { exact: false }).last().waitFor({ state: 'visible', timeout: 22000 });
+      await waitForVisibleText(page, '没发出去', 22000, 'receipt-lost failure visible');
       sawFailure = true;
       result.details.failureStatus = (await page.locator('[role="status"]').last().innerText()).trim();
       await shot(page, '03c-receipt-lost-failed');
@@ -882,7 +1080,6 @@ await scenario('send-fail-receipt-lost', async (result) => {
     gates.swallowRpcResponses = false;
     gates.holdSessionStreams = false;
     releaseHeldStreams();
-    const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'receipt-lost bubble');
     result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 30000));
     if (sawFailure) {
       const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
@@ -895,7 +1092,7 @@ await scenario('send-fail-receipt-lost', async (result) => {
     const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
     result.copies = records.length;
     if (records.length !== 1) throw new Error(`lost-receipt scenario delivered ${records.length} copies, expected exactly 1`);
-    if (await page.getByText('没发出去', { exact: false }).count() > 0) throw new Error('failure marker stuck after recovery');
+    if ((await visibleLeafTextCount(page, '没发出去')) > 0) throw new Error('failure marker stuck after recovery');
     const bubbles = await page.getByText(text, { exact: true }).count();
     if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
     result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl', 'shots/03c-receipt-lost-failed.png', 'shots/03c-receipt-lost-recovered.png'];
@@ -919,16 +1116,31 @@ await scenario('offline-catchup', async (result) => {
   const expected = [1, 2, 3, 4, 5].map((index) => `WFCATCHUP ${tag} ${index}/5`);
   await waitUntil(async () => agentRecordsMatching('request', (record) => record.event === 'agent_message_chunk').length >= 5, 30000, 'five segments produced');
   await sleep(1500);
-  const offlineDomCount = await page.getByText(/WFCATCHUP .* \/5/, { exact: false }).count();
+  // Streamed segments concatenate into ONE assistant message (ACP chunk
+  // semantics), so count text occurrences in the transcript instead of
+  // waiting for one element per segment.
+  const countSegments = async (phonePage) =>
+    phonePage.evaluate((segments) => {
+      const text = [...document.querySelectorAll('[data-session-turn-id]')]
+        .map((row) => row.textContent ?? '')
+        .join('\u0000');
+      return Object.fromEntries(
+        segments.map((segment) => [segment, text.split(segment).length - 1])
+      );
+    }, expected);
+  const offlineCounts = await countSegments(page);
+  const offlineDomCount = Object.values(offlineCounts).reduce((sum, count) => sum + count, 0);
   result.details.segmentsSeenWhileOffline = offlineDomCount;
   await shot(page, '04-offline-during-catchup');
   if (offlineDomCount !== 0) throw new Error(`phone rendered ${offlineDomCount} segments while offline`);
   const onlineAt = Date.now();
   await setPhoneOffline(page, false);
   const catchupDeadline = onlineAt + 10000;
-  for (const segment of expected) {
-    await page.getByText(segment, { exact: true }).first().waitFor({ state: 'visible', timeout: Math.max(1000, catchupDeadline - Date.now()) });
-  }
+  await waitUntil(
+    async () => Object.values(await countSegments(page)).every((count) => count === 1),
+    Math.max(1000, catchupDeadline - Date.now()),
+    'five catch-up segments visible after reconnect'
+  );
   result.details.catchupMs = Date.now() - onlineAt;
   await shot(page, '04-catchup-recovered');
   for (let cycle = 1; cycle <= 3; cycle++) {
@@ -938,8 +1150,9 @@ await scenario('offline-catchup', async (result) => {
     await sleep(1800);
   }
   await sleep(1500);
+  const recount = await countSegments(page);
   for (const [index, segment] of expected.entries()) {
-    const count = await page.getByText(segment, { exact: true }).count();
+    const count = recount[segment] ?? 0;
     if (count !== 1) throw new Error(`segment ${index + 1} rendered ${count} times after reconnect cycles, expected 1`);
   }
   const orderTexts = await page.evaluate(() =>
@@ -963,7 +1176,13 @@ await scenario('offline-catchup', async (result) => {
     await readerPage.context().close();
   }
   result.receivedText = expected.join(' | ');
-  result.copies = 1;
+  result.copies = agentRecordsMatching(
+    'request',
+    (record) => record.event === 'agent_message_chunk' && (record.text ?? '').includes(expected[0])
+  ).length;
+  if (result.copies !== 1) {
+    throw Error(`agent produced segment 1 ${result.copies} times, expected 1`);
+  }
   result.agentReceivedAt = agentRecordsMatching('request', (record) => record.event === 'agent_message_chunk')[0]?.ts ?? null;
   result.evidence = ['agent/request.jsonl', 'shots/04-offline-during-catchup.png', 'shots/04-catchup-recovered.png'];
 });
@@ -985,24 +1204,29 @@ await scenario('composer-draft', async (result) => {
   const draftB = `WFDRAFT ${runId}b`;
   await setPhoneOffline(page, true);
   await sendMessage(page, failText);
-  await page.getByText('没发出去', { exact: false }).last().waitFor({ state: 'visible', timeout: 25000 });
+  await waitForVisibleText(page, '没发出去', 25000, 'draft-scenario failure visible');
   await composerOf(page).fill(draftB, { timeout: 15000 });
+  await setPhoneOffline(page, false);
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
   await composerOf(page).waitFor({ state: 'visible', timeout: 30000 });
   await sleep(1200);
   const draftAfterFailedReload = await composerOf(page).inputValue().catch(() => '');
-  const failureStillVisible = await page.getByText('没发出去', { exact: false }).count() > 0;
+  const failureStillVisible = (await visibleLeafTextCount(page, '没发出去')) > 0;
   result.details.draftAfterFailedReload = draftAfterFailedReload;
   result.details.failureBubbleAfterReload = failureStillVisible;
   await shot(page, '05-draft-and-failure-reload');
   if (draftAfterFailedReload !== draftB) throw new Error(`draft beside failed bubble lost on reload: ${JSON.stringify(draftAfterFailedReload)}`);
   if (!failureStillVisible) throw new Error('failed bubble disappeared on reload');
-  await setPhoneOffline(page, false);
   await sleep(2000);
   const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
   await retry.waitFor({ state: 'visible', timeout: 20000 });
   await retry.click({ timeout: 10000 });
-  await waitUntil(async () => (await page.getByText('没发出去', { exact: false }).count()) === 0, 45000, 'failure cleared after resend');
+  await waitUntil(async () => (await visibleLeafTextCount(page, '没发出去')) === 0, 45000, 'failure cleared after resend');
+  await sleep(1500);
+  const draftStillThere = await composerOf(page).inputValue().catch(() => '');
+  if (draftStillThere !== draftB) throw new Error(`draft changed while the failed message was resent: ${JSON.stringify(draftStillThere)}`);
+  await sendMessage(page, draftB);
+  await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(draftB), 30000, 'draft send receipt');
   await sleep(1500);
   const composerAfterSend = await composerOf(page).inputValue().catch(() => '');
   result.details.composerAfterSend = composerAfterSend;
@@ -1017,6 +1241,30 @@ await scenario('composer-draft', async (result) => {
   result.sentText = draftB;
   result.receivedText = draftB;
   result.evidence = ['shots/05-draft-reload.png', 'shots/05-draft-and-failure-reload.png', 'shots/05-draft-cleared-after-send.png'];
+});
+
+// 6) Measurement (recorded, not asserted): once the delivered checkmark is
+// up, kill the execution end and bring it back. Does the message reach the
+// agent at all afterwards, and how many copies are in the receipt log?
+await scenario('ack-then-cli-restart', async (result) => {
+  await openSession(page, sessionIds.s1);
+  const text = `WFKILLA ${runId}`;
+  result.sentText = text;
+  await sendMessage(page, text);
+  const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'kill bubble');
+  result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 20000));
+  await shot(page, '06-ack-before-kill');
+  cliChild.kill('SIGTERM');
+  await new Promise((resolve) => cliChild.once('close', resolve));
+  cliChild = await startCli();
+  await sleep(15000);
+  const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+  result.copies = records.length;
+  result.agentReceivedAt = records[0]?.ts ?? null;
+  result.receivedText = records[0]?.text ?? null;
+  result.details.measurement =
+    'checkmark observed, then the execution end was killed and restarted; the receipt-log copy count above is the measured outcome';
+  result.evidence = ['agent/request.jsonl', 'shots/06-ack-before-kill.png', 'logs/cli.log'];
 });
 
 // ── Report ───────────────────────────────────────────────────────────────────

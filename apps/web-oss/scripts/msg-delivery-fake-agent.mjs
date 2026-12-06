@@ -109,7 +109,9 @@ const handlePrompt = async (id, params) => {
     // Leave the phone time to go offline before the first segment lands.
     await sleep(2500);
     for (let index = 1; index <= 5; index++) {
-      const segment = `WFCATCHUP ${catchupTag} ${index}/5`;
+      // Trailing newline: streamed chunks concatenate into one assistant
+      // message, so the separator keeps the five segments readable lines.
+      const segment = `WFCATCHUP ${catchupTag} ${index}/5\n`;
       textChunk(sessionId, segment);
       record({ event: 'agent_message_chunk', sessionId, text: segment, index });
       await sleep(650);
