@@ -654,28 +654,37 @@ const sendMessage = async (page, text) => {
 const findTurnId = (page, text) =>
   page.evaluate((needle) => {
     const rows = [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')];
-    const row = rows.find(
+    const matches = rows.filter(
       (item) =>
         (item.textContent ?? '').trim() === needle ||
         [...item.querySelectorAll('*')].some((el) => (el.textContent ?? '').trim() === needle)
     );
+    // Transient mirror rows (queue previews) can carry numeric turn ids; the
+    // durable history entry id is always a UUID.
+    const row = matches.find((item) => (item.getAttribute('data-session-turn-id') ?? '').includes('-')) ?? matches[0];
     if (!row) return null;
     return row.getAttribute('data-session-turn-id');
   }, text);
-const waitDeliveredCheck = async (page, turnId, timeoutMs) => {
-  // The delivered checkmark is NOT inside the turn bubble: the status span
-  // lives in a sibling row of the 'group/usermsg' wrapper that contains both.
-  // Its XPath walks from the bubble to that wrapper before looking for the
-  // span. (Delivered status rows are opacity-0 until hover; Playwright still
-  // counts that as visible.)
-  await page
-    .locator(
-      `xpath=(//div[@data-session-turn-id="${turnId}"]/ancestor::div[contains(@class, "group/usermsg")])[1]//span[@title="已送达"]`
-    )
-    .first()
-    .waitFor({ state: 'visible', timeout: timeoutMs });
-  return Date.now();
-};
+const waitDeliveredByText = async (page, text, timeoutMs) =>
+  (async () => {
+    await waitUntil(
+      async () =>
+        await page.evaluate(
+          (needle) =>
+            [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')].some(
+              (item) =>
+                (item.textContent ?? '').trim() === needle &&
+                Boolean(
+                  item.closest('div[class*="group/usermsg"]')?.querySelector('[title="已送达"]')
+                )
+            ),
+          text
+        ),
+      timeoutMs,
+      `delivered check for ${text}`
+    );
+    return Date.now();
+  })();
 const waitAgentRecord = async (channel, predicate, timeoutMs, label) => {
   const startedAt = Date.now();
   for (;;) {
@@ -882,7 +891,7 @@ await scenario('normal-send', async (result) => {
     throw new Error(`checkmark (${result.uiDeliveredAt}) appeared before the agent receipt (${result.agentReceivedAt})`);
   }
   await sleep(2500);
-  const copies = countPromptRecords('request', receipt.records[0].text);
+  const copies = countPromptRecords('request', receipt.records[0].text).length;
   result.copies = copies;
   if (copies !== 1) throw new Error(`expected exactly 1 receiver record, found ${copies}`);
   const bubbles = await page.getByText(text, { exact: true }).count();
@@ -952,12 +961,12 @@ for (const [label, channel, agentName, sessionId] of [
     await fsp.writeFile(path.join(dirs.control, `release-${steerTag}`), 'release\n');
     const steerTurnId = await waitUntil(async () => await findTurnId(page, steerText), 15000, 'steer bubble');
     await page.getByText('引导中·将在当前步骤结束后送达', { exact: true }).waitFor({ state: 'hidden', timeout: 30000 });
-    result.uiDeliveredAt = iso(await waitDeliveredCheck(page, steerTurnId, 30000));
+    result.uiDeliveredAt = iso(await waitDeliveredByText(page, steerText, 30000));
     await shot(page, `02-${channel}-steer-delivered`);
     await fsp.writeFile(path.join(dirs.control, `release-${holdTag}`), 'release\n');
     await page.getByText(`Completed WFHOLD ${holdTag}`, { exact: false }).first().waitFor({ state: 'visible', timeout: 30000 });
     await sleep(3000);
-    const copies = countPromptRecords(channel, receipt.records[0].text, { events: channel === 'request' ? ['_lody/session/steer'] : ['session/prompt'], steerOnly: channel === 'prompt' });
+    const copies = countPromptRecords(channel, receipt.records[0].text, { events: channel === 'request' ? ['_lody/session/steer'] : ['session/prompt'], steerOnly: channel === 'prompt' }).length;
     result.copies = copies;
     if (copies !== 1) throw new Error(`steer delivered ${copies} times, expected exactly 1`);
     result.evidence = [`agent/${channel}.jsonl`, 'logs/cli.log', `shots/02-${channel}-steer-pending.png`, `shots/02-${channel}-steer-delivered.png`];
@@ -997,7 +1006,7 @@ await scenario('send-fail-cli-down', async (result) => {
     await sleep(120);
   }
   result.details.resendClicks = clicks;
-  result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 45000));
+  result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 45000));
   await shot(page, '03a-cli-down-recovered');
   await sleep(2500);
   const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
@@ -1040,7 +1049,7 @@ await scenario('send-fail-phone-offline', async (result) => {
   } else {
     result.details.autoRecoveredWithoutResend = true;
   }
-  result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 45000));
+  result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 45000));
   await shot(page, '03b-offline-recovered');
   await sleep(2500);
   const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
@@ -1077,10 +1086,13 @@ await scenario('send-fail-receipt-lost', async (result) => {
       result.details.failureStatus = 'not shown before delivery';
     }
     result.details.sawFailure = sawFailure;
+    result.details.storedFailuresAtCheck = await page
+      .evaluate(() => localStorage.getItem('lody-session-send-failures'))
+      .catch(() => null);
     gates.swallowRpcResponses = false;
     gates.holdSessionStreams = false;
     releaseHeldStreams();
-    result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 30000));
+    result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 30000));
     if (sawFailure) {
       const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
       if (await retry.count() > 0) {
@@ -1158,7 +1170,11 @@ await scenario('offline-catchup', async (result) => {
   const orderTexts = await page.evaluate(() =>
     [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
   );
-  const positions = expected.map((segment) => orderTexts.findIndex((t) => t.includes(segment)));
+  // Streamed segments concatenate into one assistant message, so order is the
+  // offset sequence inside that single row, not the row indexes.
+  const containingText = orderTexts.find((rowText) => expected.every((segment) => rowText.includes(segment)));
+  if (!containingText) throw new Error('no single rendered row contains all five catch-up segments');
+  const positions = expected.map((segment) => containingText.indexOf(segment));
   result.details.segmentPositions = positions;
   if (positions.some((p) => p < 0) || positions.some((p, i) => i > 0 && p <= positions[i - 1])) {
     throw new Error(`segments out of order: ${JSON.stringify(positions)}`);
@@ -1252,7 +1268,7 @@ await scenario('ack-then-cli-restart', async (result) => {
   result.sentText = text;
   await sendMessage(page, text);
   const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'kill bubble');
-  result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 20000));
+  result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 20000));
   await shot(page, '06-ack-before-kill');
   cliChild.kill('SIGTERM');
   await new Promise((resolve) => cliChild.once('close', resolve));

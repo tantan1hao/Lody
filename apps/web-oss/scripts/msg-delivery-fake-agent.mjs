@@ -60,6 +60,12 @@ const waitForRelease = async (tag) => {
     await sleep(100);
   }
 };
+const waitFor = async (predicate) => {
+  for (;;) {
+    if (predicate()) return;
+    await sleep(100);
+  }
+};
 
 const finishTurn = (sessionId, session, id, text) => {
   textChunk(sessionId, `Completed ${text}`);
@@ -78,10 +84,17 @@ const handlePrompt = async (id, params) => {
   if (steerId) {
     const tag = markerOf(text, 'WFSTEER');
     await waitForRelease(tag ?? steerId);
-    reply(id, { stopReason: 'end_turn' });
-    session.outstanding.delete(id);
+    // Prompt-channel semantics: steer_applied is the mid-turn acknowledgment
+    // (the marker reached the agent while the previous prompt is still
+    // outstanding). The prompt response only comes when the whole turn ends —
+    // answering it first would end the logical prompt and the CLI would
+    // reject the steer as stale.
     send({ method: '_lody/session/steer_applied', params: { sessionId, steerId } });
     record({ event: 'steer_applied', sessionId, steerId });
+    await waitFor(() => session.outstanding.size <= 1);
+    textChunk(sessionId, `Completed ${text}`);
+    reply(id, { stopReason: 'end_turn' });
+    session.outstanding.delete(id);
     return;
   }
 
