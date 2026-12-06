@@ -100,7 +100,7 @@ export function MobileWorkspaceLayout({
         </ErrorBoundary>
       </MobileSidebarDrawer>
 
-      <div className={getMobileMainLayoutContentClassName()}>
+      <div className={`relative z-0 ${getMobileMainLayoutContentClassName()}`}>
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <ErrorBoundary name="AppContent" variant="section" resetKeys={[pathname]}>
             {/* On a stack route the stack owns the *visible* surface; on every
