@@ -4095,5 +4095,7 @@
   "terminal.new": "新建终端",
   "terminal.output": "输出",
   "terminal.outputStreamingInCli": "终端输出正在命令行中实时显示",
-  "terminal.shell": "命令行"
+  "terminal.shell": "命令行",
+  "sessions.backgroundTasks.output.fileGone": "输出文件已经不在了。",
+  "sessions.backgroundTasks.output.reading": "正在读取任务输出…"
 }

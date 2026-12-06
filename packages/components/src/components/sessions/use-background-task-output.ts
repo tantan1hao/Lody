@@ -7,6 +7,7 @@ import {
   type BackgroundTaskControlRequest,
   type BackgroundTaskControlResponse,
   type FilePreviewV3Digest,
+  type FilePreviewV3ErrorCode,
   type FilePreviewV3Request,
   type FilePreviewV3Response,
   type SessionId,
@@ -200,7 +201,12 @@ export function useBackgroundTaskOutput(
   request: RequestBackgroundTaskOutputFile | undefined
 ) {
   const store = useStore();
-  const [snapshot, setSnapshot] = useState<{ path: string; text?: string; error?: string }>();
+  const [snapshot, setSnapshot] = useState<{
+    path: string;
+    text?: string;
+    error?: string;
+    code?: FilePreviewV3ErrorCode | 'binary';
+  }>();
 
   useEffect(() => {
     if (!path || !request) return;
@@ -216,7 +222,7 @@ export function useBackgroundTaskOutput(
         if (!active || result.status === 'unchanged') return;
         if (result.status === 'error') {
           digest = undefined;
-          setSnapshot({ path, error: result.message });
+          setSnapshot({ path, error: result.message, code: result.code });
         } else if (result.kind === 'text') {
           const text = await decodeFilePreviewText(result);
           if (!active) return;
@@ -224,7 +230,7 @@ export function useBackgroundTaskOutput(
           setSnapshot({ path, text });
         } else {
           digest = undefined;
-          setSnapshot({ path, error: 'binary' });
+          setSnapshot({ path, error: 'binary', code: 'binary' });
         }
       } catch {
         if (active) setSnapshot({ path, error: 'unavailable' });

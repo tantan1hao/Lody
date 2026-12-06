@@ -4094,5 +4094,7 @@
   "terminal.new": "New terminal",
   "terminal.output": "Output",
   "terminal.outputStreamingInCli": "Terminal output is streaming in your CLI",
-  "terminal.shell": "shell"
+  "terminal.shell": "shell",
+  "sessions.backgroundTasks.output.fileGone": "The output file is no longer available.",
+  "sessions.backgroundTasks.output.reading": "Reading task output…"
 }
