@@ -944,14 +944,7 @@ export function ArchivedSessionGroupSection({
           {isLocal ? (
             <span className="min-w-0 flex-1 truncate text-left">
               <span className="flex min-w-0 items-baseline gap-2">
-                <span
-                  className={cn(
-                    'shrink-0 truncate',
-                    group.local?.path ? 'max-w-[40%]' : 'min-w-0 flex-1'
-                  )}
-                >
-                  {group.local?.name ?? label}
-                </span>
+                <span className="min-w-0 truncate">{group.local?.name ?? label}</span>
                 {group.local?.path ? (
                   <span
                     className="min-w-0 flex-1 truncate font-normal text-muted-foreground/60 [direction:rtl] [unicode-bidi:plaintext]"

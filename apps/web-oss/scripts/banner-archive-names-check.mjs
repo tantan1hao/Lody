@@ -801,6 +801,12 @@ try {
     });
     await expect(page.getByRole('button', { name: /已删甲（已移除）/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /已删乙（已移除）/ })).toBeVisible();
+    for (const name of ['在册项目', '已删甲（已移除）', '已删乙（已移除）']) {
+      const label = page.getByText(name, { exact: true });
+      await expect(label).toBeVisible();
+      const fits = await label.evaluate((element) => element.scrollWidth <= element.clientWidth);
+      expect(fits, tag + ' shows the complete archive group name ' + name).toBe(true);
+    }
     await expect(page.getByRole('button', { name: /没有项目信息/ })).toHaveCount(1);
     await expect(page.getByText('已移除的本地项目')).toHaveCount(0);
     await expect(page.getByText('Removed local project')).toHaveCount(0);
