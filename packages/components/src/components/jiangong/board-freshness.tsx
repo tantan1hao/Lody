@@ -24,10 +24,19 @@ export function BoardFreshness({ machines, now }: { machines: Iterable<unknown>;
   const { t } = useTranslation();
   let oldest = Infinity;
   for (const machine of machines) {
-    const at = (machine as { wfBoard?: { at?: unknown } }).wfBoard?.at;
-    if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
-    const atMs = at < 1e12 ? at * 1000 : at;
-    if (atMs <= 8.64e15) oldest = Math.min(oldest, atMs);
+    const source = machine as { wfBoard?: { at?: unknown }; wfBoardAt?: unknown };
+    let newest: number | null = null;
+    for (const at of [source.wfBoardAt, source.wfBoard?.at]) {
+      if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
+      const atMs = at < 1e12 ? at * 1000 : at;
+      if (atMs > 8.64e15) continue;
+      // wfBoardAt is the small heartbeat the board sync writes when content is
+      // unchanged; wfBoard.at rides the full blob. The newer of the two is the
+      // machine's board freshness, so a fresh heartbeat keeps an old blob from
+      // being reported as stale.
+      newest = Math.max(newest ?? -Infinity, atMs);
+    }
+    if (newest !== null) oldest = Math.min(oldest, newest);
   }
   if (!Number.isFinite(oldest)) return null;
   const elapsed = Math.max(0, now - oldest);
