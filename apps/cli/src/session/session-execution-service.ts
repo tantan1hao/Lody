@@ -645,6 +645,18 @@ export class SessionExecutionService {
   // Coalesce concurrent install requests for the same agent so the user clicking
   // "download" twice (or a refresh racing an install) triggers a single download.
   private readonly inFlightAcpBinaryInstall = new Map<string, InFlightAcpBinaryInstallEntry>();
+
+  /**
+   * Agent-handoff state per RPC-dispatched user turn. The dispatch-turn ACK
+   * and the user turn's `processing` status write must both stay behind the
+   * moment the ACP prompt request was written to the agent: Web renders any
+   * non-pending status (and the RPC ACK) as "delivered", and that must imply
+   * the agent actually has the message.
+   */
+  private readonly userTurnAgentHandoffs = new Map<
+    string,
+    { handedOff: boolean; waiters: Array<(handedOff: boolean) => void> }
+  >();
   private readonly acpAuthenticationManager: AcpAuthenticationManager;
 
   constructor(private readonly deps: SessionExecutionServiceDeps) {
@@ -668,6 +680,72 @@ export class SessionExecutionService {
       successorReady,
       signalSuccessor,
     };
+  }
+
+  private userTurnAgentHandoffKey(sessionId: SessionId, userTurnId: string): string {
+    return `${sessionId}${userTurnId}`;
+  }
+
+  /**
+   * Record that the ACP prompt request for this user turn was written to the
+   * agent. Resolves every waiter created by waitForUserTurnAgentHandoff.
+   */
+  private notifyUserTurnAgentHandoff(
+    sessionId: SessionId,
+    userTurnId: string | undefined
+  ): void {
+    if (!userTurnId) return;
+    const key = this.userTurnAgentHandoffKey(sessionId, userTurnId);
+    const entry = this.userTurnAgentHandoffs.get(key);
+    if (entry) {
+      entry.handedOff = true;
+      for (const waiter of entry.waiters.splice(0)) waiter(true);
+      return;
+    }
+    this.pruneUserTurnAgentHandoffs();
+    this.userTurnAgentHandoffs.set(key, { handedOff: true, waiters: [] });
+  }
+
+  /**
+   * Wait until the prompt for this user turn has been written to the agent.
+   * `false` means the bounded wait expired: the stashed turn is still durable
+   * and will dispatch, but the caller must not ACK delivery yet.
+   */
+  async waitForUserTurnAgentHandoff(
+    sessionId: SessionId,
+    userTurnId: string,
+    timeoutMs: number
+  ): Promise<boolean> {
+    const key = this.userTurnAgentHandoffKey(sessionId, userTurnId);
+    const existing = this.userTurnAgentHandoffs.get(key);
+    if (existing?.handedOff) return true;
+    const entry = existing ?? { handedOff: false, waiters: [] };
+    if (!existing) {
+      this.pruneUserTurnAgentHandoffs();
+      this.userTurnAgentHandoffs.set(key, entry);
+    }
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (handedOff: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const index = entry.waiters.indexOf(finish);
+        if (index >= 0) entry.waiters.splice(index, 1);
+        resolve(handedOff);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      entry.waiters.push(finish);
+    });
+  }
+
+  /** Bounded memory: drop the oldest half once the registry grows past its cap. */
+  private pruneUserTurnAgentHandoffs(): void {
+    if (this.userTurnAgentHandoffs.size <= 512) return;
+    const excess = this.userTurnAgentHandoffs.size - 256;
+    for (const key of [...this.userTurnAgentHandoffs.keys()].slice(0, excess)) {
+      this.userTurnAgentHandoffs.delete(key);
+    }
   }
 
   private async awaitPromptHandoffTail(
@@ -1305,6 +1383,9 @@ export class SessionExecutionService {
         runtime.turnId = nextTurnId;
         runtime.userTurnId = options.userTurnId;
         runtime.requesterUserId = options.userId;
+        // The steer prompt was already submitted to the agent above: the
+        // handoff claim behind a dispatch ACK is satisfied.
+        this.notifyUserTurnAgentHandoff(options.sessionId, options.userTurnId);
         this.markCurrentTurn(options.sessionId, nextTurnId);
         ownedPromptRun.signalSuccessor();
         return {
@@ -2714,17 +2795,6 @@ export class SessionExecutionService {
                   });
                 }
 
-                if (userTurnId) {
-                  yield* self.tryPromise(() =>
-                    traceAsync(
-                      self.deps.logger,
-                      'execution.set_dispatch_processing',
-                      { sessionId, turnId: runtime.turnId, userTurnId },
-                      async () =>
-                        await self.setDispatchProcessing(sessionId, sessionDoc, userTurnId)
-                    )
-                  );
-                }
                 return undefined;
               });
 
@@ -2765,6 +2835,24 @@ export class SessionExecutionService {
                                 signal,
                               }),
                             });
+                            // The ACP prompt request is on its way to the
+                            // agent: agent-handoff ACKs may fire, and only now
+                            // may the user turn's CRDT status leave 'pending'
+                            // (Web renders any non-pending status as delivered).
+                            self.notifyUserTurnAgentHandoff(sessionId, runtime.userTurnId);
+                            if (runtime.userTurnId) {
+                              await traceAsync(
+                                self.deps.logger,
+                                'execution.set_dispatch_processing',
+                                { sessionId, turnId: runtime.turnId, userTurnId: runtime.userTurnId },
+                                async () =>
+                                  await self.setDispatchProcessing(
+                                    sessionId,
+                                    sessionDoc,
+                                    runtime.userTurnId as string
+                                  )
+                              );
+                            }
                             await self.awaitPromptHandoffTail(runtime, initialRun);
                           }
                         )
