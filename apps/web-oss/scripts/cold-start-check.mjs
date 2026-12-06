@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(
@@ -75,7 +74,6 @@ function observeTransfers(cdp) {
 }
 
 async function measure(url) {
-  const channel = existsSync(chromium.executablePath()) ? undefined : 'chrome';
   const localOnly = process.env.LODY_COLD_START_LOCAL_ONLY === '1';
   const { hostname, origin, protocol } = new URL(url);
   if (
@@ -84,7 +82,7 @@ async function measure(url) {
   ) {
     throw new Error('Local-only checks require a loopback HTTP URL');
   }
-  const browser = await chromium.launch({ headless: true, channel });
+  const browser = await chromium.launch({ headless: true });
   let context;
   try {
     context = await browser.newContext({

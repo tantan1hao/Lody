@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -170,8 +169,7 @@ export async function assertColdStartSessionSubscription({ dist }) {
     const fixture = await startFixture({ dist, board });
     try {
       await seedStreams(fixture.origin);
-      const channel = existsSync(chromium.executablePath()) ? undefined : 'chrome';
-      const browser = await chromium.launch({ headless: true, channel });
+      const browser = await chromium.launch({ headless: true });
       try {
         const context = await browser.newContext({
           locale: 'en-US',

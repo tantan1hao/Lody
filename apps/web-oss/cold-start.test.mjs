@@ -89,9 +89,7 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
 
   const require = createRequire(new URL('../../packages/components/package.json', import.meta.url));
   const { chromium, expect } = require('@playwright/test');
-  const { existsSync } = require('node:fs');
-  const channel = existsSync(chromium.executablePath()) ? undefined : 'chrome';
-  const browser = await chromium.launch({ headless: true, channel });
+  const browser = await chromium.launch({ headless: true });
   const transfers = new Set();
   let sent = 0;
   const server = createServer(async (req, res) => {
