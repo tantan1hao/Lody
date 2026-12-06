@@ -117,7 +117,7 @@ it('keeps summary counts and owner navigation available while retrying the origi
         <JiangongBoardSummary
           groups={groups}
           attention={attention}
-          additionalAttention={0}
+          counts={null}
           now={now}
           onProject={(project) => openedProjects.push(project)}
           onAttention={() => {}}
