@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const require = createRequire(new URL('../../packages/components/package.json', import.meta.url));
+const { chromium, expect } = require('@playwright/test');
+
+const workspaceId = 'lw_local';
+const machineId = '00000000-0000-4000-8000-000000000010';
+const userId = 'local:owner';
+const sessions = [
+  {
+    id: '00000000-0000-4000-8000-000000000011',
+    title: '主脑',
+    text: 'Synthetic main brain conversation history',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000012',
+    title: 'Cold-start secondary conversation',
+    text: 'Synthetic secondary conversation history',
+  },
+];
+const sessionStreamId = (id) => `${workspaceId}:s:${id}`;
+
+async function startFixture({ dist, board }) {
+  const base = process.env.WF_PORT_BASE;
+  const child = spawn('bash', ['scripts/dev-mobile-full.sh'], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH,
+      WF_PORT_BASE: base ? String(Number(base) + 6) : '',
+      LODY_BOARD_JSON: board,
+      LODY_DEV_ATTACH_CLIENT: '1',
+      LODY_DEV_DIST_DIR: resolve(dist),
+      LODY_DEV_LORO_BIN: join(root, 'packages/loro-streams-rpc/node_modules/.bin/loro'),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const closed = once(child, 'close');
+  const stop = async () => {
+    child.kill('SIGTERM');
+    await closed;
+  };
+  let stdout = '';
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const ready = new Promise((resolveOrigin) => {
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+      const origin = /^mobile full entry: (http:\/\/127\.0\.0\.1:\d+)\r?\n/m.exec(stdout)?.[1];
+      if (origin) resolveOrigin(origin);
+    });
+  });
+  try {
+    const origin = await Promise.race([
+      ready,
+      closed.then(([code, signal]) => {
+        throw new Error(`Web fixture exited (${code ?? signal})\n${stdout}${stderr}`);
+      }),
+      delay(30_000, undefined, { ref: false }).then(() => {
+        throw new Error(`Web fixture startup timed out\n${stdout}${stderr}`);
+      }),
+    ]);
+    return { origin, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+async function seedStreams(origin) {
+  // Resolve from components so the fixture and the production renderer use the same
+  // versions. The CommonJS transport cannot load its ESM-only Streams dependency.
+  const importRepo = (name) =>
+    import(pathToFileURL(require.resolve(name).replace(/\.cjs$/, '.js')).href);
+  const [{ LoroRepo }, { StreamsTransportAdapter }] = await Promise.all([
+    importRepo('loro-repo'),
+    importRepo('loro-repo/transport/streams'),
+  ]);
+  const { LoroList, LoroMap, LoroText } = require('loro-crdt');
+  const repo = await LoroRepo.create({});
+  try {
+    await repo.addTransport(
+      'streams',
+      new StreamsTransportAdapter({
+        baseUrl: origin,
+        bucketId: 'lody',
+        metaStreamId: `${workspaceId}:meta`,
+        docStreamId: (docId) => sessionStreamId(docId.slice('session-'.length)),
+        auth: () => undefined,
+        persistence: { mode: 'ephemeral' },
+      })
+    );
+    const lastMessageAt = Date.now();
+    const timestamp = new Date(lastMessageAt).toISOString();
+    const docIds = sessions.map(({ id }) => `session-${id}`);
+    await repo.upsertDocMeta(`machine-${machineId}`, {
+      id: machineId,
+      name: 'Synthetic cold-start machine',
+      ownerUserId: userId,
+      cliVersion: '0.0.0',
+      os: 'darwin',
+      sessions: sessions.map(({ id }) => id),
+    });
+    for (const { id, title, text } of sessions) {
+      const docId = `session-${id}`;
+      const messageId = `${id}-turn`;
+      await repo.upsertDocMeta(docId, {
+        id,
+        title,
+        userId,
+        machineId,
+        lastMessageAt,
+        createdAt: timestamp,
+        cliType: 'builtin',
+        agentType: 'claude',
+        status: { type: 'idle' },
+        isPinned: title === '主脑',
+        latestUserMsgId: messageId,
+      });
+      const lease = await repo.acquireDoc(docId);
+      try {
+        const { doc } = lease;
+        doc.getMap('session').set('id', id);
+        const turn = doc.getList('history').insertContainer(0, new LoroMap());
+        turn.set('id', messageId);
+        turn.set('role', 'user');
+        turn.set('timestamp', timestamp);
+        turn.set('userId', userId);
+        turn.set('status', 'handled');
+        turn.set('fileDiff', []);
+        turn.set('finished', true);
+        const item = turn.setContainer('items', new LoroList()).insertContainer(0, new LoroMap());
+        item.set('type', 'text');
+        item.setContainer('text', new LoroText()).insert(0, text);
+        doc.commit();
+      } finally {
+        await lease.release();
+      }
+    }
+    const report = await repo.sync({ scope: 'full', docIds });
+    assert.ok(report.ok, 'synthetic metadata and history must be published to Streams');
+  } finally {
+    await repo.destroy();
+  }
+}
+
+function getSessionStreamId(url) {
+  const path = decodeURIComponent(new URL(url).pathname);
+  return /^\/ds\/lody\/([^/]+:s:[^/]+)(?:\/|$)/.exec(path)?.[1];
+}
+
+export async function assertColdStartSessionSubscription({ dist }) {
+  const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
+  try {
+    // An empty board disables the dev entry's local fallback session. The rows
+    // observed by the browser must come through the real meta stream.
+    const board = join(dir, 'board.json');
+    await writeFile(board, '{}');
+    const fixture = await startFixture({ dist, board });
+    try {
+      await seedStreams(fixture.origin);
+      const channel = existsSync(chromium.executablePath()) ? undefined : 'chrome';
+      const browser = await chromium.launch({ headless: true, channel });
+      try {
+        const context = await browser.newContext({
+          locale: 'en-US',
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+          serviceWorkers: 'block',
+        });
+        await context.route('**/*', (route) =>
+          new URL(route.request().url()).origin === fixture.origin
+            ? route.continue()
+            : route.abort()
+        );
+        const page = await context.newPage();
+        const requestedStreams = [];
+        const streamResponses = [];
+        const pageErrors = [];
+        page.on('pageerror', (error) => pageErrors.push(error.message));
+        page.on('request', (request) => {
+          const streamId = getSessionStreamId(request.url());
+          if (streamId) requestedStreams.push({ streamId, method: request.method() });
+        });
+        page.on('response', (response) => {
+          const streamId = getSessionStreamId(response.url());
+          if (streamId) {
+            streamResponses.push({
+              streamId,
+              method: response.request().method(),
+              status: response.status(),
+            });
+          }
+        });
+        await page.clock.install();
+        const firstMetaSync = page.waitForEvent('console', {
+          predicate: (message) =>
+            message.text().includes('repo meta room first remote sync completed'),
+          timeout: 20_000,
+        });
+        await Promise.all([page.goto(fixture.origin), firstMetaSync]);
+        await expect(page.locator('[data-home-glance]')).toBeVisible({ timeout: 20_000 });
+
+        // Advance past the old 10s eager-sync cooldown in both pre-click states.
+        // Playwright controls the clock; Streams reads and responses still use real HTTP.
+        await page.clock.runFor(12_000);
+        const homeRequests = requestedStreams.slice();
+        assert.deepEqual(homeRequests, [], 'home requested session streams before an open');
+        const navigation = page.getByRole('button', { name: 'Navigation Menu', exact: true });
+        await navigation.click();
+        const sidebar = page.getByRole('dialog', { name: 'Navigation Menu', exact: true });
+        const [mainBrain, second] = sessions;
+        const mainBrainRow = sidebar.getByRole('link', { name: mainBrain.title, exact: true });
+        await expect(mainBrainRow).toBeVisible();
+        await expect(sidebar.getByRole('link', { name: second.title, exact: true })).toBeVisible();
+        await page.clock.runFor(12_000);
+        const sidebarRequests = requestedStreams.slice(homeRequests.length);
+        assert.deepEqual(sidebarRequests, [], 'sidebar requested session streams before an open');
+
+        const streamId = sessionStreamId(mainBrain.id);
+        const sessionUrl = `${fixture.origin}/local/sessions/${mainBrain.id}`;
+        const history = page.getByText(mainBrain.text, { exact: true });
+        try {
+          await mainBrainRow.click();
+          await expect(page).toHaveURL(sessionUrl);
+          await expect(history).toBeVisible({ timeout: 20_000 });
+          assert.ok(
+            streamResponses.some(
+              ({ streamId: id, method, status }) =>
+                id === streamId && method === 'GET' && status >= 200 && status < 300
+            ),
+            'opening the session must successfully read its body stream'
+          );
+        } catch (error) {
+          throw new Error(
+            `Opening ${mainBrain.title} at ${page.url()} failed\n${JSON.stringify({ requestedStreams, streamResponses, pageErrors })}`,
+            { cause: error }
+          );
+        }
+        assert.deepEqual(
+          [...new Set(requestedStreams.map((request) => request.streamId))],
+          [streamId]
+        );
+        return {
+          homeRequests: homeRequests.length,
+          sidebarRequests: sidebarRequests.length,
+          openedRequests: requestedStreams,
+          streamResponses,
+          sessionUrl,
+          visibleHistory: await history.textContent(),
+        };
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await fixture.stop();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

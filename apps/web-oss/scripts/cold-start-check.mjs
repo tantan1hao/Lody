@@ -1,13 +1,15 @@
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
-const require = createRequire(new URL('../../../packages/components/package.json', import.meta.url));
+const require = createRequire(
+  new URL('../../../packages/components/package.json', import.meta.url)
+);
 const { chromium } = require('@playwright/test');
 const viewport = { width: 390, height: 844 };
 const latencyMs = 100;
 const downloadBytesPerSecond = 190_000;
 const budgetMs = 20_000;
-const budgetBytes = downloadBytesPerSecond * budgetMs / 1000;
+const budgetBytes = (downloadBytesPerSecond * budgetMs) / 1000;
 const observationTimeoutMs = 45_000;
 
 function observeTransfers(cdp) {
@@ -27,8 +29,9 @@ function observeTransfers(cdp) {
     const transfer = transfers.get(requestId);
     if (!transfer) return;
     transfer.status = response.status;
-    transfer.encoding = Object.entries(response.headers)
-      .find(([name]) => name.toLowerCase() === 'content-encoding')?.[1];
+    transfer.encoding = Object.entries(response.headers).find(
+      ([name]) => name.toLowerCase() === 'content-encoding'
+    )?.[1];
     if (response.encodedDataLength > 0) {
       transfer.arrived += response.encodedDataLength;
       transfer.chunks.push([timestamp, response.encodedDataLength]);
@@ -62,7 +65,10 @@ function observeTransfers(cdp) {
         encoding,
         error,
         startMs: Math.round((timestamp - documentRequest.timestamp) * 1000),
-        endMs: finished === undefined ? undefined : Math.round((finished - documentRequest.timestamp) * 1000),
+        endMs:
+          finished === undefined
+            ? undefined
+            : Math.round((finished - documentRequest.timestamp) * 1000),
         bytes: chunks.reduce((sum, [at, bytes]) => sum + (at <= cutoff ? bytes : 0), 0),
       }));
   };
@@ -70,28 +76,37 @@ function observeTransfers(cdp) {
 
 async function measure(url) {
   const channel = existsSync(chromium.executablePath()) ? undefined : 'chrome';
+  const localOnly = process.env.LODY_COLD_START_LOCAL_ONLY === '1';
+  const { hostname, origin, protocol } = new URL(url);
+  if (
+    localOnly &&
+    (protocol !== 'http:' || !['127.0.0.1', '[::1]', 'localhost'].includes(hostname))
+  ) {
+    throw new Error('Local-only checks require a loopback HTTP URL');
+  }
   const browser = await chromium.launch({ headless: true, channel });
+  let context;
   try {
-    const context = await browser.newContext({
+    context = await browser.newContext({
       locale: 'zh-CN',
       viewport,
       isMobile: true,
       hasTouch: true,
       serviceWorkers: 'block',
     });
-    if (process.env.LODY_COLD_START_LOCAL_ONLY === '1') {
-      const origin = new URL(url).origin;
-      await context.route('**/*', (route) =>
-        new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
-      );
-    }
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     const transfersAt = observeTransfers(cdp);
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.name));
     await cdp.send('Network.enable');
-    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+    if (localOnly) {
+      await cdp.send('Network.setBlockedURLs', {
+        urlPatterns: [{ urlPattern: `${origin}/*`, block: false }],
+        urls: ['http://*', 'https://*', 'ws://*', 'wss://*'],
+      });
+    }
+    // A fresh context starts cold while still allowing reuse of this navigation's preloads.
     await cdp.send('Network.emulateNetworkConditions', {
       offline: false,
       latency: latencyMs,
@@ -102,29 +117,40 @@ async function measure(url) {
     let navigationError;
     try {
       await page.goto(url, { waitUntil: 'commit', timeout: observationTimeoutMs });
-      const handle = await page.waitForFunction(() => {
-        function visible(element) {
-          if (!element?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
-          const { top, bottom, left, right } = element.getBoundingClientRect();
-          return bottom > 0 && right > 0 && top < innerHeight && left < innerWidth;
-        }
-        const root = document.getElementById('root');
-        const failure = root?.querySelector('[data-role="status"]')?.parentElement;
-        const screen = [...root?.querySelectorAll('[data-home-glance-row], [data-home-glance-empty]') ?? []]
-          .some((element) => element.textContent.trim() && visible(element));
-        const login = root?.querySelector('input[type="password"]');
-        const type = visible(failure) && /启动失败|Boot failed/.test(failure.innerText)
-          ? 'boot-failed'
-          : visible(login) ? 'login-required'
-          : screen ? 'home-content'
-          : undefined;
-        return type && {
-          type,
-          timeMs: Math.round(performance.now()),
-          wallMs: performance.timeOrigin + performance.now(),
-          detail: type === 'boot-failed' ? failure.innerText : undefined,
-        };
-      }, undefined, { timeout: observationTimeoutMs });
+      const handle = await page.waitForFunction(
+        () => {
+          function visible(element) {
+            if (!element?.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+              return false;
+            const { top, bottom, left, right } = element.getBoundingClientRect();
+            return bottom > 0 && right > 0 && top < innerHeight && left < innerWidth;
+          }
+          const root = document.getElementById('root');
+          const failure = root?.querySelector('[data-role="status"]')?.closest('[role="alert"]');
+          const screen = [
+            ...(root?.querySelectorAll('[data-home-glance-row], [data-home-glance-empty]') ?? []),
+          ].some((element) => element.textContent.trim() && visible(element));
+          const login = root?.querySelector('input[type="password"]');
+          const type =
+            visible(failure) && /启动失败|Boot failed/.test(failure.innerText)
+              ? 'boot-failed'
+              : visible(login)
+                ? 'login-required'
+                : screen
+                  ? 'home-content'
+                  : undefined;
+          return (
+            type && {
+              type,
+              timeMs: Math.round(performance.now()),
+              wallMs: performance.timeOrigin + performance.now(),
+              detail: type === 'boot-failed' ? failure.innerText : undefined,
+            }
+          );
+        },
+        undefined,
+        { timeout: observationTimeoutMs }
+      );
       firstScreen = await handle.jsonValue();
     } catch (error) {
       navigationError = error.name;
@@ -148,11 +174,19 @@ async function measure(url) {
       transfers,
     };
     console.log(JSON.stringify(result, null, 2));
-    if (result.homeContentMs === null || result.homeContentMs > budgetMs || result.downloadedBytes > budgetBytes) {
+    if (
+      result.homeContentMs === null ||
+      result.homeContentMs > budgetMs ||
+      result.downloadedBytes > budgetBytes
+    ) {
       process.exitCode = 1;
     }
   } finally {
-    await browser.close();
+    try {
+      await context?.close();
+    } finally {
+      await browser.close();
+    }
   }
 }
 

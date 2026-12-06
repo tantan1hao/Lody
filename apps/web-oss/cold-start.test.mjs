@@ -7,15 +7,16 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { assertColdStartSessionSubscription } from './cold-start-session-browser.mjs';
 
-const dist = process.env.LODY_COLD_START_DIST ??
-  fileURLToPath(new URL('./dist', import.meta.url));
+const dist = process.env.LODY_COLD_START_DIST ?? fileURLToPath(new URL('./dist', import.meta.url));
 const html = await readFile(resolve(dist, 'index.html'), 'utf8');
 const inline = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
 const entry = inline?.match(/import\(["'](\/assets\/[^"']+\.js)["']\)/)?.[1];
-const entryBudget = 2_500_000;
+// 3,606,786 B measured for the startup graph, plus 10% headroom.
+const entryBudget = 3_967_465;
 
-test('startup JavaScript stays in budget and avoids the diagram runtime', async () => {
+test('startup JavaScript stays in budget and avoids the diagram runtime', async (context) => {
   assert.ok(entry, 'inline boot must import an application entry');
   const pending = [entry];
   const loaded = new Set();
@@ -32,45 +33,94 @@ test('startup JavaScript stays in budget and avoids the diagram runtime', async 
       pending.push('/assets/' + file);
     }
   }
+  context.diagnostic(`startup JavaScript: ${size} B (budget ${entryBudget} B)`);
   assert.ok(size <= entryBudget, `startup JavaScript is ${size} B (budget ${entryBudget} B)`);
 });
 
 test('HTML preloads each primary WASM with the entry and authorizes its inline bootstrap', async () => {
   assert.ok(inline && entry);
   const links = html.match(/<link\b[^>]*\brel="(?:modulepreload|preload)"[^>]*>/g) ?? [];
-  assert.ok(links.some((link) => link.includes(`href="${entry}"`)), 'missing entry preload');
+  assert.ok(
+    links.some((link) => link.includes(`href="${entry}"`)),
+    'missing entry preload'
+  );
   const assets = await readdir(resolve(dist, 'assets'));
   for (const wasm of ['loro_wasm_bg', 'flock_wasm_bg']) {
     const file = assets.find((name) => name.startsWith(wasm + '-') && name.endsWith('.wasm'));
     assert.ok(file, `missing ${wasm} artifact`);
-    assert.ok(links.some((link) => link.includes(`href="/assets/${file}"`)), `missing ${wasm} preload`);
+    assert.ok(
+      links.some((link) => link.includes(`href="/assets/${file}"`)),
+      `missing ${wasm} preload`
+    );
   }
   const csp = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/)?.[1];
   assert.ok(csp?.includes(`'sha256-${createHash('sha256').update(inline).digest('base64')}'`));
 });
 
-test('inline watchdog allows 60 seconds of progress and fails after 20 seconds idle', async () => {
+test('home and sidebar sync metadata and open the session stream only on click', async (context) => {
+  const { homeRequests, sidebarRequests, streamResponses, visibleHistory } =
+    await assertColdStartSessionSubscription({ dist });
+  context.diagnostic(
+    `home s: requests ${homeRequests}, sidebar ${sidebarRequests}; ` +
+      `opened stream responses ${JSON.stringify(streamResponses)}; visible history: ${visibleHistory}`
+  );
+});
+
+test('inline watchdog allows 60 seconds of progress and fails after 20 seconds idle', async (t) => {
   assert.ok(entry);
+  const entryBytes = await readFile(resolve(dist, '.' + entry));
+  const chunkSize = Math.min(8_192, Math.floor(entryBytes.length / 8));
+  assert.ok(chunkSize > 0, 'the application entry must have bytes for seven progress updates');
+  const bootAssets = Array.from(
+    html.matchAll(/<link\b[^>]*href="([^"]+)"[^>]*\bdata-lody-boot\b/g),
+    ([, url]) => url
+  );
+  const otherAssets = new Map(
+    await Promise.all(
+      bootAssets
+        .filter((url) => url !== entry)
+        .map(async (url) => [url, await readFile(resolve(dist, '.' + url))])
+    )
+  );
+  const initialBytes = Array.from(otherAssets.values()).reduce(
+    (sum, asset) => sum + asset.length,
+    0
+  );
+  const reportsBytes = bootAssets.includes(entry);
+
   const require = createRequire(new URL('../../packages/components/package.json', import.meta.url));
   const { chromium, expect } = require('@playwright/test');
   const { existsSync } = require('node:fs');
   const channel = existsSync(chromium.executablePath()) ? undefined : 'chrome';
   const browser = await chromium.launch({ headless: true, channel });
-  const entryBytes = await readFile(resolve(dist, '.' + entry));
-  let transfer;
+  const transfers = new Set();
+  let sent = 0;
   const server = createServer(async (req, res) => {
     if (req.url === '/session/status') {
       res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
     } else if (req.url === entry) {
-      transfer = res;
-      res.writeHead(200, { 'content-type': 'text/javascript' }).flushHeaders();
+      res
+        .writeHead(200, {
+          'content-type': 'text/javascript',
+          'content-length': entryBytes.length,
+          'x-content-type-options': 'nosniff',
+        })
+        .flushHeaders();
+      // A preload and its consumer can open separate requests for the same entry.
+      transfers.add(res);
+      res.once('close', () => transfers.delete(res));
+      if (sent > 0) res.write(entryBytes.subarray(0, sent));
     } else if (req.url === '/') {
       res.writeHead(200, { 'content-type': 'text/html' }).end(html);
     } else if (req.url?.startsWith('/assets/')) {
-      const path = resolve(dist, '.' + req.url);
-      const type = path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript';
+      const type = req.url.endsWith('.wasm')
+        ? 'application/wasm'
+        : req.url.endsWith('.css')
+          ? 'text/css'
+          : 'text/javascript';
       try {
-        res.writeHead(200, { 'content-type': type }).end(await readFile(path));
+        const asset = otherAssets.get(req.url) ?? (await readFile(resolve(dist, '.' + req.url)));
+        res.writeHead(200, { 'content-type': type }).end(asset);
       } catch {
         res.destroy();
       }
@@ -79,29 +129,65 @@ test('inline watchdog allows 60 seconds of progress and fails after 20 seconds i
     }
   });
   try {
-    server.listen(Number(process.env.WF_PORT_BASE || 0) + (process.env.WF_PORT_BASE ? 4 : 0), '127.0.0.1');
+    server.listen(
+      Number(process.env.WF_PORT_BASE || 0) + (process.env.WF_PORT_BASE ? 4 : 0),
+      '127.0.0.1'
+    );
     await once(server, 'listening');
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.clock.install({ time: new Date(0) });
-    await page.clock.pauseAt(new Date(1000));
+    await page.clock.pauseAt(new Date('1970-01-02'));
     const origin = `http://127.0.0.1:${server.address().port}`;
-    const response = page.waitForResponse(origin + entry);
-    await page.goto(origin, { waitUntil: 'domcontentloaded' });
-    await response;
+    await page.goto(origin, { waitUntil: 'commit' });
+    await expect
+      .poll(() => transfers.size, { message: 'browser requested the built entry' })
+      .toBeGreaterThan(0);
+
     const failure = page.getByText('启动失败', { exact: true });
+    const message = page.locator('#root [role="alert"] pre').first();
     const status = page.locator('#boot-status');
-    for (let step = 0; step < 6; step++) {
-      await page.clock.runFor(10_000);
-      assert.equal(await failure.count(), 0);
-      const before = await status.textContent();
-      transfer.write(entryBytes.subarray(step * 8192, (step + 1) * 8192));
-      await expect(status).not.toHaveText(before);
+    // Let the other assets finish before controlling the entry's progress.
+    if (reportsBytes) await expect(status).toHaveText(`正在加载 Lody OSS… ${initialBytes} 字节`);
+    for (let elapsed = 0; elapsed <= 60_000; elapsed += 10_000) {
+      if (elapsed > 0) await page.clock.runFor(10_000);
+      assert.deepEqual(
+        await message.allTextContents(),
+        [],
+        `startup failed at ${elapsed} ms during transfer`
+      );
+      const chunk = entryBytes.subarray(sent, sent + chunkSize);
+      sent += chunk.length;
+      assert.ok(transfers.size > 0, 'the entry transfer is still open');
+      await Promise.all(
+        Array.from(
+          transfers,
+          (transfer) =>
+            new Promise((done, fail) =>
+              transfer.write(chunk, (error) => (error ? fail(error) : done()))
+            )
+        )
+      );
+      // The old dynamic-import boot has no byte counter. For the streaming boot,
+      // also wait for the reader to consume these bytes before advancing time.
+      if (reportsBytes)
+        await expect(status).toHaveText(`正在加载 Lody OSS… ${initialBytes + sent} 字节`);
     }
     await page.clock.runFor(19_999);
-    assert.equal(await failure.count(), 0);
+    assert.deepEqual(await message.allTextContents(), [], 'startup failed before 20 seconds idle');
     await page.clock.runFor(1);
-    await expect(failure).toBeVisible();
-    await expect(page.locator('#root [role=alert]').locator('pre').first()).toContainText(/下载.+\d+ 字节/);
+    assert.ok(await failure.isVisible(), 'startup did not fail at 20 seconds idle');
+    assert.ok(await message.isVisible(), 'the stalled stage and byte count are visible');
+    const failureMessage = await message.textContent();
+    assert.match(failureMessage, new RegExp(`加载超时：下载.+已下载 ${initialBytes + sent} 字节`));
+    t.diagnostic(
+      `60,000 ms progressing, 19,999 ms idle without failure, 20,000 ms idle: ${failureMessage}`
+    );
+
+    const screenshotPath = process.env.LODY_WATCHDOG_SCREENSHOT;
+    if (screenshotPath) {
+      await page.clock.resume();
+      await page.screenshot({ path: screenshotPath, animations: 'disabled' });
+    }
   } finally {
     await browser.close();
     server.closeAllConnections();

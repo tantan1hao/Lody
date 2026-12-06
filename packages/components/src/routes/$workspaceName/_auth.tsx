@@ -1,5 +1,5 @@
 import { createFileRoute, Navigate, Outlet, useLocation } from '@tanstack/react-router';
-import { lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOrganization } from '@/hooks/useOrganization';
 import { useAtomValue, useSetAtom } from 'jotai';
@@ -31,6 +31,7 @@ import { scheduleOneSignalTask } from '@/lib/onesignal';
 import { RouteSuspense } from '@/components/route-suspense';
 import { RouteMessage } from '@/components/route-message';
 import { LoadingPlaceholder } from '@/components/loading-placeholder';
+import { MainLayout } from '@/components/main-layout';
 import { useVisibleMachineMetas } from '@/hooks/use-visible-machine-metas';
 import { useFireOncePerKey } from '@/hooks/use-fire-once';
 import { writeLastAppRoutePath } from '@/lib/last-app-route';
@@ -48,11 +49,6 @@ import { pendingMainBrainCardDropAtom } from '@/lib/wf-card-drag';
 import { useResolvedWorkspaceScope } from '../../hooks/use-resolved-workspace-scope';
 
 const AUTH_ROUTE_ONESIGNAL_LOGIN_IDLE_TIMEOUT_MS = 10_000;
-
-const LazyMainLayout = lazy(async () => {
-  const module = await import('@/components/main-layout');
-  return { default: module.MainLayout };
-});
 
 function normalizeConvexSiteUrl(rawUrl: string | undefined): string | null {
   const trimmed = rawUrl?.trim();
@@ -90,7 +86,7 @@ function LocalPlatformLayoutContent({ workspaceName }: { workspaceName: string }
 
   return (
     <RouteSuspense>
-      <LazyMainLayout>
+      <MainLayout>
         <AuthedWorkspaceRouteTracker />
         <CrossWindowMainBrainCardReceiver />
         <Outlet />
@@ -100,7 +96,7 @@ function LocalPlatformLayoutContent({ workspaceName }: { workspaceName: string }
         <CommandPalette />
         <AutoArchivePrWatcher />
         <AutoExternalAgentHistoryWatcher />
-      </LazyMainLayout>
+      </MainLayout>
     </RouteSuspense>
   );
 }
@@ -377,20 +373,20 @@ function AuthedLayoutContent({
     if (!currentWorkspaceId) {
       return (
         <RouteSuspense>
-          <LazyMainLayout workspaceReady={false}>
+          <MainLayout workspaceReady={false}>
             <LoadingPlaceholder
               variant="content"
               title={t('workspace.route.switchingTitle')}
               description={t('workspace.route.switchingDescription')}
             />
-          </LazyMainLayout>
+          </MainLayout>
         </RouteSuspense>
       );
     }
 
     return (
       <RouteSuspense>
-        <LazyMainLayout>
+        <MainLayout>
           <AuthedWorkspaceRouteTracker />
           <CrossWindowMainBrainCardReceiver />
           <Outlet />
@@ -401,7 +397,7 @@ function AuthedLayoutContent({
           <AutoArchivePrWatcher />
           <AutoExternalAgentHistoryWatcher />
           <WorkspaceCheckoutPendingDialog />
-        </LazyMainLayout>
+        </MainLayout>
       </RouteSuspense>
     );
   }
@@ -457,7 +453,7 @@ function AuthedLayoutContent({
 
   return (
     <RouteSuspense>
-      <LazyMainLayout>
+      <MainLayout>
         <AuthedWorkspaceRouteTracker />
         <CrossWindowMainBrainCardReceiver />
         <Outlet />
@@ -467,7 +463,7 @@ function AuthedLayoutContent({
         <AutoArchivePrWatcher />
         <AutoExternalAgentHistoryWatcher />
         <WorkspaceCheckoutPendingDialog />
-      </LazyMainLayout>
+      </MainLayout>
     </RouteSuspense>
   );
 }

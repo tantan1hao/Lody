@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useMatchRoute, useParams } from '@tanstack/react-router';
 import { mobileDrawerOpenAtom, mobileGlassPowerSaveAtom } from '../../atoms';
@@ -8,7 +8,6 @@ import { useMobileSyncPhaseDriver } from '../../hooks/use-mobile-sync-phase-driv
 import { MobileConnectionStatus } from './mobile-connection-status';
 import { watchMobileGlassMode } from './mobile-glass';
 import { ErrorBoundary } from '../error-boundary';
-import { LoroAppSidebar } from '../loro-app-sidebar';
 import { MobileSidebarDrawer } from './mobile-sidebar-drawer';
 import { TerminalDockHost } from '../terminal-dock-host';
 import {
@@ -23,6 +22,9 @@ import {
    per-route lazy loading of those surfaces. */
 const MobileWorkspaceStack = lazy(() =>
   import('./mobile-workspace-stack').then((m) => ({ default: m.MobileWorkspaceStack }))
+);
+const LoroAppSidebar = lazy(() =>
+  import('../loro-app-sidebar').then((module) => ({ default: module.LoroAppSidebar }))
 );
 
 /* The legacy `MobileBottomNavigation` (chat / archive / settings / more)
@@ -45,6 +47,7 @@ export function MobileWorkspaceLayout({
   // search-only navigations don't re-render the whole mobile shell.
   const pathname = useLocation({ select: (l) => l.pathname });
   const [drawerOpen, setDrawerOpen] = useAtom(mobileDrawerOpenAtom);
+  const [sidebarOpened, setSidebarOpened] = useState(drawerOpen);
   const mobileGlassPowerSave = useAtomValue(mobileGlassPowerSaveAtom);
   const params = useParams({ strict: false });
   const workspaceName = params.workspaceName;
@@ -66,6 +69,10 @@ export function MobileWorkspaceLayout({
   useMobileSyncPhaseDriver(workspaceReady);
 
   useEffect(() => {
+    if (drawerOpen) setSidebarOpened(true);
+  }, [drawerOpen]);
+
+  useEffect(() => {
     if (typeof document === 'undefined') return;
     return watchMobileGlassMode({
       root: document.documentElement,
@@ -79,7 +86,11 @@ export function MobileWorkspaceLayout({
     <div className={getMobileMainLayoutRootClassName()}>
       <MobileSidebarDrawer open={drawerOpen} onOpenChange={setDrawerOpen} width={320}>
         <ErrorBoundary name="AppSidebar" variant="section" resetKeys={[pathname]}>
-          <LoroAppSidebar className="h-full" />
+          {sidebarOpened || drawerOpen ? (
+            <Suspense fallback={null}>
+              <LoroAppSidebar className="h-full" />
+            </Suspense>
+          ) : null}
         </ErrorBoundary>
       </MobileSidebarDrawer>
 

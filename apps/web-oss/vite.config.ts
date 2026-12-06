@@ -44,16 +44,26 @@ function webBootAssets(): Plugin {
       if (!entry || entry.type !== 'chunk' || entry.imports.length !== 0) {
         throw new Error('Web boot must be a self-contained entry');
       }
-      const app = entry.dynamicImports.map((name) => bundle[name]).find(
-        (asset) => asset?.type === 'chunk' && asset.exports.includes('mountApp')
-      );
+      if (entry.dynamicImports.length !== 1) {
+        throw new Error('Web boot must dynamically import exactly one application entry');
+      }
+      const app = bundle[entry.dynamicImports[0]];
       if (!app || app.type !== 'chunk') throw new Error('Missing Web application entry');
       const assets = new Set<string>();
       function addScript(name: string) {
         const chunk = bundle[name];
         if (chunk?.type !== 'chunk' || chunk === entry || assets.has(name)) return;
+        const diagramRuntime = Object.keys(chunk.modules).find(
+          (id) => isMermaidRuntimeDependency(id) || id.includes('/node_modules/mermaid/')
+        );
+        if (diagramRuntime) {
+          throw new Error(
+            `Mermaid runtime is in the Web startup graph: ${name} (${diagramRuntime})`
+          );
+        }
         assets.add(name);
         chunk.imports.forEach(addScript);
+        chunk.viteMetadata?.importedCss.forEach((file) => assets.add(file));
       }
       addScript(app.fileName);
       for (const prefix of ['loro_wasm_bg-', 'flock_wasm_bg-']) {
@@ -63,8 +73,9 @@ function webBootAssets(): Plugin {
         if (!name) throw new Error(`Missing Web startup asset ${prefix}`);
         assets.add(name);
       }
-      const preloads = Array.from(assets, (name) =>
-        `<link rel="preload" as="fetch" crossorigin href="/${name}" data-lody-boot>`
+      const preloads = Array.from(
+        assets,
+        (name) => `<link rel="preload" as="fetch" crossorigin href="/${name}" data-lody-boot>`
       ).join('\n    ');
       const directory = output.dir!;
       const htmlPath = resolve(directory, 'index.html');
@@ -78,9 +89,10 @@ function webBootAssets(): Plugin {
       if (!script.test(html)) throw new Error('Missing Web boot script tag');
       await writeFile(
         htmlPath,
-        html.replace(script, () => `<script type="module">${code}</script>`)
+        html
+          .replace(script, () => `<script type="module">${code}</script>`)
           .replace('</head>', () => `    ${preloads}\n  </head>`)
-          .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`),
+          .replace("'wasm-unsafe-eval'", `'wasm-unsafe-eval' 'sha256-${hash}'`)
       );
       await Promise.all(
         Object.entries(bundle)
@@ -88,7 +100,7 @@ function webBootAssets(): Plugin {
           .map(async ([name]) => {
             const path = resolve(directory, name);
             await writeFile(`${path}.gz`, gzipSync(await readFile(path), { level: 9 }));
-          }),
+          })
       );
     },
   };
@@ -130,15 +142,14 @@ export default defineConfig({
     minify: true,
     cssMinify: true,
     sourcemap: false,
+    // The icon catalog resolves URLs eagerly; let the browser fetch only icons it renders.
+    assetsInlineLimit: (file) =>
+      /\/components\/icons\/file-icons\/[^?]+\.svg$/.test(file) ? false : undefined,
     rollupOptions: {
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
-          if (isMermaidRuntimeDependency(id)) return 'mermaid-deps';
-          if (id === resolve(__dirname, 'src/main.tsx')) return 'web-app';
-          if (id.includes('/node_modules/streamdown/')) return 'streamdown';
-          if (id.includes('/node_modules/mermaid/')) return 'mermaid-runtime';
-          return undefined;
+          return isMermaidRuntimeDependency(id) ? 'mermaid-deps' : undefined;
         },
       },
     },
