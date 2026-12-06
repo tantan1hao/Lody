@@ -1,6 +1,14 @@
 import { Duration, Effect, Fiber, TestClock, TestContext } from 'effect';
-import { describe, expect, it } from 'vitest';
-import { deriveLodyConnectionUiState } from '../src/atoms/control-connection';
+import { createStore } from 'jotai';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  browserOnlineAtom,
+  dataSaverAtom,
+  deriveLodyConnectionUiState,
+  lodyConnectionProbeEffectAtom,
+  lodyConnectionProbeUrlAtom,
+  lodyControlConnectionStateAtom,
+} from '../src/atoms/control-connection';
 import {
   computeLocalReconnectDelayMs,
   waitForLocalReconnectDelayEffect,
@@ -87,6 +95,58 @@ describe('deriveLodyConnectionUiState', () => {
       })
     ).toBe('offline');
   });
+});
+
+it('uses the current probe’s wire time and falls back when that probe has no timing', async () => {
+  vi.useFakeTimers();
+  const timings = new Map<string, { requestStart: number; responseEnd: number }>();
+  const endpoint = 'https://fixture.invalid/probe';
+  const queueMs = 2_000;
+  let wireMs: number | undefined = 100;
+  vi.stubGlobal('performance', {
+    now: () => Date.now(),
+    getEntriesByName: (url: string) => {
+      const entry = timings.get(url);
+      return entry ? [entry] : [];
+    },
+  });
+  vi.stubGlobal('fetch', async (url: string) => {
+    const requestStart = Date.now() + queueMs;
+    const wire = wireMs;
+    await new Promise((resolve) => setTimeout(resolve, queueMs + (wire ?? 100)));
+    if (wire !== undefined) timings.set(url, { requestStart, responseEnd: Date.now() });
+    return new Response('ok');
+  });
+
+  const store = createStore();
+  store.set(browserOnlineAtom, true);
+  store.set(lodyControlConnectionStateAtom, 'online');
+  store.set(lodyConnectionProbeUrlAtom, endpoint);
+  const dispose = store.sub(lodyConnectionProbeEffectAtom, () => {});
+  try {
+    await vi.advanceTimersByTimeAsync(10_300);
+    expect(store.get(dataSaverAtom)).toBe(false);
+
+    wireMs = 1_700;
+    await vi.advanceTimersByTimeAsync(11_400);
+    expect(store.get(dataSaverAtom)).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_700);
+    expect(store.get(dataSaverAtom)).toBe(true);
+
+    wireMs = 100;
+    await vi.advanceTimersByTimeAsync(8_200);
+    expect(store.get(dataSaverAtom)).toBe(true);
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(store.get(dataSaverAtom)).toBe(false);
+
+    wireMs = undefined;
+    await vi.advanceTimersByTimeAsync(12_300);
+    expect(store.get(dataSaverAtom)).toBe(true);
+  } finally {
+    dispose();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });
 
 describe('computeLocalReconnectDelayMs', () => {

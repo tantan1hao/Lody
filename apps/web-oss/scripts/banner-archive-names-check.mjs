@@ -230,7 +230,21 @@ let shotIndex = 0;
 try {
   const board = join(dir, 'board.json');
   const probeDelayFile = join(dir, 'probe-delay-ms');
-  await writeFile(board, JSON.stringify({ wfBoard: { at: Date.now(), cards: [], holds: [] } }));
+  await writeFile(board, JSON.stringify({
+    wfBoard: {
+      at: Date.now(),
+      cards: [{
+        card: 'banner-check-completed',
+        project: '测试项目',
+        title: '已验收的测试卡',
+        owner: '测试',
+        status: 'done',
+        tone: 'ok',
+        updatedAt: Math.floor(Date.now() / 1000),
+      }],
+      holds: [],
+    },
+  }));
   await writeFile(probeDelayFile, '0');
   fixture = await startFixture({ board, probeDelayFile });
   const { origin, child } = fixture;
@@ -239,6 +253,18 @@ try {
     throw new Error('fixture is not serving the given dist build');
   }
   if (child.exitCode !== null) throw new Error('fixture exited early');
+  const auth = await fetch(origin + '/session/status', { signal: AbortSignal.timeout(5000) });
+  expect(auth.status).toBe(200);
+  expect(auth.headers.get('content-type')).toContain('text/plain');
+  expect((await auth.text()).trim()).toBe('ok');
+  const config = await fetch(origin + '/.well-known/lody-oss.json', {
+    signal: AbortSignal.timeout(5000),
+  });
+  expect(config.status).toBe(200);
+  const { controlOrigin, workspace } = await config.json();
+  expect(controlOrigin).toBe(origin);
+  expect(workspace.id).toBe(workspaceId);
+  console.log('Doctor OK', child.pid, origin, workspaceId);
   await seedStreams(origin);
 
   const singleProcessArgs =
@@ -250,6 +276,7 @@ try {
     shotIndex += 1;
     const file = String(shotIndex).padStart(2, '0') + '-' + name + '.png';
     await page.screenshot({ path: join(proof, file), timeout: 10_000 });
+    await writeFile(join(proof, file.replace(/\.png$/, '.aria.yml')), await page.locator('body').ariaSnapshot());
     shotNames.push(file);
     console.log('[shot]', file);
   }
@@ -294,7 +321,25 @@ try {
   }
 
   async function tapLocator(page, locator, name, mobile) {
-    await tapBox(page, await stableBox(page, locator, name), name, mobile);
+    const box = await stableBox(page, locator, name);
+    const hittable = await locator.evaluate((element, { x, y, width, height }) => {
+      const hit = document.elementFromPoint(Math.round(x + width / 2), Math.round(y + height / 2));
+      return element.contains(hit);
+    }, box);
+    if (!hittable) {
+      const hit = await coveredAt(page, Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2));
+      throw new Error(name + ' does not receive its center tap: ' + hit);
+    }
+    await tapBox(page, box, name, mobile);
+  }
+
+  async function assertBottomControl(locator, name) {
+    await expect(locator).toBeVisible();
+    await expect.poll(() => locator.evaluate((element) => {
+      const { left, right, top, bottom } = element.getBoundingClientRect();
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return bottom <= innerHeight && bottom > innerHeight - 125 && element.contains(hit);
+    }), { message: name + ' visible and hittable at the bottom' }).toBe(true);
   }
 
   async function topButtonBox(page) {
@@ -379,13 +424,14 @@ try {
     const after = await target.boundingBox();
     const banner = await bannerBox(page);
     if (!after || !banner) throw new Error(name + ' missing after the bar');
+    await expect(page.locator('[data-slow-network-banner]')).toContainText('网慢');
     const jump = after.y - before.y;
     console.log(
       '[jump]',
       name,
       'content +' + jump.toFixed(1) + 'px, bar ' + banner.height.toFixed(1) + 'px'
     );
-    if (jump > banner.height + 2) {
+    if (Math.abs(jump) > banner.height + 2) {
       throw new Error(name + ' jumped ' + jump + 'px, bar is ' + banner.height + 'px');
     }
     if (banner.y + banner.height > after.y + 1) {
@@ -394,39 +440,95 @@ try {
     return banner.height;
   }
 
-  async function timeBannerGone(page, cdp, target, name, keepBandwidth = false) {
+  async function networkSnapshot(page) {
+    return page.evaluate(() => ({
+      now: performance.now(),
+      transitions: window.bannerTransitions,
+      probes: performance.getEntriesByType('resource')
+        .filter((entry) => new URL(entry.name).searchParams.has('lodyProbe'))
+        .map((entry) => ({
+          start: entry.startTime,
+          sent: entry.requestStart,
+          end: entry.responseEnd,
+          wire: entry.requestStart > 0 ? entry.responseEnd - entry.requestStart : null,
+          status: entry.responseStatus,
+        })),
+    }));
+  }
+
+  async function observeSessionNetwork(page, name, slow) {
+    const before = await networkSnapshot(page);
+    expect(await bannerCount(page)).toBe(slow ? 1 : 0);
+    await delay(30_000);
+    const after = await networkSnapshot(page);
+    const samples = after.probes.filter((probe) => probe.start >= before.now);
+    const transitions = after.transitions.slice(before.transitions.length);
+    const starts = await page.evaluate(
+      ({ start, end }) => window.probeStarts.filter((time) => time >= start && time < end),
+      { start: before.now, end: after.now }
+    );
+    const label = name.replaceAll(' ', '-') + (slow ? '-slow' : '-fast');
+    await writeFile(join(proof, label + '-probes.json'), JSON.stringify({
+      windowMs: after.now - before.now,
+      transitions,
+      starts,
+      samples,
+    }, null, 2));
+    expect(transitions, name + ' banner transitions over 30s').toEqual([]);
+    expect(await bannerCount(page)).toBe(slow ? 1 : 0);
+    console.log('[30s]', label, starts.length + ' started, ' + samples.length + ' completed');
+    expect(samples.length, name + ' completed probes').toBeGreaterThanOrEqual(3);
+    if (slow) {
+      // The last started request may still be in flight at the end of the window.
+      expect(starts.length, name + ' probe starts in 30s').toBeLessThanOrEqual(20);
+      for (let index = 1; index < samples.length; index += 1) {
+        const gap = samples[index].start - samples[index - 1].end;
+        expect(gap, name + ' delay after the prior probe').toBeGreaterThanOrEqual(1900);
+        expect(gap, name + ' delay after the prior probe').toBeLessThanOrEqual(2500);
+      }
+    } else {
+      for (const probe of samples) {
+        expect(probe.status, name + ' fast probe status').toBe(200);
+        expect(probe.wire, name + ' fast probe RTT').not.toBeNull();
+        expect(probe.wire, name + ' fast probe RTT').toBeLessThanOrEqual(200);
+      }
+    }
+  }
+
+  async function timeBannerGone(page, cdp, target, name) {
     const before = await target.boundingBox();
     const banner = await bannerBox(page);
-    if ((await bannerCount(page)) === 0) throw new Error(name + ' bar was already gone');
-    const started = Date.now();
-    await clearThrottle(cdp, keepBandwidth ? { keepBandwidth: true } : {});
-    let gone = false;
-    while (Date.now() - started <= 10_000) {
-      if ((await bannerCount(page)) === 0) {
-        gone = true;
-        break;
+    if (!before || !banner) throw new Error(name + ' missing before recovery');
+    const recovery = await networkSnapshot(page);
+    await clearThrottle(cdp, { keepBandwidth: true });
+    let result;
+    try {
+      await expect.poll(async () => {
+        result = await networkSnapshot(page);
+        return result.transitions.slice(recovery.transitions.length).some(({ shown }) => !shown);
+      }, { timeout: 45_000 }).toBe(true);
+    } finally {
+      if (result) {
+        await writeFile(join(proof, name.replaceAll(' ', '-') + '-recovery.json'), JSON.stringify({
+          after: recovery.now,
+          transitions: result.transitions.slice(recovery.transitions.length),
+          samples: result.probes.filter((probe) => probe.end >= recovery.now),
+        }, null, 2));
       }
-      await delay(200);
     }
-    const elapsed = Date.now() - started;
-    console.log('[recover]', name, gone ? 'gone in ' + elapsed + 'ms' : 'still up after ' + elapsed + 'ms');
-    if (!gone) {
-      const info = await page.evaluate(() =>
-        performance
-          .getEntriesByType('resource')
-          .filter((entry) => entry.name.includes('lody-oss') || entry.name.includes('lodyProbe'))
-          .map((entry) => ({
-            ms: Math.round(entry.duration),
-            queue: Math.round((entry.requestStart || 0) - (entry.fetchStart || 0)),
-            wire:
-              entry.requestStart > 0 ? Math.round(entry.responseEnd - entry.requestStart) : null,
-          }))
-      );
-      console.log('[recover probes]', JSON.stringify(info));
-      throw new Error(name + ' bar still visible after ' + elapsed + 'ms');
+    const hidden = result.transitions.slice(recovery.transitions.length).find(({ shown }) => !shown);
+    const completed = result.probes.filter((probe) => probe.end > recovery.now && probe.end <= hidden.at);
+    let consecutiveNormal = 0;
+    for (const probe of completed) {
+      consecutiveNormal = probe.status === 200 && probe.wire !== null && probe.wire <= 200
+        ? consecutiveNormal + 1
+        : 0;
     }
+    console.log('[recover]', name, consecutiveNormal + ' consecutive normal probes at hide');
+    expect(consecutiveNormal, name + ' normal probes at hide').toBe(3);
+    expect(await bannerCount(page)).toBe(0);
     const after = await target.boundingBox();
-    if (before && banner && after && before.y - after.y > banner.height + 2) {
+    if (!after || Math.abs(before.y - after.y) > banner.height + 2) {
       throw new Error(name + ' jumped more than the bar when it hid');
     }
   }
@@ -448,10 +550,34 @@ try {
       });
       await context.addInitScript(() => {
         localStorage.setItem('lody-language', JSON.stringify('zh_CN'));
+        window.probeStarts = [];
+        const nativeFetch = window.fetch;
+        window.fetch = (input, init) => {
+          if (typeof input === 'string' && new URL(input, location.href).searchParams.has('lodyProbe')) {
+            window.probeStarts.push(performance.now());
+          }
+          return nativeFetch(input, init);
+        };
+        window.bannerTransitions = [];
+        let shown = false;
+        new MutationObserver(() => {
+          const visible = document.querySelector('[data-slow-network-banner]') !== null;
+          if (visible === shown) return;
+          shown = visible;
+          window.bannerTransitions.push({ at: performance.now(), shown });
+        }).observe(document, { childList: true, subtree: true });
       });
-      await context.route('**/*', (route) =>
-        new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
-      );
+      await context.route('**/*', (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname.startsWith('/ds/')) {
+          // The loopback preview only speaks HTTP/1.1. Give its real Streams
+          // reads a separate socket pool so long polls cannot starve the probe.
+          url.hostname = 'localhost';
+          return route.continue({ url: url.href });
+        }
+        return route.continue();
+      });
       await context.routeWebSocket('**/*', (socket) => {
         if (new URL(socket.url()).host === new URL(origin).host) socket.connectToServer();
         else socket.close();
@@ -463,12 +589,16 @@ try {
       await clearThrottle(cdp);
       await run(page, cdp);
     } catch (error) {
-      await page
-        ?.screenshot({
+      if (page) {
+        await page.screenshot({
           path: join(proof, 'failure-' + width + '.png'),
           timeout: 5_000,
-        })
-        .catch(() => {});
+        }).catch(() => {});
+        await writeFile(
+          join(proof, 'failure-' + width + '.aria.yml'),
+          await page.locator('body').ariaSnapshot({ timeout: 5000 })
+        ).catch(() => {});
+      }
       throw error;
     } finally {
       await browser.close().catch(() => {});
@@ -497,9 +627,17 @@ try {
     const back = page.getByRole('button', { name: '返回' }).first();
     const archiveFinished = page.getByRole('button', { name: '归档已结束' }).first();
     if (mobile) await expect(back).toBeVisible();
-    await expect(archiveFinished).toBeVisible();
+    await expect(archiveFinished).toBeEnabled();
     await tapLocator(page, title, tag + ' jiangong title', mobile);
     await tapLocator(page, archiveFinished, tag + ' archive finished', mobile);
+    const archived = page.getByRole('button', { name: /^已归档 1$/ }).first();
+    await expect(archived).toBeVisible();
+    await tapLocator(page, archived, tag + ' jiangong archived cards', mobile);
+    const unarchive = page.getByRole('button', { name: '取消归档' }).first();
+    await unarchive.click();
+    await expect(archiveFinished).toBeEnabled();
+    await expect(page.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 10_000 });
+    await waitForBanner(page);
     if (mobile) {
       await tapLocator(page, back, tag + ' jiangong back', mobile);
       await expect
@@ -507,7 +645,9 @@ try {
         .not.toContain('/jiangong');
     } else {
       await expect(back).toHaveCount(0);
+      const popup = page.waitForEvent('popup', { timeout: 5000 }).catch(() => null);
       await tapBox(page, await topButtonBox(page), tag + ' jiangong top button', mobile);
+      await (await popup)?.close();
     }
     console.log('[ok]', tag, 'jiangong title and archive button are hittable');
 
@@ -526,7 +666,11 @@ try {
       await page.goto(origin + '/', { waitUntil: 'domcontentloaded', timeout: 20_000 });
       const homeHeader = page.locator('header').first();
       await expect(homeHeader).toBeVisible({ timeout: 25_000 });
+      const homeTab = page.getByRole('tab', { name: '对话' }).first();
+      await assertBottomControl(homeTab, tag + ' home tab, clear');
+      await capture(page, tag + '-home-clear');
       await showBannerAndMeasure(page, cdp, homeHeader, tag + ' home header');
+      await assertBottomControl(homeTab, tag + ' home tab, slow');
       await capture(page, tag + '-home-slow');
       await tapBox(page, await topButtonBox(page), tag + ' home top button', mobile);
       await page.keyboard.press('Escape').catch(() => {});
@@ -535,6 +679,8 @@ try {
 
       await page.goto(origin + '/local/chat', { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await expect(page.locator('header').first()).toBeVisible({ timeout: 25_000 });
+      await assertBottomControl(homeTab, tag + ' chat tab, clear');
+      await capture(page, tag + '-chat-clear');
       await showBannerAndMeasure(page, cdp, page.locator('header').first(), tag + ' chat header');
     } else {
       // A fresh desktop load fills the HTTP/1.1 pool, so the probe cannot
@@ -561,28 +707,29 @@ try {
     }
     await capture(page, tag + '-chat-slow');
     await tapBox(page, await topButtonBox(page), tag + ' chat top button', mobile);
+    if (mobile) {
+      const drawer = page.getByRole('dialog', { name: '导航菜单' });
+      await expect(drawer).toBeVisible();
+      await drawer.getByRole('button', { name: '关闭导航菜单' }).click();
+      await expect(drawer).toBeHidden();
+    }
     const chatTab = page.getByRole('tab', { name: '对话' });
     if ((await chatTab.count()) > 0) {
       await tapLocator(page, chatTab.first(), tag + ' chat tab', mobile);
-      await delay(700);
-      const chatTabHeader = page.locator('header:visible').first();
-      await expect(chatTabHeader).toBeVisible({ timeout: 15_000 });
-      const chatBanner = await bannerBox(page);
-      const chatHeaderBox = await chatTabHeader.boundingBox();
-      if (
-        chatBanner &&
-        chatHeaderBox &&
-        chatBanner.y + chatBanner.height > chatHeaderBox.y + 1
-      ) {
-        throw new Error(tag + ' chat tab header is under the slow-network bar');
+      const chatHeader = mobile
+        ? page.getByRole('heading', { name: '主脑', exact: true })
+        : page.locator('header:visible').first();
+      if (mobile) {
+        await expect(page).toHaveURL(origin + '/local/sessions/' + sessions[0].id);
+        await expect(page.getByText('active main brain')).toBeVisible({ timeout: 20_000 });
       }
+      await expect(chatHeader).toBeVisible({ timeout: 15_000 });
+      await assertNotCovered(page, chatHeader, tag + ' chat tab header');
       await capture(page, tag + '-chat-tab-slow');
     }
     console.log('[ok]', tag, 'chat tab is not covered');
 
-    // A full load of the session page queues the probe until the 8s abort, so
-    // the bar cannot latch there. The bar is already up. Stay in this document
-    // and push the session URL so the same bar has to clear after recovery.
+    // Keep the same document mounted so the probe sees the live session streams.
     const sessionPath = '/local/sessions/' + sessions[0].id;
     async function openSession() {
       await page.evaluate((path) => {
@@ -596,36 +743,34 @@ try {
         console.log('[session text]', text.slice(0, 400).replaceAll('\n', ' | '));
         throw error;
       }
-      const title = page.getByText('主脑', { exact: true }).locator('visible=true').first();
+      const title = mobile
+        ? page.getByRole('heading', { name: '主脑', exact: true })
+        : page.getByText('主脑', { exact: true }).filter({ visible: true }).last();
       await expect(title).toBeVisible({ timeout: 10_000 });
       return title;
     }
     const sessionTitle = await openSession();
+    if (await bannerCount(page)) {
+      await timeBannerGone(page, cdp, sessionTitle, tag + ' entering session');
+    } else {
+      await clearThrottle(cdp);
+    }
+    const composer = page.locator('[data-keyboard-nav="composer"]:visible').last();
+    await assertBottomControl(composer, tag + ' session composer, clear');
+    await capture(page, tag + '-session-clear');
+    await observeSessionNetwork(page, tag + ' session', false);
     try {
-      await waitForBanner(page);
+      await showBannerAndMeasure(page, cdp, sessionTitle, tag + ' session title');
+      await observeSessionNetwork(page, tag + ' session', true);
     } catch (error) {
-      const info = await page.evaluate(() => ({
-        url: location.href,
-        online: navigator.onLine,
-        probes: performance
-          .getEntriesByType('resource')
-          .filter((entry) => entry.name.includes('lody-oss'))
-          .map((entry) => Math.round(entry.duration)),
-      }));
-      console.log('[session debug]', JSON.stringify(info));
+      console.log('[session probes]', JSON.stringify(await networkSnapshot(page)));
+      console.log('[open]', JSON.stringify([...openRequests.values()]));
+      console.log('[sockets]', JSON.stringify(sockets));
       throw error;
     }
-    const sessionBanner = await bannerBox(page);
-    const sessionBox = await sessionTitle.boundingBox();
-    if (
-      sessionBanner &&
-      sessionBox &&
-      sessionBanner.y + sessionBanner.height > sessionBox.y + 1
-    ) {
-      throw new Error(tag + ' session title is under the slow-network bar');
-    }
+    await assertBottomControl(composer, tag + ' session composer, slow');
     await capture(page, tag + '-session-slow');
-    await tapLocator(page, sessionTitle, tag + ' session title', mobile);
+    await tapBox(page, await stableBox(page, sessionTitle, tag + ' session title'), tag + ' session title', mobile);
     const sessionBack = page.getByRole('button', { name: '返回' }).first();
     if (await sessionBack.count()) {
       await tapLocator(page, sessionBack, tag + ' session back', mobile);
@@ -636,10 +781,9 @@ try {
       await openSession();
       await waitForBanner(page);
     }
-    const sessionBody = page.getByText('active main brain');
     await expect.poll(() => page.url(), { timeout: 10_000 }).toContain('/sessions/');
     try {
-      await timeBannerGone(page, cdp, sessionBody, tag + ' session');
+      await timeBannerGone(page, cdp, sessionTitle, tag + ' session');
     } catch (error) {
       console.log('[open]', JSON.stringify([...openRequests.values()]));
       console.log('[sockets]', JSON.stringify(sockets));
@@ -700,6 +844,34 @@ try {
     await page.keyboard.press('Escape').catch(() => {});
     await clearThrottle(cdp);
     console.log('[ok]', tag, 'archive title and top button are hittable');
+
+    if (mobile) {
+      await page.goto(origin + '/local/settings', { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
+      expect(await bannerCount(page)).toBe(0);
+      await capture(page, tag + '-settings-clear');
+    } else {
+      const restore = page.getByRole('button', { name: '恢复', exact: true });
+      const select = (title) => page.getByRole('checkbox', { name: 'Select ' + title, exact: true });
+      await select('已删甲会话').click();
+      await expect(restore).toBeDisabled();
+      await select('已删甲会话').click();
+      await select('在册会话').click();
+      await restore.click();
+      await expect(page.getByText('在册会话', { exact: true })).toHaveCount(0);
+      await select('无项目A').click();
+      await page.getByRole('button', { name: '删除', exact: true }).click();
+      const confirm = page.getByRole('dialog');
+      await expect(confirm).toBeVisible();
+      await confirm.getByRole('button', { name: '删除', exact: true }).click();
+      await expect(page.getByText('无项目A', { exact: true })).toHaveCount(0);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect(page.getByText('无项目B', { exact: true })).toBeVisible();
+      await expect(page.getByText('在册会话', { exact: true })).toHaveCount(0);
+      await expect(page.getByText('无项目A', { exact: true })).toHaveCount(0);
+      await capture(page, tag + '-archive-after-actions');
+      console.log('[ok]', tag, 'restore unavailable for removed project, restore and deletion persist');
+    }
   }
 
   await openSection(390, 844, true, (page, cdp) => checkSurfaces(page, cdp, true, 'phone'));
@@ -711,7 +883,11 @@ try {
   console.error(error);
   process.exitCode = 1;
 } finally {
-  if (fixture) await fixture.stop();
+  if (fixture) {
+    await fixture.stop();
+    await expect(fetch(fixture.origin, { signal: AbortSignal.timeout(3000) })).rejects.toThrow();
+    console.log('Cleanup OK', fixture.origin);
+  }
   await rm(dir, { recursive: true, force: true });
 }
 if (process.exitCode) process.exit(process.exitCode);

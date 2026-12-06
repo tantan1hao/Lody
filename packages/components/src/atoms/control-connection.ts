@@ -84,63 +84,24 @@ export const dataSaverAtom = atom(
 
 const PROBE_INTERVAL_MS = 2_000;
 const PROBE_TIMEOUT_MS = 8_000;
-// Longer than a slow round trip, so a latched probe still records a real
-// 1700 ms response. Shorter than the idle timeout, so three probes that
-// never leave the browser still finish inside the 10s recovery budget.
-const RECOVERY_PROBE_TIMEOUT_MS = 2_500;
-const RECOVERY_INTERVAL_MS = 50;
 const SLOW_ROUND_TRIP_MS = 1_500;
 const REQUIRED_SAMPLES = 3;
 
-function findProbeEntry(token: string): PerformanceResourceTiming | null {
-  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
-    return null;
+function roundTripExcludingQueue(url: string, elapsedMs: number): number {
+  if (typeof performance.getEntriesByName !== 'function') return elapsedMs;
+  const [entry] = performance.getEntriesByName(url, 'resource');
+  if (
+    !entry ||
+    !('requestStart' in entry) ||
+    !('responseEnd' in entry) ||
+    typeof entry.requestStart !== 'number' ||
+    typeof entry.responseEnd !== 'number' ||
+    entry.requestStart <= 0 ||
+    entry.responseEnd < entry.requestStart
+  ) {
+    return elapsedMs;
   }
-  const entries = performance.getEntriesByType('resource');
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (!entry || !entry.name.includes(token)) continue;
-    if (!('requestStart' in entry) || !('fetchStart' in entry)) return null;
-    return entry;
-  }
-  return null;
-}
-
-// Socket queue time is not link latency. The session page holds the HTTP/1.1
-// connection pool, so a probe can wait longer than the slow threshold without
-// the server ever seeing it.
-function roundTripExcludingQueue(token: string, elapsedMs: number): number {
-  const entry = findProbeEntry(token);
-  if (!entry) return elapsedMs;
-  const { requestStart, fetchStart } = entry;
-  if (requestStart <= 0 || fetchStart <= 0) return elapsedMs;
-  const queue = requestStart - fetchStart;
-  if (queue <= 0 || queue >= elapsedMs) return elapsedMs;
-  return elapsedMs - queue;
-}
-
-function probeNeverSent(token: string): boolean {
-  const entry = findProbeEntry(token);
-  if (!entry) return true;
-  return entry.requestStart <= 0;
-}
-
-function recentFastTransfer(now: number): boolean {
-  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
-    return false;
-  }
-  const entries = performance.getEntriesByType('resource');
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (!entry || !('responseEnd' in entry) || !('transferSize' in entry)) continue;
-    const responseEnd = entry.responseEnd;
-    const transferSize = entry.transferSize;
-    if (typeof responseEnd !== 'number' || typeof transferSize !== 'number') continue;
-    if (now - responseEnd > PROBE_INTERVAL_MS) continue;
-    if (entry.duration <= 0 || entry.duration >= SLOW_ROUND_TRIP_MS) continue;
-    if (transferSize > 0) return true;
-  }
-  return false;
+  return entry.responseEnd - entry.requestStart;
 }
 
 export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
@@ -153,71 +114,44 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let consecutiveSlow = 0;
   let consecutiveNormal = 0;
-  let slowLatched = false;
-
-  function noteSample(slow: boolean) {
-    consecutiveSlow = slow ? consecutiveSlow + 1 : 0;
-    consecutiveNormal = slow ? 0 : consecutiveNormal + 1;
-    if (consecutiveSlow === REQUIRED_SAMPLES) {
-      slowLatched = true;
-      set(slowNetworkAtom, true);
-    }
-    if (consecutiveNormal === REQUIRED_SAMPLES) {
-      slowLatched = false;
-      set(slowNetworkAtom, false);
-    }
-  }
 
   async function probe(endpoint: string) {
-    const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const probed = `${endpoint}${endpoint.includes('?') ? '&' : '?'}lodyProbe=${token}`;
     const request = new AbortController();
     const cancel = () => request.abort();
     lifetime.signal.addEventListener('abort', cancel, { once: true });
-    const timeout = setTimeout(
-      cancel,
-      slowLatched ? RECOVERY_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS
-    );
+    const timeout = setTimeout(cancel, PROBE_TIMEOUT_MS);
     const started = performance.now();
     try {
-      const response = await fetch(probed, {
+      // Each URL identifies this fetch in the browser's resource timings.
+      const probeUrl = new URL(endpoint, globalThis.location?.href);
+      probeUrl.searchParams.set('lodyProbe', `${Date.now()}-${Math.random()}`);
+      const response = await fetch(probeUrl.href, {
         cache: 'no-store',
         redirect: 'error',
         signal: request.signal,
       });
       await response.arrayBuffer();
-      if (request.signal.aborted || lifetime.signal.aborted) return;
+      if (request.signal.aborted) return;
       if (!response.ok) {
         consecutiveSlow = 0;
         consecutiveNormal = 0;
         return;
       }
-      const roundTrip = roundTripExcludingQueue(token, performance.now() - started);
-      noteSample(roundTrip > SLOW_ROUND_TRIP_MS);
+      const roundTrip = roundTripExcludingQueue(probeUrl.href, performance.now() - started);
+      const slow = roundTrip > SLOW_ROUND_TRIP_MS;
+      consecutiveSlow = slow ? consecutiveSlow + 1 : 0;
+      consecutiveNormal = slow ? 0 : consecutiveNormal + 1;
+      if (consecutiveSlow === REQUIRED_SAMPLES) set(slowNetworkAtom, true);
+      if (consecutiveNormal === REQUIRED_SAMPLES) set(slowNetworkAtom, false);
     } catch {
-      if (lifetime.signal.aborted) return;
-      // Still in the socket queue: the session streams are holding every
-      // HTTP/1.1 slot. That wait is not a slow round trip.
-      if (slowLatched && probeNeverSent(token)) {
-        noteSample(false);
-        return;
-      }
-      if (slowLatched && recentFastTransfer(performance.now())) {
-        noteSample(false);
-      } else if (slowLatched) {
-        noteSample(true);
-      } else {
-        consecutiveSlow = 0;
-        consecutiveNormal = 0;
-      }
+      consecutiveSlow = 0;
+      consecutiveNormal = 0;
+      // Connection failures are handled by the existing connection state.
     } finally {
       clearTimeout(timeout);
       lifetime.signal.removeEventListener('abort', cancel);
       if (!lifetime.signal.aborted) {
-        timer = setTimeout(
-          () => void probe(endpoint),
-          slowLatched ? RECOVERY_INTERVAL_MS : PROBE_INTERVAL_MS
-        );
+        timer = setTimeout(() => void probe(endpoint), PROBE_INTERVAL_MS);
       }
     }
   }
