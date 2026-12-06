@@ -832,7 +832,7 @@ function BackgroundTaskDetail({
               ) : null}
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.kind', 'Type')}>
-              {kindLabel}
+              {kindLabel(task.kind)}
               {task.actor ? <span className="text-muted-foreground"> · {task.actor}</span> : null}
             </DetailField>
             <DetailField label={t('sessions.backgroundTasks.field.started', 'Started')}>

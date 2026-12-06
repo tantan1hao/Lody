@@ -1239,6 +1239,11 @@ export const buildMessageContentFromNotification = (
       const activityKind = getToolCallActivityKind((update as ToolCallUpdateWithMeta)._meta);
       const isSchedulingTool = toolName !== undefined && SCHEDULING_TOOL_NAMES.has(toolName);
       const launchTool = toolName ?? update.title;
+      const launchDescription = asRecordOrUndefined(update.rawInput)?.description;
+      const description =
+        typeof launchDescription === 'string' && launchDescription.trim()
+          ? launchDescription.slice(0, 200)
+          : undefined;
       const backgroundTask =
         update.status !== 'failed' &&
         (launchTool === 'Bash' || launchTool === 'Agent' || launchTool === 'Task')
@@ -1267,10 +1272,7 @@ export const buildMessageContentFromNotification = (
                 ...(backgroundTask.agentId ? { agentId: backgroundTask.agentId } : {}),
                 // The launch description is what the tasks panel shows as the row
                 // label; rawInput is otherwise stripped, so keep it here.
-                ...(typeof update.rawInput?.description === 'string' &&
-                update.rawInput.description.trim()
-                  ? { description: update.rawInput.description.slice(0, 200) }
-                  : {}),
+                ...(description !== undefined ? { description } : {}),
               }
             : isSchedulingTool
               ? asRecordOrUndefined(update.rawOutput)

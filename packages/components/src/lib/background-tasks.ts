@@ -334,14 +334,8 @@ export function collectBackgroundTasks(
     string,
     { task: SubagentTaskPayload; entry: BackgroundTaskHistoryEntry; sessionId?: string }
   >();
-  const notificationsByTaskId = new Map<
-    string,
-    { record: ClaudeTaskNotificationRecord; startedAtMs: number | undefined }
-  >();
-  const notificationsByToolUseId = new Map<
-    string,
-    { record: ClaudeTaskNotificationRecord; startedAtMs: number | undefined }
-  >();
+  const notificationsByTaskId = new Map<string, ClaudeTaskNotificationHit>();
+  const notificationsByToolUseId = new Map<string, ClaudeTaskNotificationHit>();
 
   for (const entry of history) {
     if (!entry || !Array.isArray(entry.items)) continue;

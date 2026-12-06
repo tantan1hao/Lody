@@ -320,10 +320,20 @@ try {
     await capture(page, proof, 'desktop-01-panel');
     await assertAllRows(page, 'desktop');
     await openTaskDetail(page, '示例后台命令 2', 'desktop');
+    // The detail's Type field must show the kind label, not blank. Exact match:
+    // the task title also contains these characters.
+    await expect(
+      page.locator('[data-testid="background-task-detail"]').getByText('后台命令', { exact: true })
+    ).toBeVisible();
     await expect(page.locator('[data-task-output]')).toContainText('error: sample failure (exit 2)', {
       timeout: 15_000,
     });
     await capture(page, proof, 'desktop-02-failed-output');
+    await openTaskDetail(page, '示例子代理 1', 'desktop');
+    await expect(
+      page.locator('[data-testid="background-task-detail"]').getByText('子代理', { exact: true })
+    ).toBeVisible();
+    await capture(page, proof, 'desktop-03-subagent-detail');
   }
 
   // ---------- Mobile 390x844 ----------
@@ -370,6 +380,11 @@ try {
     const output = page.locator('[data-task-output]');
     await expect(output).toBeVisible({ timeout: 30_000 });
     await expect(output).toContainText('error: sample failure (exit 2)', { timeout: 15_000 });
+    // The detail's Type field must show the kind label, not blank. Exact match:
+    // the task title also contains these characters.
+    await expect(
+      page.locator('[data-testid="background-task-detail"]').getByText('后台命令', { exact: true })
+    ).toBeVisible();
     assert.ok(
       (await output.getAttribute('class')).includes('overflow-auto'),
       'output area scrolls'

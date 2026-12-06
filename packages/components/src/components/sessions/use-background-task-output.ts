@@ -7,6 +7,7 @@ import {
   type BackgroundTaskControlRequest,
   type BackgroundTaskControlResponse,
   type FilePreviewV3Digest,
+  type FilePreviewV3ErrorCode,
   type FilePreviewV3Request,
   type FilePreviewV3Response,
   type SessionId,
@@ -204,7 +205,7 @@ export function useBackgroundTaskOutput(
     path: string;
     text?: string;
     error?: string;
-    code?: 'file_not_found' | 'not_a_file' | 'permission_denied' | 'too_large' | 'binary';
+    code?: FilePreviewV3ErrorCode | 'binary';
   }>();
 
   useEffect(() => {

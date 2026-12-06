@@ -223,6 +223,16 @@ describe('Background tasks panel on the real Claude sample', () => {
     await vi.waitFor(() => {
       expect(container.querySelector('[data-testid="background-task-detail"]')).not.toBeNull();
     });
+    await vi.waitFor(() => {
+      // The detail's Type field renders the kind label, not the labelling
+      // function itself (a function child renders as nothing). Exact match:
+      // the task summary also contains "Background command".
+      const detail = container.querySelector('[data-testid="background-task-detail"]');
+      const kindCell = [...(detail?.querySelectorAll('div') ?? [])].find(
+        (div) => div.textContent === 'Background command'
+      );
+      expect(kindCell, 'detail kind cell shows the kind label').toBeTruthy();
+    });
     await vi.waitFor(
       () => {
         const output = container.querySelector('[data-task-output]');
