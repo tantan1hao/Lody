@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -123,7 +122,7 @@ const proof = resolve(process.argv[2]);
 await mkdir(proof, { recursive: true });
 const baselineRef = git(['rev-parse', 'origin/release']);
 const afterRef = git(['rev-parse', 'HEAD']);
-const checkout = await mkdtemp(join(tmpdir(), 'lody-cold-release-'));
+const checkout = await mkdtemp(join(proof, '.release-'));
 try {
   assert.ok(
     afterRef.startsWith(await buildRef(currentDist)),
