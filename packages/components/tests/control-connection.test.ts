@@ -126,9 +126,10 @@ it('classifies probes from live timing when the shared buffer has no entries', a
     getEntriesByName: () => [],
   });
   vi.stubGlobal('fetch', async (url: string) => {
-    const requestStart = Date.now() + queueMs;
     const wire = wireMs;
-    await new Promise((resolve) => setTimeout(resolve, queueMs + (wire ?? 100)));
+    const queue = wire === undefined ? 0 : queueMs;
+    const requestStart = Date.now() + queue;
+    await new Promise((resolve) => setTimeout(resolve, queue + (wire ?? 100)));
     if (wire !== undefined) report?.({ name: url, requestStart, responseEnd: Date.now() });
     return new Response('ok');
   });
@@ -163,6 +164,59 @@ it('classifies probes from live timing when the shared buffer has no entries', a
     vi.useRealTimers();
   }
 });
+
+it.each(['redacted', 'missing'])(
+  'classifies completed probes by total time when timing is %s',
+  async (timing) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('performance', { now: () => Date.now() });
+    let report: ((name: string) => void) | undefined;
+    let duration = 1_475;
+    class ProbeObserver {
+      static supportedEntryTypes = ['resource'];
+
+      constructor(callback: (list: { getEntries: () => unknown[] }) => void) {
+        report = (name) =>
+          callback({
+            getEntries: () => [{ name, requestStart: 0, responseEnd: Date.now() }],
+          });
+      }
+
+      observe() {}
+
+      disconnect() {
+        report = undefined;
+      }
+    }
+
+    vi.stubGlobal('PerformanceObserver', ProbeObserver);
+    vi.stubGlobal('fetch', async (url: string) => {
+      await new Promise((resolve) => setTimeout(resolve, duration));
+      if (timing === 'redacted') report?.(url);
+      return new Response('ok');
+    });
+
+    const store = createStore();
+    store.set(browserOnlineAtom, true);
+    store.set(lodyControlConnectionStateAtom, 'online');
+    store.set(lodyConnectionProbeUrlAtom, 'https://fixture.invalid/probe');
+    const dispose = store.sub(lodyConnectionProbeEffectAtom, () => {});
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(store.get(dataSaverAtom)).toBe(false);
+
+      duration = 1_700;
+      await vi.advanceTimersByTimeAsync(5_900);
+      expect(store.get(dataSaverAtom)).toBe(false);
+      await vi.advanceTimersByTimeAsync(3_700);
+      expect(store.get(dataSaverAtom)).toBe(true);
+    } finally {
+      dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  }
+);
 
 describe('computeLocalReconnectDelayMs', () => {
   it('uses exponential backoff with jitter', () => {

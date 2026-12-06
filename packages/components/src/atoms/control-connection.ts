@@ -84,6 +84,8 @@ export const dataSaverAtom = atom(
 
 const PROBE_INTERVAL_MS = 2_000;
 const PROBE_TIMEOUT_MS = 8_000;
+// Give the observer task a short window after the response body finishes.
+const PROBE_TIMING_GRACE_MS = 50;
 const SLOW_ROUND_TRIP_MS = 1_500;
 const REQUIRED_SAMPLES = 3;
 
@@ -118,7 +120,10 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
     lifetime.signal.addEventListener('abort', cancel, { once: true });
     const timeout = setTimeout(cancel, PROBE_TIMEOUT_MS);
     const started = performance.now();
+    let completedAt: number | undefined;
     let timingObserver: PerformanceObserver | undefined;
+    let timingTimeout: ReturnType<typeof setTimeout> | undefined;
+    let reportTiming: (roundTrip: number | null) => void = () => {};
     try {
       // Each URL identifies this fetch in the browser's resource timings.
       const probeUrl = new URL(endpoint, globalThis.location?.href);
@@ -129,7 +134,6 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
         PerformanceObserver.supportedEntryTypes?.includes('resource') !== false
       ) {
         // Live observer delivery continues when the shared Resource Timing buffer is full.
-        let reportTiming: (roundTrip: number | null) => void = () => {};
         timing = new Promise((resolve) => {
           reportTiming = resolve;
         });
@@ -147,18 +151,24 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
         signal: request.signal,
       });
       await response.arrayBuffer();
+      completedAt = performance.now();
+      clearTimeout(timeout);
       if (request.signal.aborted) return;
       if (!response.ok) {
         consecutiveSlow = 0;
         consecutiveNormal = 0;
         return;
       }
-      const roundTrip = timing ? await timing : performance.now() - started;
-      if (roundTrip === null || request.signal.aborted) {
+      if (timing) {
+        timingTimeout = setTimeout(() => reportTiming(null), PROBE_TIMING_GRACE_MS);
+      }
+      const wireTime = await timing;
+      if (request.signal.aborted) {
         consecutiveSlow = 0;
         consecutiveNormal = 0;
         return;
       }
+      const roundTrip = wireTime ?? completedAt - started;
       const slow = roundTrip > SLOW_ROUND_TRIP_MS;
       consecutiveSlow = slow ? consecutiveSlow + 1 : 0;
       consecutiveNormal = slow ? 0 : consecutiveNormal + 1;
@@ -170,10 +180,12 @@ export const lodyConnectionProbeEffectAtom = atomEffect((get, set) => {
       // Connection failures are handled by the existing connection state.
     } finally {
       timingObserver?.disconnect();
+      clearTimeout(timingTimeout);
       clearTimeout(timeout);
       lifetime.signal.removeEventListener('abort', cancel);
       if (!lifetime.signal.aborted) {
-        timer = setTimeout(() => void probe(endpoint), PROBE_INTERVAL_MS);
+        const wait = completedAt === undefined ? 0 : performance.now() - completedAt;
+        timer = setTimeout(() => void probe(endpoint), Math.max(0, PROBE_INTERVAL_MS - wait));
       }
     }
   }
