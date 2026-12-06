@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMetaSyncFetch } from '../src/providers/meta-sync-fetch';
+import {
+  createMetaCursorRecovery,
+  createMetaSyncAttempt,
+  MetaSyncProcessingTimeoutError,
+} from '../src/providers/meta-sync-recovery';
 
 const bootstrap = 'https://control.example/ds/lody/workspace%3Ameta/bootstrap';
 const catchup = 'https://control.example/ds/lody/workspace%3Ameta?offset=stored-checkpoint';
 const idleMs = 120_000;
+const processingMs = 45_000;
+const block = (byte: number) => new Uint8Array(4096).fill(byte);
 
 function setup() {
   let source: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -30,7 +37,7 @@ function setup() {
     download,
     fetch,
     onBytes,
-    send(bytes: number[]) {
+    send(bytes: Iterable<number>) {
       source?.enqueue(Uint8Array.from(bytes));
     },
     end() {
@@ -49,14 +56,16 @@ describe('workspace metadata download', () => {
     const response = await fixture.download(bootstrap);
     const body = response.arrayBuffer();
     await vi.advanceTimersByTimeAsync(80_000);
-    fixture.send([1, 2]);
+    fixture.send(block(1));
     await vi.advanceTimersByTimeAsync(80_000);
-    fixture.send([3]);
+    fixture.send(block(2));
     await vi.advanceTimersByTimeAsync(80_000);
-    fixture.send([4, 5, 6]);
+    fixture.send([3, 4, 5]);
     fixture.end();
-    expect(new Uint8Array(await body)).toEqual(Uint8Array.of(1, 2, 3, 4, 5, 6));
-    expect(fixture.onBytes.mock.calls).toEqual([[2], [1], [3]]);
+    expect(new Uint8Array(await body)).toEqual(
+      Uint8Array.from([...block(1), ...block(2), 3, 4, 5])
+    );
+    expect(fixture.onBytes.mock.calls).toEqual([[4096], [4096], [3]]);
     await vi.advanceTimersByTimeAsync(idleMs);
     expect(fixture.signal()?.aborted).toBe(false);
   });
@@ -80,6 +89,49 @@ describe('workspace metadata download', () => {
     fixture.end();
     expect(new Uint8Array(await retry.arrayBuffer())).toEqual(Uint8Array.of(1, 2, 3));
     expect(fixture.fetch.mock.calls.map(([url]) => url)).toEqual([catchup, catchup]);
+  });
+
+  it('expires a response that keeps dripping bytes below the minimum volume', async () => {
+    const fixture = setup();
+    const response = await fixture.download(bootstrap);
+    const rejected = expect(response.arrayBuffer()).rejects.toThrow(/download stalled/);
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      fixture.send([1]);
+    }
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fixture.signal()?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(fixture.onBytes.mock.calls).toEqual([[1], [1], [1], [-3]]);
+  });
+
+  it('expires a blocked join after the response body finishes and allows a retry', async () => {
+    const fixture = setup();
+    const expired = vi.fn();
+    const attempt = createMetaSyncAttempt(processingMs, expired);
+    const join = Promise.withResolvers<void>();
+    const rejected = expect(attempt.wait(join.promise)).rejects.toBeInstanceOf(
+      MetaSyncProcessingTimeoutError
+    );
+    const response = await fixture.download(bootstrap, undefined, attempt);
+    const body = response.arrayBuffer();
+    await vi.advanceTimersByTimeAsync(80_000);
+    fixture.send(block(1));
+    await vi.advanceTimersByTimeAsync(80_000);
+    fixture.send(block(2));
+    fixture.end();
+    expect((await body).byteLength).toBe(8192);
+    await vi.advanceTimersByTimeAsync(processingMs - 1);
+    expect(expired).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(expired).toHaveBeenCalledTimes(1);
+    const retry = createMetaSyncAttempt(processingMs, expired);
+    await retry.wait(Promise.resolve());
+    retry.finish();
+    await vi.advanceTimersByTimeAsync(processingMs);
+    expect(expired).toHaveBeenCalledTimes(1);
   });
 
   it('stops on cancellation and leaves live reads to the Streams transport', async () => {
@@ -172,5 +224,32 @@ describe('interrupted multipart bootstrap', () => {
     const retry = await download(bootstrap);
     await retry.body?.cancel();
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('workspace metadata cursor recovery', () => {
+  const noProgress = new Error('Failed to join meta room: unknown');
+
+  it('clears the suspect cursor on the third consecutive failure without new bytes', () => {
+    const recovery = createMetaCursorRecovery();
+    expect(recovery.shouldResetCursor(noProgress, 0)).toBe(false);
+    expect(recovery.shouldResetCursor(noProgress, 0)).toBe(false);
+    expect(recovery.shouldResetCursor(noProgress, 1)).toBe(false);
+    expect(recovery.shouldResetCursor(noProgress, 0)).toBe(false);
+    expect(recovery.shouldResetCursor(noProgress, 0)).toBe(false);
+    expect(recovery.shouldResetCursor(noProgress, 0)).toBe(true);
+    expect(recovery.shouldResetCursor(noProgress, 0)).toBe(false);
+  });
+
+  it('clears a protocol-invalid cursor immediately and preserves it on local timeouts', () => {
+    const recovery = createMetaCursorRecovery();
+    expect(
+      recovery.shouldResetCursor(new Error('Failed to join meta room: protocol_error'), 4096)
+    ).toBe(true);
+    for (let i = 0; i < 4; i++) {
+      expect(recovery.shouldResetCursor(new MetaSyncProcessingTimeoutError(processingMs), 0)).toBe(
+        false
+      );
+    }
   });
 });

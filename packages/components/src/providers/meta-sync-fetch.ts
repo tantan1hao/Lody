@@ -1,4 +1,11 @@
 import { captureMetaBootstrapCheckpoint } from './meta-bootstrap-checkpoint';
+import type { createMetaSyncAttempt } from './meta-sync-recovery';
+
+type MetaSyncReadActivity = Pick<ReturnType<typeof createMetaSyncAttempt>, 'startRead' | 'receive'>;
+
+// ~34 B/s over the production two-minute window. A small complete response
+// also succeeds; a trickle in an unfinished response cannot renew the timer.
+const MIN_PROGRESS_BYTES = 4 * 1024;
 
 type MetaSyncFetchOptions = {
   idleMs: number;
@@ -18,7 +25,11 @@ export function createMetaSyncFetch({
         bytes: number;
       }
     | undefined;
-  return async (input: string, init?: RequestInit): Promise<Response> => {
+  return async (
+    input: string,
+    init?: RequestInit,
+    activity?: MetaSyncReadActivity
+  ): Promise<Response> => {
     const url = new URL(input);
     const isBootstrap = url.pathname.endsWith('/bootstrap');
     const isFiniteRead =
@@ -34,11 +45,20 @@ export function createMetaSyncFetch({
       return saved.response;
     }
 
+    const finishRead = activity?.startRead();
     const idle = new AbortController();
     // The Streams client classifies TypeError as a retryable network failure.
     const timeout = new TypeError(`Workspace metadata download stalled for ${idleMs}ms`);
     const signal = init?.signal ? AbortSignal.any([init.signal, idle.signal]) : idle.signal;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let bytesSinceRenewal = 0;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      finishRead?.();
+    };
     const arm = () => {
       clearTimeout(timer);
       timer = setTimeout(() => idle.abort(timeout), idleMs);
@@ -48,7 +68,7 @@ export function createMetaSyncFetch({
     try {
       const response = await fetchImpl(input, { ...init, signal });
       if (!response.body) {
-        clearTimeout(timer);
+        finish();
         return response;
       }
 
@@ -63,23 +83,27 @@ export function createMetaSyncFetch({
             const chunk = await reader.read();
             if (cancelled) return;
             if (chunk.done) {
-              clearTimeout(timer);
+              finish();
               reader.releaseLock();
               controller.close();
               return;
             }
-            if (chunk.value.byteLength > 0) {
-              arm();
-              if (response.ok) {
-                bootstrap?.add(chunk.value);
-                received += chunk.value.byteLength;
-                onBytes(chunk.value.byteLength);
+            const bytes = chunk.value.byteLength;
+            if (response.ok && bytes > 0) {
+              activity?.receive(bytes);
+              bytesSinceRenewal += bytes;
+              if (bytesSinceRenewal >= MIN_PROGRESS_BYTES) {
+                bytesSinceRenewal = 0;
+                arm();
               }
+              bootstrap?.add(chunk.value);
+              received += bytes;
+              onBytes(bytes);
             }
             controller.enqueue(chunk.value);
           } catch (error) {
             if (cancelled) return;
-            clearTimeout(timer);
+            finish();
             reader.releaseLock();
             if (received > 0) onBytes(-received);
             if (!init?.signal?.aborted) {
@@ -91,7 +115,7 @@ export function createMetaSyncFetch({
         },
         cancel(reason) {
           cancelled = true;
-          clearTimeout(timer);
+          finish();
           return reader.cancel(reason).finally(() => reader.releaseLock());
         },
       });
@@ -101,7 +125,7 @@ export function createMetaSyncFetch({
         headers: response.headers,
       });
     } catch (error) {
-      clearTimeout(timer);
+      finish();
       throw idle.signal.aborted ? timeout : error;
     }
   };

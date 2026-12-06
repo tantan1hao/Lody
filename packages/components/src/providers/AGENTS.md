@@ -44,10 +44,14 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
 
 ## Web OSS metadata download
 
-- Finite metadata reads use an idle timeout that renews on body bytes. The
-  outer first-sync wait follows the transport outcome for Web OSS. Background
-  reconciliation waits for the first metadata join to finish.
-- A reconnect keeps durable metadata cursors. An interrupted multipart
-  bootstrap can reuse a complete snapshot at its advertised snapshot offset.
-  Its remaining increments always go through normal Streams catch-up and the
-  repo persistence barrier before a cursor advances.
+- Finite metadata reads renew their two-minute idle budget for each 4 KiB
+  received. The first join has a separate 45-second budget outside active
+  reads. Background reconciliation waits for the first metadata join.
+- Reconnect preserves durable metadata cursors. An explicit replay protocol
+  error or three consecutive joins without download progress abandons the
+  suspect cursor after closing the failed transport.
+- An interrupted multipart bootstrap can reuse a complete snapshot at its
+  advertised snapshot offset. Its remaining increments always go through
+  normal Streams catch-up and the repo persistence barrier before a cursor
+  advances. A timed-out transport cannot complete that barrier after recovery
+  has started a new attempt.

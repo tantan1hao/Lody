@@ -717,11 +717,27 @@ describe('createWorkspaceRuntime meta recovery lifecycle', () => {
     await runtime.dispose();
   });
 
-  it('leaves Web metadata timing to the download and retains the cursor on retry', async () => {
+  it('bounds a blocked Web metadata flush after download and rejects late persistence completion', async () => {
     const firstSync = Promise.withResolvers<void>();
+    const blockedFlush = Promise.withResolvers<void>();
+    mocks.flush.mockImplementationOnce(() => blockedFlush.promise);
     mocks.joinMetaRoom
       .mockResolvedValueOnce(createMetaSub(firstSync.promise))
       .mockResolvedValueOnce(createMetaSub(Promise.resolve()));
+    let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                body = controller;
+              },
+            })
+          )
+      )
+    );
 
     const runtime = await createWorkspaceRuntime({
       workspaceSlug: 'workspace',
@@ -731,22 +747,57 @@ describe('createWorkspaceRuntime meta recovery lifecycle', () => {
       selfHostedStreams: { baseUrl: 'https://control.example.test', token: 'fixture-token' },
     });
 
-    await vi.advanceTimersByTimeAsync(121_000);
-    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(1);
-    expect(mocks.remoteCursorDelete).not.toHaveBeenCalled();
-
+    const options = mocks.streamsTransportConstructors.mock.calls[0]?.[0];
+    const response: Response = await options.metaFetch(
+      'https://control.example.test/ds/lody/workspace-1%3Ameta/bootstrap'
+    );
+    const bytes = response.arrayBuffer();
+    await vi.advanceTimersByTimeAsync(80_000);
+    body?.enqueue(new Uint8Array(4096));
+    await vi.advanceTimersByTimeAsync(80_000);
     expect(mocks.sync).not.toHaveBeenCalled();
+    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(1);
+    body?.close();
+    await bytes;
 
-    firstSync.reject(new TypeError('metadata download stalled'));
-    await flushPromises();
-    await vi.runOnlyPendingTimersAsync();
-    await flushPromises();
-
+    const persist: Promise<void> = options.onPersistMeta();
+    const lateRejected = expect(persist).rejects.toThrow('processing progress');
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_001);
     expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(2);
     expect(mocks.remoteCursorDelete).not.toHaveBeenCalled();
-    const [first, retry] = mocks.streamsTransportConstructors.mock.calls;
-    expect(first?.[0].metaFetch).toBeTypeOf('function');
-    expect(retry?.[0].metaFetch).toBe(first?.[0].metaFetch);
+
+    blockedFlush.resolve();
+    await lateRejected;
+    firstSync.resolve();
+    await runtime.dispose();
+  });
+
+  it('discards the Web metadata cursor after three failed joins without new bytes', async () => {
+    const firstSyncs = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    for (const firstSync of firstSyncs) {
+      mocks.joinMetaRoom.mockResolvedValueOnce(createMetaSub(firstSync.promise));
+    }
+    mocks.joinMetaRoom.mockResolvedValueOnce(createMetaSub(Promise.resolve()));
+
+    const runtime = await createWorkspaceRuntime({
+      workspaceSlug: 'workspace',
+      workspaceId: 'workspace-1' as WorkspaceId,
+      apiBaseUrl: 'https://api.example.test',
+      token: 'auth-token',
+      selfHostedStreams: { baseUrl: 'https://control.example.test', token: 'fixture-token' },
+    });
+
+    for (const [index, firstSync] of firstSyncs.entries()) {
+      firstSync.reject(new Error('Failed to join meta room: unknown'));
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(mocks.joinMetaRoom).toHaveBeenCalledTimes(index + 2);
+      expect(mocks.remoteCursorDelete).toHaveBeenCalledTimes(index === 2 ? 1 : 0);
+    }
+    expect(mocks.remoteCursorDelete).toHaveBeenCalledWith(
+      'https://control.example.test/ds/lody/workspace-1%3Ameta'
+    );
     await runtime.dispose();
   });
 
