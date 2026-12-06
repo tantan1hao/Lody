@@ -184,34 +184,41 @@ describe('radar empty copy', () => {
 });
 
 describe('home glance', () => {
+  const cards = [
+    { tone: 'run', title: '跑验收', updatedAtMs: Date.parse('2026-12-03T09:00:00.000Z') },
+    { tone: 'wait', title: '等你选机器', updatedAtMs: Date.parse('2026-12-03T08:00:00.000Z') },
+    { tone: 'bad', title: '登录回归没过', updatedAtMs: Date.parse('2026-12-03T07:00:00.000Z') },
+    { tone: 'warn', title: '截图没验全', updatedAtMs: Date.parse('2026-12-03T11:30:00.000Z') },
+    { tone: 'ok', title: '已经通过', updatedAtMs: Date.parse('2026-12-03T12:04:00.000Z') },
+  ];
   const glance = buildHomeGlance({
-    brainTasks: [
+    brain: {
+      needsYou: [
       {
         id: 'b1',
         title: '需要你拍板的发布日期和范围说明啊还有',
         status: '等长官',
         updatedAt: '2026-12-03T12:00:00.000Z',
+        deadline: '12-03 16:00',
+        note: '回 是 或 否',
+        product: '/scratch/report.html',
       },
-      { id: 'b2', title: '另一件要定', status: '等长官', updatedAt: '2026-12-03T10:00:00.000Z' },
-      { id: 'b3', title: '首页空态', status: '进行中', updatedAt: '2026-12-03T11:00:00.000Z' },
-      { id: 'b4', title: '已经做完', status: '已完成' },
-    ],
-    cards: [
-      { tone: 'run', title: '跑验收', updatedAtMs: Date.parse('2026-12-03T09:00:00.000Z') },
-      { tone: 'wait', title: '等你选机器', updatedAtMs: Date.parse('2026-12-03T08:00:00.000Z') },
-      { tone: 'bad', title: '登录回归没过', updatedAtMs: Date.parse('2026-12-03T07:00:00.000Z') },
-      { tone: 'warn', title: '截图没验全', updatedAtMs: Date.parse('2026-12-03T11:30:00.000Z') },
-      { tone: 'ok', title: '已经通过', updatedAtMs: Date.parse('2026-12-03T12:04:00.000Z') },
-    ],
+        { id: 'b2', title: '另一件要定', status: '等长官', updatedAt: '2026-12-03T10:00:00.000Z' },
+      ],
+      running: [
+        { id: 'b3', title: '首页空态', status: '进行中', updatedAt: '2026-12-03T11:00:00.000Z' },
+      ],
+    },
+    cards,
     nowMs: NOW,
   });
 
-  it('counts decisions, running work, and failed or unverified cards', async () => {
+  it('counts only brain-lane decisions and running work, and lists every decision row by row', async () => {
     expect(glance.kind).toBe('rows');
     if (glance.kind !== 'rows') return;
     expect(glance.rows.map((row) => [row.id, row.count])).toEqual([
-      ['decide', 3],
-      ['run', 2],
+      ['decide', 2],
+      ['run', 1],
       ['miss', 2],
     ]);
     expect(glance.rows[0].title).toBe('需要你拍板的发布日期和范围说明啊');
@@ -231,15 +238,56 @@ describe('home glance', () => {
       />
     );
     await view.render();
-    expect(view.host.textContent).toContain('要你定 3');
-    expect(view.host.textContent).toContain('在跑 2');
+    expect(view.host.textContent).toContain('要你定 2');
+    expect(view.host.textContent).toContain('在跑 1');
     expect(view.host.textContent).toContain('没过 / 没验全 2');
+    expect(view.host.querySelectorAll('[data-needs-you-item]')).toHaveLength(2);
+    const first = view.host.querySelector('[data-needs-you-item="b1"]');
+    expect(first?.textContent).toContain('需要你拍板的发布日期和范围说明啊还有');
+    expect(first?.textContent).toContain('期限 12-03 16:00');
+    expect(first?.textContent).toContain('回 是 或 否');
+    expect(first?.textContent).toContain('成品在哪：/scratch/report.html');
+    expect(view.host.querySelector('[data-needs-you-item="b2"]')?.textContent).toContain(
+      '另一件要定'
+    );
     await view.unmount();
+  });
+
+  it('sorts deadline rows first and falls back to old-card mixing without a brain lane', () => {
+    const sorted = buildHomeGlance({
+      brain: {
+        needsYou: [
+          { id: 'later', title: '晚点的期限', status: '等长官', deadline: '12-08 18:00' },
+          { id: 'none', title: '没有期限', status: '等长官' },
+          { id: 'sooner', title: '早点到期', status: '等长官', deadline: '12-04 09:30' },
+        ],
+        running: [],
+      },
+      cards: [],
+      nowMs: NOW,
+    });
+    expect(sorted.kind).toBe('rows');
+    if (sorted.kind !== 'rows') return;
+    expect(sorted.needsYouItems.map((item) => item.id)).toEqual(['sooner', 'later', 'none']);
+
+    const fallback = buildHomeGlance({
+      brain: null,
+      cards,
+      nowMs: NOW,
+    });
+    expect(fallback.kind).toBe('rows');
+    if (fallback.kind !== 'rows') return;
+    expect(fallback.rows.map((row) => [row.id, row.count, row.title])).toEqual([
+      ['decide', 1, '等你选机器'],
+      ['run', 1, '跑验收'],
+      ['miss', 2, '登录回归没过'],
+    ]);
+    expect(fallback.needsYouItems).toEqual([]);
   });
 
   it('uses one line when nothing needs the commander', async () => {
     const clear = buildHomeGlance({
-      brainTasks: [{ id: 'done', title: '已经做完', status: '已完成' }],
+      brain: null,
       cards: [{ tone: 'ok', title: '通过了', updatedAtMs: NOW }],
       nowMs: NOW,
     });
@@ -274,8 +322,8 @@ describe('home glance', () => {
       />
     );
     await view.render();
-    expect(view.host.textContent).toContain('要你定 3');
-    expect(view.host.textContent).toContain('在跑 2');
+    expect(view.host.textContent).toContain('要你定 2');
+    expect(view.host.textContent).toContain('在跑 1');
     expect(view.host.textContent).toContain('没过 / 没验全 2');
     expect(view.host.textContent).toContain('请看这条结论');
     expect(view.host.textContent).not.toContain('没更新了');
@@ -289,7 +337,7 @@ describe('home glance', () => {
 
   it('counts one root once, and drops a family whose latest card passed or stopped', () => {
     const open = buildHomeGlance({
-      brainTasks: [],
+      brain: null,
       nowMs: NOW,
       cards: [
         { id: 'lody-1203-ux02', tone: 'bad', title: '首页还是空的', updatedAtMs: NOW - 5 * HOUR },
@@ -318,7 +366,7 @@ describe('home glance', () => {
     ]);
 
     const passed = buildHomeGlance({
-      brainTasks: [],
+      brain: null,
       nowMs: NOW,
       cards: [
         { id: 'lody-1203-ux02', tone: 'bad', title: '首页还是空的', updatedAtMs: NOW - 5 * HOUR },
@@ -399,26 +447,7 @@ describe('home glance', () => {
 
   it('keeps a card that is waiting for a person, and drops a stale failure or a paused project', () => {
     const glance = buildHomeGlance({
-      brainTasks: [
-        {
-          id: 'old-run',
-          title: '昨天还在跑',
-          status: '进行中',
-          updatedAt: new Date(NOW - 25 * HOUR).toISOString(),
-        },
-        {
-          id: 'fresh-run',
-          title: '这小时在跑',
-          status: '进行中',
-          updatedAt: new Date(NOW - HOUR).toISOString(),
-        },
-        {
-          id: 'old-ask',
-          title: '还等长官',
-          status: '等长官',
-          updatedAt: new Date(NOW - 30 * HOUR).toISOString(),
-        },
-      ],
+      brain: null,
       nowMs: NOW,
       pausedProjects: ['心里'],
       cards: [
@@ -455,8 +484,8 @@ describe('home glance', () => {
     expect(glance.kind).toBe('rows');
     if (glance.kind !== 'rows') return;
     expect(glance.rows.map((row) => [row.id, row.count, row.title])).toEqual([
-      ['decide', 2, '还等长官'],
-      ['run', 1, '这小时在跑'],
+      ['decide', 1, '还等你选'],
+      ['run', 0, ''],
       ['miss', 0, ''],
     ]);
   });

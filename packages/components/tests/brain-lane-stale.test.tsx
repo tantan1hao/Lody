@@ -197,16 +197,19 @@ for (const view of ['desktop', 'mobile'] as const) {
     attentionOverview(1);
   });
 
-  it(`filters to fresh brain decisions and unresolved WF cards after archiving (${view})`, async () => {
+  it(`filters to fresh brain decisions only after archiving, leaving old wf cards in project rows (${view})`, async () => {
     await render(view, true);
     await click(button('归档已结束'));
-    await click(attentionOverview(2));
+    await click(attentionOverview(1));
     expect(container.textContent).toContain('主脑待定事项');
     expect(container.textContent).not.toContain('主脑旧完成事项');
-    expect(row('unresolved')).not.toBeNull();
+    // 旧流程卡不再算进「要你处理」，筛选视图里不出现；项目行里照旧能看到。
+    expect(row('unresolved')).toBeNull();
     expect(row('resolved-failure')).toBeNull();
     expect(row('replacement')).toBeNull();
-    await click(button('2 要你看'));
+    await click(button('1 要你看'));
     expect(container.querySelector('[data-brain-lane]')).not.toBeNull();
+    await click(project('Lody'));
+    expect(row('unresolved')).not.toBeNull();
   });
 }

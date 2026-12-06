@@ -22,6 +22,28 @@ function radarEmptyText(t: TFunction, empty: RadarEmptyState): string {
   }
 }
 
+/**
+ * 雷达没卡片时的空态。有等长官的事（needsYouCount > 0）时不说「暂时没有
+ * 要你看的」：同一屏下面就是「要你处理 N」，两句打架；只报雷达自己的状态。
+ */
+function radarEmptyTextQuiet(
+  t: TFunction,
+  empty: RadarEmptyState,
+  needsYouCount: number
+): string {
+  if (needsYouCount <= 0) return radarEmptyText(t, empty);
+  switch (empty.kind) {
+    case 'watchingAt':
+      return t('mobile.home.radar.watchingBusyAt', '雷达在正常盯 · 最近同步 {{time}}', {
+        time: empty.time,
+      });
+    case 'watching':
+      return t('mobile.home.radar.watchingBusy', '雷达在正常盯');
+    default:
+      return radarEmptyText(t, empty);
+  }
+}
+
 const KIND_LABEL: Record<RadarHomeCard['sourceKind'], string> = {
   group: '飞书群',
   dm: '私信',
@@ -35,6 +57,7 @@ export function RadarHomeList({
   onOpen,
   onHandToBrain,
   sync = 'never',
+  needsYouCount = 0,
 }: {
   cards: RadarHomeCard[];
   now: number;
@@ -42,6 +65,8 @@ export function RadarHomeList({
   onHandToBrain: (sentence: string) => void;
   /** 机器信息上 radarCards 的生成时间。没传就按还没连上。 */
   sync?: RadarSync;
+  /** 主脑泳道里等长官的条数。空态文案避开「没有要你看的」，不跟它打架。 */
+  needsYouCount?: number;
 }) {
   const { t } = useTranslation();
   if (!cards.length) {
@@ -51,7 +76,7 @@ export function RadarHomeList({
         className="mobile-action-empty mobile-radar-empty"
         data-radar-sync={empty.stale ? 'stale' : sync === 'never' ? 'never' : 'quiet'}
       >
-        {radarEmptyText(t, empty)}
+        {radarEmptyTextQuiet(t, empty, needsYouCount)}
       </p>
     );
   }
