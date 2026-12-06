@@ -232,6 +232,54 @@ describe('Background tasks panel on the real Claude sample', () => {
     );
   });
 
+  it('keeps only the last 200 output lines in a scrollable area', async () => {
+    const longOutput = Array.from(
+      { length: 250 },
+      (_, index) => 'long line ' + (index + 1)
+    ).join('\n');
+    const server = filePreviewServer(new Set());
+    const requestLongOutput: typeof server = async (request) => {
+      const result = await server(request);
+      if (
+        result.status === 'ok' &&
+        basename(request.path) === 'bsample02.output'
+      ) {
+        const bytes = Buffer.byteLength(longOutput);
+        return {
+          ...result,
+          digest: 'sha256:' + createHash('sha256').update(longOutput).digest('hex'),
+          content: { encoding: 'utf8-plain', text: longOutput, rawBytes: bytes },
+          sizeBytes: bytes,
+        };
+      }
+      return result;
+    };
+    render(buildSampleHistory(true));
+    act(() => {
+      root.render(
+        createElement(BackgroundTasksView, {
+          sessionId: '00000000-0000-4000-8000-0000000000a1',
+          history: buildSampleHistory(true) as never,
+          isClaudeSession: true,
+          requestOutputFile: requestLongOutput,
+          requestTaskControl: taskControl,
+        })
+      );
+    });
+    const row = rowByDescription('示例后台命令 2');
+    expect(row).toBeTruthy();
+    act(() => row!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await vi.waitFor(() => {
+      const output = container.querySelector('[data-task-output]');
+      expect(output?.textContent).toContain('long line 250');
+    });
+    const output = container.querySelector('[data-task-output]');
+    // The panel keeps the last 200 lines: line 50 fell off, line 51 survived.
+    expect(output?.textContent).toContain('long line 51');
+    expect(output?.textContent).not.toContain('long line 50');
+    expect(output?.getAttribute('class')).toContain('overflow-auto');
+  });
+
   it('says the output is gone when the output file no longer exists', async () => {
     render(buildSampleHistory(true), new Set(['bsample03.output']));
     expandCollapsibleSections();
