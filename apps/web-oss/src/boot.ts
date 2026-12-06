@@ -1,5 +1,4 @@
 import { renderBootFailure } from '../../../packages/components/src/lib/boot-failure';
-import { preloadHomeCheckpoint } from '../../../packages/components/src/lib/home-checkpoint-request';
 import { DOWNLOAD_RETRY_KEY } from './lib/boot-download-retry-key';
 
 const TIMEOUT_MS = 20_000;
@@ -180,7 +179,6 @@ async function boot(root: HTMLElement): Promise<void> {
     startup.stage = 'download';
     progress();
     if (location.pathname === '/' || location.pathname.endsWith('/chat')) {
-      preloadHomeCheckpoint(abort.signal);
       globalThis.__lodyStartupBoard = fetch('/.well-known/lody-board.json', {
         cache: 'no-store',
         signal: abort.signal,

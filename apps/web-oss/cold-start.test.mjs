@@ -89,11 +89,22 @@ test('preloaded assets fit the release transfer budget with deployable gzip side
   assert.ok(transferred <= transferBudget);
 });
 
-test('home downloads startup assets once and the sidebar opens session streams only on click', async (context) => {
-  const { homeRequests, sidebarRequests, streamResponses, visibleHistory } =
-    await assertColdStartSessionSubscription({ dist, bootAssets });
+test('a new device opens the hosted workspace and reads session history on click', async (context) => {
+  const scratch = process.env.FLOW_SCRATCH;
+  const {
+    configRequestedBeforeEntry,
+    homeRequests,
+    sidebarRequests,
+    streamResponses,
+    visibleHistory,
+  } = await assertColdStartSessionSubscription({
+    dist,
+    bootAssets,
+    entry,
+    screenshot: scratch && resolve(scratch, 'cold-hosted-workspace.png'),
+  });
   context.diagnostic(
-    `home s: requests ${homeRequests}, sidebar ${sidebarRequests}; ` +
+    `config requested before app entry: ${configRequestedBeforeEntry}; session requests on home: ${homeRequests}, sidebar: ${sidebarRequests}; ` +
       `opened stream responses ${JSON.stringify(streamResponses)}; visible history: ${visibleHistory}`
   );
 });
@@ -127,38 +138,6 @@ test('cold phone home fits the time, transfer and request budgets before opening
   assert.ok(
     Math.max(...primary.map(({ startMs }) => startMs), board[0].startMs) < firstFinish,
     'board, entry and both WASM downloads must overlap'
-  );
-});
-
-test('cold phone home shows checkpoint cards while a multi-megabyte meta tail is still syncing', async (t) => {
-  const scratch = process.env.FLOW_SCRATCH;
-  const { code, result } = await measureColdStartFixture({
-    dist,
-    largeMetaTail: true,
-    screenshot: scratch && resolve(scratch, 'cold-home-meta-tail.png'),
-  });
-  if (scratch) {
-    await writeFile(
-      resolve(scratch, 'home-meta-tail-budget.json'),
-      JSON.stringify(result, null, 2)
-    );
-  }
-  t.diagnostic(
-    JSON.stringify({
-      home: result.home,
-      homeContentMs: result.homeContentMs,
-      meta: result.transfers.filter(({ path }) => decodeURIComponent(path).includes(':meta')),
-    })
-  );
-  assert.equal(code, 0, 'checkpoint cards must fit the existing cold startup budgets');
-  assert.equal(result.home, 'task-rows');
-  assert.ok(
-    result.transfers.some(
-      ({ path, endMs }) =>
-        /^\/ds\/lody\/lw_local:meta(?:\/bootstrap)?$/.test(decodeURIComponent(path)) &&
-        endMs === undefined
-    ),
-    'the tail must still be downloading when checkpoint cards appear'
   );
 });
 

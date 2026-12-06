@@ -35,9 +35,8 @@ Start the entry module and both WASM downloads after session validation. The
 WASM loaders consume the bytes already read by boot. JS and CSS use native
 loading. Startup must stay within budget with HTTP cache reuse disabled.
 On the authenticated mobile home route, start loading the board after session
-validation alongside the entry and WASM. Fetch the published metadata checkpoint
-separately from the Streams tail so home can render real cards while syncing.
-The checkpoint preview never writes to the live replica or advances its cursor.
-The cold browser check waits for the
-home navigation and task overview, budgets all HTTP requests and encoded
-response bytes up to that point, and rejects chunks for unopened features.
+validation alongside the entry and WASM. The self-hosted platform provider
+owns the workspace configuration fetch. The cold hosted browser check opens
+the workspace on an HTTPS origin with empty site storage, then opens a session.
+The slow-network fixture budgets HTTP requests and encoded response bytes up to
+the home task overview and rejects chunks for unopened features.

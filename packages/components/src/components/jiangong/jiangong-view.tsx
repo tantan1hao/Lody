@@ -604,47 +604,6 @@ function useAdaptiveIndent(ref: RefObject<HTMLElement | null>, minCard: number, 
   return maxIndent;
 }
 
-function readMachineBoards(machines: Iterable<{ id: string }>) {
-  const cardsOut: Array<WfCardMeta & { boardMachine?: string }> = [];
-  const hiddenOut: Array<WfCardMeta & { boardMachine?: string }> = [];
-  const holdsMap = new Map<string, WfHoldInfo>();
-  for (const m of machines) {
-    const meta = m as unknown as {
-      id: string;
-      wfBoard?: { cards?: WfCardMeta[]; holds?: WfHoldInfo[] };
-    } & Record<string, unknown>;
-    // 隐藏的卡：机器信息上一张卡一个字段 wfHidden:<卡号> = 'yes'（撤销时写 'no'）
-    const hidden = new Set(
-      Object.keys(meta)
-        .filter((k) => k.startsWith('wfHidden:') && meta[k] === 'yes')
-        .map((k) => k.slice('wfHidden:'.length))
-    );
-    const cards = Array.isArray(meta.wfBoard?.cards) ? meta.wfBoard.cards : [];
-    // boardMachine：这张卡挂在哪台机器的清单上，归档时往那台机器的隐藏列表里写
-    for (const c of cards) {
-      if (c && typeof c.card === 'string') {
-        if (hidden.has(c.card)) hiddenOut.push({ ...c, boardMachine: meta.id });
-        else cardsOut.push({ ...c, boardMachine: meta.id });
-      }
-    }
-    const machineHolds = Array.isArray(meta.wfBoard?.holds) ? meta.wfBoard.holds : [];
-    for (const h of machineHolds) {
-      if (h && typeof h.project === 'string' && h.project.trim()) {
-        const raw = h.project.trim();
-        if (raw.toLowerCase() === 'pdrs') continue;
-        const project = raw === '总助' ? '收件箱' : raw;
-        holdsMap.set(project.toLowerCase(), { ...h, project });
-      }
-    }
-  }
-  return { board: cardsOut, hiddenBoard: hiddenOut, holds: Array.from(holdsMap.values()) };
-}
-
-export function getJiangongCheckpoint(machines: Iterable<{ id: string }>) {
-  const { board, holds } = readMachineBoards(machines);
-  return { projectGroups: buildProjectGroups([], board), holds };
-}
-
 export function useJiangong() {
   useLocalFullBoard();
   const router = useRouter();
@@ -652,10 +611,41 @@ export function useJiangong() {
   const { sessions } = useVisibleSessionMetas();
   const { archivedSessions } = useVisibleArchivedSessionMetas();
   const machines = useAtomValue(machineMetaCacheAtom);
-  const { board, hiddenBoard, holds } = useMemo(
-    () => readMachineBoards(Object.values(machines)),
-    [machines]
-  );
+  const { board, hiddenBoard, holds } = useMemo(() => {
+    const cardsOut: Array<WfCardMeta & { boardMachine?: string }> = [];
+    const hiddenOut: Array<WfCardMeta & { boardMachine?: string }> = [];
+    const holdsMap = new Map<string, WfHoldInfo>();
+    for (const m of Object.values(machines)) {
+      const meta = m as unknown as {
+        id: string;
+        wfBoard?: { cards?: WfCardMeta[]; holds?: WfHoldInfo[] };
+      } & Record<string, unknown>;
+      // 隐藏的卡：机器信息上一张卡一个字段 wfHidden:<卡号> = 'yes'（撤销时写 'no'）
+      const hidden = new Set(
+        Object.keys(meta)
+          .filter((k) => k.startsWith('wfHidden:') && meta[k] === 'yes')
+          .map((k) => k.slice('wfHidden:'.length))
+      );
+      const cards = Array.isArray(meta.wfBoard?.cards) ? meta.wfBoard.cards : [];
+      // boardMachine：这张卡挂在哪台机器的清单上，归档时往那台机器的隐藏列表里写
+      for (const c of cards) {
+        if (c && typeof c.card === 'string') {
+          if (hidden.has(c.card)) hiddenOut.push({ ...c, boardMachine: meta.id });
+          else cardsOut.push({ ...c, boardMachine: meta.id });
+        }
+      }
+      const machineHolds = Array.isArray(meta.wfBoard?.holds) ? meta.wfBoard.holds : [];
+      for (const h of machineHolds) {
+        if (h && typeof h.project === 'string' && h.project.trim()) {
+          const raw = h.project.trim();
+          if (raw.toLowerCase() === 'pdrs') continue;
+          const project = raw === '总助' ? '收件箱' : raw;
+          holdsMap.set(project.toLowerCase(), { ...h, project });
+        }
+      }
+    }
+    return { board: cardsOut, hiddenBoard: hiddenOut, holds: Array.from(holdsMap.values()) };
+  }, [machines]);
   const projectGroups = useMemo(
     () => buildProjectGroups(sessions, board, archivedSessions as unknown as SessionMeta[]),
     [sessions, board, archivedSessions]

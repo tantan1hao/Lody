@@ -81,10 +81,7 @@ async function startFixture({ dist, board }) {
   }
 }
 
-const metaStreamPath = `/ds/lody/${encodeURIComponent(workspaceId + ':meta')}`;
-const metaTailBytes = 3_400_000;
-
-async function seedStreams(origin, largeMetaTail) {
+async function seedStreams(origin) {
   // Resolve from components so the fixture and the production renderer use the same
   // versions. The CommonJS transport cannot load its ESM-only Streams dependency.
   const importRepo = (name) =>
@@ -94,21 +91,7 @@ async function seedStreams(origin, largeMetaTail) {
     importRepo('loro-repo/transport/streams'),
   ]);
   const { LoroList, LoroMap, LoroText } = require('loro-crdt');
-  let metaSnapshot;
-  const repo = await LoroRepo.create(
-    largeMetaTail
-      ? {
-          metaPersistDebounceMs: 60_000,
-          storageAdapter: {
-            async loadMeta() {},
-            async loadDoc() {},
-            async save(payload) {
-              if (payload.type === 'meta-snapshot') metaSnapshot = payload.snapshot;
-            },
-          },
-        }
-      : {}
-  );
+  const repo = await LoroRepo.create({});
   try {
     await repo.addTransport(
       'streams',
@@ -171,25 +154,6 @@ async function seedStreams(origin, largeMetaTail) {
     }
     const report = await repo.sync({ scope: 'full', docIds });
     assert.ok(report.ok, 'synthetic metadata and history must be published to Streams');
-    if (largeMetaTail) {
-      await repo.persistMetaNow();
-      assert.ok(metaSnapshot?.length, 'the repository must export a checkpoint');
-      const metaUrl = origin + metaStreamPath;
-      const head = await fetch(metaUrl, { method: 'HEAD' });
-      const offset = head.headers.get('Stream-Next-Offset');
-      assert.ok(head.ok && offset);
-      const snapshot = await fetch(`${metaUrl}/snapshot/${encodeURIComponent(offset)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: metaSnapshot,
-      });
-      assert.ok(snapshot.ok, `checkpoint upload returned ${snapshot.status}`);
-
-      await repo.upsertDocMeta('cold-start-tail-fixture', { payload: 'x'.repeat(metaTailBytes) });
-      assert.ok((await repo.sync({ scope: 'meta' })).ok, 'the tail must be published to Streams');
-      const tail = await fetch(`${metaUrl}?offset=${offset}`);
-      assert.ok(tail.ok && (await tail.arrayBuffer()).byteLength >= metaTailBytes);
-    }
   } finally {
     await repo.destroy();
   }
@@ -200,7 +164,7 @@ function getSessionStreamId(url) {
   return /^\/ds\/lody\/([^/]+:s:[^/]+)(?:\/|$)/.exec(path)?.[1];
 }
 
-export async function withColdStartFixture({ dist, largeMetaTail = false }, drive) {
+export async function withColdStartFixture({ dist }, drive) {
   const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
   try {
     // An empty board disables the dev entry's local fallback session. The rows
@@ -209,7 +173,7 @@ export async function withColdStartFixture({ dist, largeMetaTail = false }, driv
     await writeFile(board, '{}');
     const fixture = await startFixture({ dist, board });
     try {
-      await seedStreams(fixture.origin, largeMetaTail);
+      await seedStreams(fixture.origin);
       return await drive(fixture.origin);
     } finally {
       await fixture.stop();
@@ -219,8 +183,13 @@ export async function withColdStartFixture({ dist, largeMetaTail = false }, driv
   }
 }
 
-export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
-  return withColdStartFixture({ dist }, async (origin) => {
+export async function assertColdStartSessionSubscription({ dist, bootAssets, entry, screenshot }) {
+  return withColdStartFixture({ dist }, async (fixtureOrigin) => {
+    const origin = 'https://lody-oss.test';
+    const slug = 'hosted-fixture';
+    const configPath = '/.well-known/lody-oss.json';
+    let entryServed = false;
+    let configRequestedBeforeEntry = false;
     const browser = await chromium.launch({ headless: true });
     try {
       const context = await browser.newContext({
@@ -230,9 +199,29 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
         hasTouch: true,
         serviceWorkers: 'block',
       });
-      await context.route('**/*', (route) =>
-        new URL(route.request().url()).origin === origin ? route.continue() : route.abort()
-      );
+      assert.deepEqual(await context.storageState(), { cookies: [], origins: [] });
+      // Keep a production-shaped HTTPS origin in the browser and use only the
+      // isolated fixture for its responses. There is no local board to fall back to.
+      await context.route('**/*', async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === '/.well-known/lody-board.json') return route.fulfill({ status: 404 });
+        // The HTTP relay buffers responses. Leave live subscriptions pending;
+        // bootstrap and session history still read from the real Streams server.
+        if (url.searchParams.get('live') === 'sse') return;
+        if (url.pathname === configPath && !entryServed) configRequestedBeforeEntry = true;
+        const response = await route.fetch({
+          url: new URL(url.pathname + url.search, fixtureOrigin).href,
+          maxRedirects: 0,
+        });
+        if (url.pathname === entry) entryServed = true;
+        if (url.pathname !== configPath) return route.fulfill({ response });
+        assert.equal(response.status(), 200);
+        const config = await response.json();
+        config.controlOrigin = origin;
+        config.workspace.slug = slug;
+        return route.fulfill({ response, json: config });
+      });
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
       await cdp.send('Network.enable');
@@ -265,9 +254,16 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
         timeout: 20_000,
       });
       await Promise.all([page.goto(origin), firstMetaSync]);
+      await expect(page).toHaveURL(`${origin}/${slug}/chat`);
       for (const task of homeTasks) {
         await expect(page.locator(`[data-home-glance-row="${task.id}"]`)).toContainText(task.title);
       }
+      if (screenshot) await page.screenshot({ path: screenshot });
+      assert.equal(
+        configRequestedBeforeEntry,
+        false,
+        'only the app should request workspace configuration'
+      );
       for (const path of bootAssets) {
         assert.equal(assetRequests.get(path), 1, `${path} must load once with HTTP cache disabled`);
       }
@@ -289,7 +285,7 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
       assert.deepEqual(sidebarRequests, [], 'sidebar requested session streams before an open');
 
       const streamId = sessionStreamId(mainBrain.id);
-      const sessionUrl = `${origin}/local/sessions/${mainBrain.id}`;
+      const sessionUrl = `${origin}/${slug}/sessions/${mainBrain.id}`;
       const history = page.getByText(mainBrain.text, { exact: true });
       try {
         await mainBrainRow.click();
@@ -313,6 +309,7 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
         [streamId]
       );
       return {
+        configRequestedBeforeEntry,
         homeRequests: homeRequests.length,
         sidebarRequests: sidebarRequests.length,
         openedRequests: requestedStreams,
@@ -326,8 +323,8 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets }) {
   });
 }
 
-export async function measureColdStartFixture({ dist, screenshot, largeMetaTail }) {
-  return withColdStartFixture({ dist, largeMetaTail }, async (origin) => {
+export async function measureColdStartFixture({ dist, screenshot }) {
+  return withColdStartFixture({ dist }, async (origin) => {
     const child = spawn(
       process.execPath,
       [fileURLToPath(new URL('./scripts/cold-start-check.mjs', import.meta.url)), origin],
