@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
+import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
@@ -194,8 +195,9 @@ describe('SidebarUpdatedSessionList opened-by rendering', () => {
     const deliveredOwner = delivered?.querySelector<HTMLButtonElement>('button');
     const report = delivered?.querySelector<HTMLAnchorElement>('a');
 
-    expect(runningOwner?.textContent).toBe('找负责人');
-    expect(deliveredOwner?.textContent).toBe('找负责人');
+    const ownerLabel = i18next.t('jiangong.findOwner');
+    expect(runningOwner?.textContent).toBe(ownerLabel);
+    expect(deliveredOwner?.textContent).toBe(ownerLabel);
     expect(report?.textContent).toBe('验收报告');
     const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
     expect(runningOwner?.dispatchEvent(enter)).toBe(true);

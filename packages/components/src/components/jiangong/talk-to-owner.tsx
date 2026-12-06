@@ -1,4 +1,5 @@
 import type { MachineMeta, SessionMeta, WfCardMeta } from '@lody/shared';
+import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { extractWfCardIds } from '@/lib/wf-card-ids';
@@ -35,10 +36,13 @@ function priority(card: WfOwnerCandidate): number {
   return 1;
 }
 
-export function findWfOwnerSession(cards: readonly WfOwnerCandidate[]): string | undefined {
+export function findWfOwnerSession(
+  cards: readonly WfOwnerCandidate[],
+  excludedIds?: ReadonlySet<string>
+): string | undefined {
   const sorted = [...cards].sort((a, b) => priority(a) - priority(b) || b.updatedAt - a.updatedAt);
   for (const card of sorted) {
-    const id = card.sessionIds.find((id) => !id.startsWith('wf-card-'));
+    const id = card.sessionIds.find((id) => !id.startsWith('wf-card-') && !excludedIds?.has(id));
     if (id) return id;
   }
   return undefined;
@@ -48,23 +52,31 @@ export function TalkToOwnerButton({
   sessionId,
   onOpen,
   className,
+  onOpenTask,
+  unavailableReason,
 }: {
   sessionId?: string | null;
   onOpen: (id: string) => void;
   className?: string;
+  onOpenTask?: () => void;
+  unavailableReason?: string;
 }) {
   const { t } = useTranslation();
   return (
     <button
       type="button"
-      disabled={!sessionId}
-      title={sessionId ? undefined : t('jiangong.ownerUnavailable', '负责人会话还未同步')}
+      aria-haspopup={onOpenTask ? 'dialog' : undefined}
       onClick={(event) => {
         event.stopPropagation();
-        if (sessionId) onOpen(sessionId);
+        if (onOpenTask) onOpenTask();
+        else if (sessionId) onOpen(sessionId);
+        else
+          toast.message(unavailableReason ?? t('jiangong.ownerUnavailable', '负责人会话还未同步'), {
+            id: 'jiangong-owner-unavailable',
+          });
       }}
       className={cn(
-        'min-h-11 shrink-0 whitespace-nowrap px-2 text-xs text-primary enabled:hover:underline disabled:text-muted-foreground',
+        'min-h-11 max-w-[40%] shrink-0 px-2 text-xs text-primary hover:underline',
         className
       )}
     >

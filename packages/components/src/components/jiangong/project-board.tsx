@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
-import { getMachineRoomId, type WfCardMeta, type WfHoldInfo, type WfStepItem } from '@lody/shared';
+import { getMachineRoomId, type MachineId, type WfCardMeta, type WfHoldInfo, type WfStepItem } from '@lody/shared';
 import { currentWorkspaceSlugAtom, setMobileDrawerOpenAtom } from '@/atoms';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
@@ -52,7 +52,8 @@ import {
   type ProjectGroup,
 } from './jiangong-view';
 import { JiangongBoardSummary } from './board-summary';
-import { BrainLaneContent, BrainTaskCard } from './brain-lane';
+import { BrainLane, BrainLaneContent, BrainTaskCard } from './brain-lane';
+import { useBrainTaskDetails } from './brain-task-detail';
 import { brainLaneCounts, brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
 import { pruneArchived, useBoardArchive } from './board-archive';
@@ -1741,6 +1742,7 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
 
       {/* 主列表：按项目 → 任务 N → 第 1 步..第 K 步 */}
       <div ref={listContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3">
+        <BrainLane variant="panel" />
         {layout.pmNodes.length === 0 ? (
           <div className="py-10 text-center text-[12px] text-muted-foreground">暂无在跑或需处理的任务</div>
         ) : null}
@@ -2166,7 +2168,18 @@ export function JiangongView() {
   const staleDays = brainLedgerStaleDays(brain, now.getTime());
   const laneCounts = brainLaneCounts(brain, now.getTime());
   const archivedBrainTasks = brain?.tasks.filter((task) => brainTaskIsArchived(task, now.getTime())) ?? [];
-  const brainLane = brain ? <BrainLaneContent key={staleDays ? 'stale' : 'fresh'} data={brain} now={now} variant="board" /> : null;
+  const details = useBrainTaskDetails(brain, brain?.machineId ? machines[getMachineRoomId(brain.machineId as MachineId)] : undefined, now);
+  const focusRunning = (location.search as { glance?: string }).glance === 'run' && showOverview;
+  const brainLane = brain ? (
+    <BrainLaneContent
+      key={staleDays ? 'stale' : 'fresh'}
+      data={brain}
+      now={now}
+      variant="board"
+      onOpen={details.open}
+      focusRunning={focusRunning}
+    />
+  ) : null;
   const archivedCount = archive.archivedRows.length + archivedBrainTasks.length;
 
   const { activeEntries, doneCount } = useMemo(() => {
@@ -2671,20 +2684,27 @@ export function JiangongView() {
           <div className="min-w-0 flex-1 overflow-y-auto">
             {isMobile ? archivePanel : null}
             <JiangongBoardSummary
-              groups={allGroups}
+              groups={allGroups.map((group) => ({
+                ...group,
+                hasCards: group.cards.length > 0 || hiddenGroups.some(
+                  (hidden) => hidden.project.toLowerCase() === group.project.toLowerCase() && hidden.cards.length > 0
+                ),
+              }))}
               attention={attention}
               counts={
                 laneCounts ? { attention: laneCounts.needsYou.length, running: laneCounts.running.length } : null
               }
-              freshLedger={staleDays ? null : brainLane}
+              freshLedger={staleDays && !focusRunning ? null : brainLane}
+              brainOwners={brain ? { tasks: brain.tasks, live: details.live, open: details.open } : undefined}
               now={now}
               onProject={setSelectedProject}
               onAttention={() => setNeedsYouOnly(true)}
               onSession={openSession}
             />
-            {staleDays ? brainLane : null}
+            {staleDays && !focusRunning ? brainLane : null}
           </div>
           {!isMobile ? archiveDrawer : null}
+          {details.dialog}
         </div>
       </section>
     );
@@ -2696,7 +2716,7 @@ export function JiangongView() {
         key={selectedProject}
         cards={needsYouOnly ? [] : mobileCards}
         beforeCards={!needsYouOnly && !staleDays ? brainLane : null}
-        afterCards={!needsYouOnly && staleDays ? brainLane : null}
+        afterCards={!needsYouOnly && staleDays ? <>{brainLane}{details.dialog}</> : details.dialog}
         archiveControls={
           <>
             {freshness}
@@ -2881,6 +2901,7 @@ export function JiangongView() {
       ) : null}
 
       {!staleDays ? brainLane : null}
+      {details.dialog}
 
       {/* 主区域：左 DAG 并行拓扑画布 + 右固定详情栏 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
