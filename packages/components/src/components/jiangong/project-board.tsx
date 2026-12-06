@@ -22,7 +22,7 @@ import {
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { getMachineRoomId, type WfCardMeta, type WfHoldInfo, type WfStepItem } from '@lody/shared';
-import { currentWorkspaceSlugAtom } from '@/atoms';
+import { currentWorkspaceSlugAtom, setMobileDrawerOpenAtom } from '@/atoms';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
 import { sidebarCollapsedAtom } from '@/atoms/sidebar-state';
@@ -2561,6 +2561,7 @@ export function JiangongView() {
 
   const isMobile = useIsMobile();
   const router = useRouter();
+  const openMobileDrawer = useSetAtom(setMobileDrawerOpenAtom);
   const continuedFrom = new Set<string>();
   for (const group of visibleGroups) {
     for (const item of group.flat) {
@@ -2608,6 +2609,17 @@ export function JiangongView() {
   if (syncing) {
     return (
       <section className="flex items-center gap-2 p-3 text-sm">
+        {isMobile ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-11 w-11 shrink-0 rounded-xl"
+            aria-label={t('sidebar.open', '打开侧栏')}
+            onClick={() => openMobileDrawer(true)}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </Button>
+        ) : null}
         {isMobile ? <Button variant="ghost" onClick={goBack}>{t('common.back', 'Back')}</Button> : null}
         <BoardSyncingText />
       </section>
@@ -2621,7 +2633,18 @@ export function JiangongView() {
           hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
         )}>
           {isMobile ? (
+            <>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-11 w-11 shrink-0 rounded-xl"
+              aria-label={t('sidebar.open', '打开侧栏')}
+              onClick={() => openMobileDrawer(true)}
+            >
+              <PanelLeft className="h-4 w-4" />
+            </Button>
             <Button variant="ghost" className="min-h-11" onClick={goBack}>{t('common.back', '返回')}</Button>
+            </>
           ) : !isStandaloneWindow && isLeftSidebarCollapsed ? (
             <Button variant="ghost" size="icon" onClick={() => setLeftSidebarCollapsed(false)} aria-label={t('jiangong.openSidebar', '打开侧栏')}>
               <PanelLeft className="size-4" />
@@ -2674,6 +2697,7 @@ export function JiangongView() {
         archiveAction={mobileArchiveAction}
         restoreCount={restoreCount}
         nowMs={now.getTime()}
+        onOpenDrawer={() => openMobileDrawer(true)}
         projectTabs={
           <>
             {projectTabs}
@@ -2701,6 +2725,15 @@ export function JiangongView() {
 
   const desktopHeader = isMobile ? (
     <div className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border/50 px-2">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-11 w-11 shrink-0 rounded-xl"
+        aria-label={t('sidebar.open', '打开侧栏')}
+        onClick={() => openMobileDrawer(true)}
+      >
+        <PanelLeft className="h-4 w-4" />
+      </Button>
       <Button variant="ghost" className="min-h-11" onClick={() => { setMobileGraph(false); setSelectedNodeId(null); }}>
         {t('jiangong.summary.backToCards', '返回卡片')}
       </Button>

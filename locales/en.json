@@ -322,6 +322,7 @@
   "chat.mobileHome.archiveSelection.confirmDescription": "Permanently delete {count} conversation(s). This cannot be undone.",
   "chat.mobileHome.archiveSelection.confirmTitle": "Permanently delete archived",
   "chat.mobileHome.archiveSelection.selectedCount": "{{count}} selected",
+  "chat.mobileHome.archiveOpenLabel": "Archive",
   "chat.mobileHome.archiveToggleLabel": "Archive",
   "chat.mobileHome.filterBarToggleLabel": "Filters",
   "chat.mobileHome.archivedChatsHeading": "Archived",
