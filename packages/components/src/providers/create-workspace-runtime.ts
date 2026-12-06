@@ -7,20 +7,17 @@ import {
   type PlatformSyncMode,
   type SelfHostedStreamsConfig,
 } from '@lody/platform';
-import {
+import type {
   createLoroStreamsJsonStreamClient,
-  LoroStreamsLiveModePolicy,
   LoroStreamsMachineRpcClient,
   LoroStreamsRpcResponseDispatcher,
-  LORO_STREAMS_RPC_RETENTION_SECONDS,
-  type LoroStreamsLiveTransport,
+  LoroStreamsLiveTransport,
 } from '@lody/loro-streams-rpc';
 import {
   buildLoroStreamsTokenEndpoint,
   createLoroStreamsTokenProvider,
   getPreviewCommentRoomId,
   getTaskRoomId,
-  taskDocSchema,
   TASK_ORDER_MIN_KEY,
   createLoroStreamUrl,
   getLoroMetaStreamId,
@@ -46,7 +43,6 @@ import {
   SESSION_DOC_PREFIX,
   type SessionStatus,
   LORO_STREAMS_BUCKET_ID,
-  sessionDocSchema,
   ClientToServerSchema,
   ServerToClientSchema,
   type ClientToServer,
@@ -67,7 +63,6 @@ import {
   type MachineAcpBinaryProgressMessage,
   getServerNow,
   collectOnlineMachineIdsFromPresence,
-  previewVisualCommentDocSchema,
   streamsSnapshotCodec,
   base64ToBytes,
   parseLodyPresenceStates,
@@ -85,7 +80,6 @@ import {
   type WorkspaceTransportRoute,
 } from './workspace-target-router';
 import { mergePresenceSnapshots } from './presence-snapshot-merge';
-import { Mirror } from 'loro-mirror';
 import { LoroDoc, EphemeralStore } from 'loro-crdt';
 import {
   WorkspaceRuntime,
@@ -202,6 +196,7 @@ type RuntimeDeps = {
 
 type LoroStreamsTokenProvider = ReturnType<typeof createLoroStreamsTokenProvider>;
 type LoroStreamsJsonStreamClient = ReturnType<typeof createLoroStreamsJsonStreamClient>;
+type MachineRpcModule = typeof import('@lody/loro-streams-rpc');
 const isDestroyedError = (error: unknown): boolean => {
   return error instanceof Error && error.message === 'Destroyed';
 };
@@ -1562,9 +1557,15 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     message.type === 'machine/acp-binary-install';
 
   const getMachineRpcResponseDispatcher = (
-    streamClient: LoroStreamsJsonStreamClient
+    streamClient: LoroStreamsJsonStreamClient,
+    rpc: MachineRpcModule
   ): LoroStreamsRpcResponseDispatcher => {
     if (!machineRpcResponseDispatcher) {
+      const {
+        LoroStreamsLiveModePolicy,
+        LoroStreamsRpcResponseDispatcher,
+        LORO_STREAMS_RPC_RETENTION_SECONDS,
+      } = rpc;
       machineRpcResponseDispatcher = new LoroStreamsRpcResponseDispatcher({
         workspaceId,
         streamClient,
@@ -1618,12 +1619,14 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     return { provider, streamsBaseUrl };
   };
 
-  const createMachineRpcJsonStreamClient = (
+  const createMachineRpcJsonStreamClient = async (
     provider: LoroStreamsTokenProvider,
     streamsBaseUrl: string
-  ): LoroStreamsJsonStreamClient => {
+  ): Promise<LoroStreamsJsonStreamClient> => {
+    const rpc = await import('@lody/loro-streams-rpc');
+    if (disposePromise) throw new Error('Destroyed');
     if (!jsonStreamClient) {
-      jsonStreamClient = createLoroStreamsJsonStreamClient({
+      jsonStreamClient = rpc.createLoroStreamsJsonStreamClient({
         bucketId: LORO_STREAMS_BUCKET_ID,
         getToken: async () => await provider.getToken(),
         getBaseUrl: () => getStreamsBaseUrlForProvider(provider),
@@ -1649,7 +1652,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         const warmClient = jsonStreamClient;
         void (async () => {
           try {
-            await getMachineRpcResponseDispatcher(warmClient).start();
+            await getMachineRpcResponseDispatcher(warmClient, rpc).start();
           } catch (error) {
             console.warn('Failed to pre-warm machine RPC response dispatcher', {
               workspaceId,
@@ -1696,7 +1699,10 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     machineId: MachineId
   ): Promise<LoroStreamsMachineRpcClient> => {
     const streamClient = await waitForMachineRpcTransportReady();
-    const responseDispatcher = getMachineRpcResponseDispatcher(streamClient);
+    const rpc = await import('@lody/loro-streams-rpc');
+    if (disposePromise) throw new Error('Destroyed');
+    const responseDispatcher = getMachineRpcResponseDispatcher(streamClient, rpc);
+    const { LoroStreamsMachineRpcClient, LORO_STREAMS_RPC_RETENTION_SECONDS } = rpc;
 
     const existing = machineRpcClients.get(machineId);
     if (existing) {
@@ -2977,7 +2983,9 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         startPresenceTransport();
       }
 
-      createMachineRpcJsonStreamClient(activeStreamsTokenProvider, streamsBaseUrl);
+      if (electronLocalDataPlane || !isSelfHostedAppPlatform()) {
+        await createMachineRpcJsonStreamClient(activeStreamsTokenProvider, streamsBaseUrl);
+      }
 
       const transportAdapter = createStreamsDurableTransport(
         activeStreamsTokenProvider,
@@ -3040,7 +3048,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         return;
       }
       startPresenceTransport();
-      createMachineRpcJsonStreamClient(provider, streamsBaseUrl);
+      await createMachineRpcJsonStreamClient(provider, streamsBaseUrl);
       try {
         // addTransport joins routed rooms but does not await their catch-up
         // (per-room first sync stays observable on each cloud binding).
@@ -3860,6 +3868,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
 
     // Open persisted doc immediately - this reads from local IndexedDB
     // and does NOT require transport/workspaceId
+    const { Mirror, sessionDocSchema } = await import('./workspace-document-mirrors');
     const persistedDoc = await repo.openPersistedDoc(roomId);
 
     const mirror = new Mirror({
@@ -4067,6 +4076,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
     sessionId: SessionId
   ): Promise<PreviewVisualCommentDocStore> => {
     const roomId = getPreviewCommentRoomId(sessionId);
+    const { Mirror, previewVisualCommentDocSchema } = await import('./workspace-document-mirrors');
     const persistedDoc = await repo.openPersistedDoc(roomId);
 
     const mirror = new Mirror({
@@ -4157,6 +4167,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
 
   const createTaskStore = async (taskId: TaskId): Promise<TaskDocStore> => {
     const roomId = getTaskRoomId(taskId);
+    const { Mirror, taskDocSchema } = await import('./workspace-document-mirrors');
     const persistedDoc = await repo.openPersistedDoc(roomId);
 
     const mirror = new Mirror({

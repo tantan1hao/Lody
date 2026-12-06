@@ -1,4 +1,5 @@
 import { renderBootFailure } from '../../../packages/components/src/lib/boot-failure';
+import { MOBILE_LAYOUT_BREAKPOINT } from '../../../packages/shared/src/layout';
 import { DOWNLOAD_RETRY_KEY } from './lib/boot-download-retry-key';
 
 const TIMEOUT_MS = 20_000;
@@ -178,7 +179,8 @@ async function boot(root: HTMLElement): Promise<void> {
 
     startup.stage = 'download';
     progress();
-    if (location.pathname === '/' || location.pathname.endsWith('/chat')) {
+    const home = location.pathname === '/' || location.pathname.endsWith('/chat');
+    if (home) {
       globalThis.__lodyStartupBoard = fetch('/.well-known/lody-board.json', {
         cache: 'no-store',
         signal: abort.signal,
@@ -198,7 +200,20 @@ async function boot(root: HTMLElement): Promise<void> {
     // The WASM loaders consume these exact bytes. JS and CSS use the native
     // module loader directly, so no resource relies on HTTP cache for reuse.
     globalThis.__lodyStartupWasm = wasm;
-    const [{ mountApp }] = await Promise.all([import('./main'), Promise.all(wasm.values())]);
+    const app = import('./main');
+    // Keep the optional hints off the cache-busting retry's module graph.
+    let retrying = false;
+    try {
+      retrying = Boolean(sessionStorage.getItem(DOWNLOAD_RETRY_KEY));
+    } catch {
+      // A browser that blocks storage can still use its native module loader.
+    }
+    if (home && !retrying && window.innerWidth < MOBILE_LAYOUT_BREAKPOINT && assets) {
+      for (const link of assets.content.querySelectorAll('link[data-lody-home]')) {
+        document.head.append(link.cloneNode());
+      }
+    }
+    const [{ mountApp }] = await Promise.all([app, Promise.all(wasm.values())]);
     if (stopped) return;
     delete globalThis.__lodyStartupWasm;
     startup.stage = 'start';

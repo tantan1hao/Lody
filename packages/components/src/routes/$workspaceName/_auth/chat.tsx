@@ -1,13 +1,16 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { useCallback, useEffect } from 'react';
+import { lazy, useCallback, useEffect } from 'react';
 import { useSetAtom } from 'jotai';
-import { ChatLanding } from '@/components/chat/chat-landing';
 import {
   parseChatLandingSearch,
   type ChatLandingSearch,
 } from '@/components/chat/chat-landing-derived';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { mobileWorkspaceBaseContextAtom } from '@/atoms';
+
+const ChatLanding = lazy(() =>
+  import('@/components/chat/chat-landing').then(({ ChatLanding }) => ({ default: ChatLanding }))
+);
 
 export type ChatSearch = ChatLandingSearch;
 

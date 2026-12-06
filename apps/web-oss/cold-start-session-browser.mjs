@@ -167,10 +167,10 @@ function getSessionStreamId(url) {
 export async function withColdStartFixture({ dist }, drive) {
   const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
   try {
-    // An empty board disables the dev entry's local fallback session. The rows
+    // A null board disables the dev entry's local fallback session. The rows
     // observed by the browser must come through the real meta stream.
     const board = join(dir, 'board.json');
-    await writeFile(board, '{}');
+    await writeFile(board, 'null');
     const fixture = await startFixture({ dist, board });
     try {
       await seedStreams(fixture.origin);
@@ -277,7 +277,7 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets, ent
       await navigation.click();
       const sidebar = page.getByRole('dialog', { name: 'Navigation Menu', exact: true });
       const [mainBrain, second] = sessions;
-      const mainBrainRow = sidebar.getByRole('link', { name: mainBrain.title, exact: true });
+      const mainBrainRow = sidebar.getByRole('button', { name: mainBrain.title, exact: true });
       await expect(mainBrainRow).toBeVisible();
       await expect(sidebar.getByRole('link', { name: second.title, exact: true })).toBeVisible();
       await page.clock.runFor(12_000);
@@ -332,6 +332,7 @@ export async function measureColdStartFixture({ dist, screenshot }) {
         env: {
           PATH: process.env.PATH,
           LODY_COLD_START_LOCAL_ONLY: '1',
+          VERIFY_LODY_SINGLE_PROCESS: process.env.VERIFY_LODY_SINGLE_PROCESS ?? '',
           LODY_COLD_START_SCREENSHOT: screenshot ?? '',
         },
         stdio: ['ignore', 'pipe', 'inherit'],

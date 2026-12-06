@@ -35,7 +35,11 @@ Start the entry module and both WASM downloads after session validation. The
 WASM loaders consume the bytes already read by boot. JS and CSS use native
 loading. Startup must stay within budget with HTTP cache reuse disabled.
 On the authenticated mobile home route, start loading the board after session
-validation alongside the entry and WASM. The self-hosted platform provider
+validation alongside the entry and WASM. On narrow home routes the same gate
+activates native preloads for home modules and styles. Keep these hints inert
+on entry recovery so the retry's module graph owns its URLs. The Web build
+drops Flock's debug name section before hashing the WASM asset.
+The self-hosted platform provider
 owns the workspace configuration fetch. The cold hosted browser check opens
 the workspace on an HTTPS origin with empty site storage, then opens a session.
 The slow-network fixture budgets HTTP requests and encoded response bytes up to

@@ -41,10 +41,97 @@ function webBuildMetadata(): Plugin {
   };
 }
 
+function webLocaleResources(): Plugin {
+  const moduleId = resolve(__dirname, '../../packages/components/src/i18n/base-translations.ts');
+  const localePaths = ['en', 'zh_CN'].map((locale) =>
+    resolve(__dirname, `../../locales/${locale}.json`)
+  );
+  return {
+    name: 'lody-web-locale-resources',
+    apply: 'build',
+    enforce: 'pre',
+    async load(id) {
+      if (id !== moduleId) return;
+      localePaths.forEach((file) => this.addWatchFile(file));
+      const catalogs = await Promise.all(
+        localePaths.map(async (file) => JSON.parse(await readFile(file, 'utf8')))
+      );
+      if (
+        catalogs.some((catalog) =>
+          Object.values(catalog).some((value) => typeof value !== 'string')
+        )
+      ) {
+        return;
+      }
+      // Share one key list on the wire. Expand both complete catalogs before
+      // i18next initializes so missing keys and fallback rules keep working.
+      const keys = [...new Set(catalogs.flatMap((catalog) => Object.keys(catalog)))];
+      const [en, zh] = catalogs.map((catalog) =>
+        keys.map((key) => (Object.hasOwn(catalog, key) ? catalog[key] : null))
+      );
+      return `
+const keys = ${JSON.stringify(keys)};
+function unpack(values) {
+  return Object.fromEntries(keys.flatMap((key, index) =>
+    values[index] === null ? [] : [[key, values[index]]]
+  ));
+}
+export const en = unpack(${JSON.stringify(en)});
+export const zhCN = unpack(${JSON.stringify(zh)});
+`;
+    },
+  };
+}
+
+// The upstream Flock binary embeds a debug-only name section. Keep all
+// executable sections and toolchain metadata byte for byte.
+function stripFlockWasmNames(bytes: Buffer): Buffer {
+  const cursor = { offset: 8 };
+  const readSize = () => {
+    let size = 0;
+    for (let shift = 0; shift < 35 && cursor.offset < bytes.length; shift += 7) {
+      const digit = bytes[cursor.offset++];
+      size += (digit & 0x7f) * 2 ** shift;
+      if ((digit & 0x80) === 0) return size;
+    }
+    throw new Error('Invalid Flock WASM section size');
+  };
+  if (bytes.subarray(0, 8).toString('hex') !== '0061736d01000000') {
+    throw new Error('Invalid Flock WASM header');
+  }
+  const sections = [bytes.subarray(0, cursor.offset)];
+  while (cursor.offset < bytes.length) {
+    const start = cursor.offset;
+    const section = bytes[cursor.offset++];
+    const length = readSize();
+    const end = cursor.offset + length;
+    if (end > bytes.length) throw new Error('Truncated Flock WASM section');
+    if (section === 0) {
+      const nameLength = readSize();
+      if (cursor.offset + nameLength > end) throw new Error('Invalid Flock WASM custom section');
+      if (bytes.toString('utf8', cursor.offset, cursor.offset + nameLength) === 'name') {
+        cursor.offset = end;
+        continue;
+      }
+    }
+    sections.push(bytes.subarray(start, end));
+    cursor.offset = end;
+  }
+  return Buffer.concat(sections);
+}
+
 function webBootAssets(): Plugin {
   return {
     name: 'lody-web-boot-assets',
     apply: 'build',
+    enforce: 'pre',
+    async load(id) {
+      const suffix = '?url';
+      if (!id.endsWith('/@loro-dev/flock-wasm/bundler/flock_wasm_bg.wasm' + suffix)) return;
+      const source = stripFlockWasmNames(await readFile(id.slice(0, -suffix.length)));
+      const asset = this.emitFile({ type: 'asset', name: 'flock_wasm_bg.wasm', source });
+      return `export default import.meta.ROLLUP_FILE_URL_${asset};`;
+    },
     transform(code, id) {
       const wasmFetch = id.endsWith('/loro-crdt/bundler/loro_wasm.js')
         ? 'fetch(module)'
@@ -71,9 +158,9 @@ function webBootAssets(): Plugin {
       const app = bundle[entry.dynamicImports[0]];
       if (!app || app.type !== 'chunk') throw new Error('Missing Web application entry');
       const assets = new Set<string>();
-      function addScript(name: string) {
+      function addScript(name: string, target: Set<string>) {
         const chunk = bundle[name];
-        if (chunk?.type !== 'chunk' || chunk === entry || assets.has(name)) return;
+        if (chunk?.type !== 'chunk' || chunk === entry || target.has(name)) return;
         const diagramRuntime = Object.keys(chunk.modules).find(
           (id) => isMermaidRuntimeDependency(id) || id.includes('/node_modules/mermaid/')
         );
@@ -82,11 +169,11 @@ function webBootAssets(): Plugin {
             `Mermaid runtime is in the Web startup graph: ${name} (${diagramRuntime})`
           );
         }
-        assets.add(name);
-        chunk.imports.forEach(addScript);
-        chunk.viteMetadata?.importedCss.forEach((file) => assets.add(file));
+        target.add(name);
+        chunk.imports.forEach((file) => addScript(file, target));
+        chunk.viteMetadata?.importedCss.forEach((file) => target.add(file));
       }
-      addScript(app.fileName);
+      addScript(app.fileName, assets);
       for (const prefix of ['loro_wasm_bg-', 'flock_wasm_bg-']) {
         const name = Object.keys(bundle).find(
           (file) => file.startsWith(`assets/${prefix}`) && file.endsWith('.wasm')
@@ -94,11 +181,25 @@ function webBootAssets(): Plugin {
         if (!name) throw new Error(`Missing Web startup asset ${prefix}`);
         assets.add(name);
       }
+      const homeModules = new Set<string>();
+      for (const route of ['_auth', 'chat', 'mobile-workspace-stack']) {
+        const chunk = Object.values(bundle).find(
+          (asset) => asset.type === 'chunk' && asset.name === route
+        );
+        if (!chunk) throw new Error(`Missing Web home module: ${route}`);
+        addScript(chunk.fileName, homeModules);
+      }
       const preloads = Array.from(
         assets,
         (name) =>
           `<link rel="preload" as="fetch" crossorigin href="/${name}" data-lody-boot${name.endsWith('.wasm') ? ' data-lody-boot-wasm' : ''}>`
-      ).join('\n    ');
+      );
+      for (const name of homeModules) {
+        if (!assets.has(name)) {
+          const rel = name.endsWith('.css') ? 'stylesheet' : 'modulepreload';
+          preloads.push(`<link rel="${rel}" crossorigin href="/${name}" data-lody-home>`);
+        }
+      }
       const directory = output.dir!;
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');
@@ -138,7 +239,8 @@ function webBootAssets(): Plugin {
           // Keep asset hints inert until the inline boot confirms a session.
           .replace(
             '</head>',
-            () => `    <template id="boot-assets">\n    ${preloads}\n    </template>\n  </head>`
+            () =>
+              `    <template id="boot-assets">\n    ${preloads.join('\n    ')}\n    </template>\n  </head>`
           )
           .replace(
             "'wasm-unsafe-eval'",
@@ -226,6 +328,7 @@ export default defineConfig({
     rendererBundleAliasPlugin(),
     mermaidLazyBoundaryGuardPlugin(),
     webBuildMetadata(),
+    webLocaleResources(),
     webBootAssets(),
   ],
 });

@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { constants } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlib } from 'node:zlib';
+import { measureColdStartFixture } from '../cold-start-session-browser.mjs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const currentDist = join(root, 'apps/web-oss/dist');
+const sampleCount = 5;
+const brotli = promisify(brotliCompress);
+const copyOptions = { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE };
+
+function git(args, cwd = root) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+async function prepareRelease(checkout, ref) {
+  // The temporary checkout owns its Git metadata. Its dependency tree comes
+  // from the provisioned task checkout, with pnpm's relative links preserved.
+  git(['clone', '--shared', '--no-checkout', root, checkout]);
+  git(['checkout', '--detach', ref], checkout);
+  git(['diff', '--quiet', ref, 'HEAD', '--', 'pnpm-lock.yaml', 'patches']);
+
+  const packages = git(['ls-tree', '--name-only', ref, 'packages/']).split('\n');
+  const gitlinks = new Set(
+    git(['ls-tree', ref, 'packages/'])
+      .split('\n')
+      .filter((entry) => entry.startsWith('160000 '))
+      .map((entry) => entry.split('\t')[1])
+  );
+  for (const dir of ['.', 'apps/web-oss', ...packages]) {
+    if (gitlinks.has(dir)) {
+      // The executor stages initialized submodules with the dependency tree.
+      // Only the staged package entry points and source are needed by Vite.
+      git(['diff', '--quiet', ref, 'HEAD', '--', dir]);
+      for (const entry of ['package.json', 'src', 'dist']) {
+        await copyIfPresent(join(dir, entry), checkout);
+      }
+    }
+    await copyIfPresent(join(dir, 'node_modules'), checkout);
+  }
+
+  execFileSync('pnpm', ['-C', join(checkout, 'apps/web-oss'), 'build'], { stdio: 'inherit' });
+}
+
+async function copyIfPresent(relativePath, checkout) {
+  try {
+    await cp(join(root, relativePath), join(checkout, relativePath), copyOptions);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+async function buildRef(dist) {
+  const html = await readFile(join(dist, 'index.html'), 'utf8');
+  const commit = /<meta name="lody-commit" content="([0-9a-f]+)">/.exec(html)?.[1];
+  assert.ok(commit, `Missing build commit in ${dist}`);
+  return commit;
+}
+
+function summarize(ref, samples) {
+  const median = [...samples].sort((a, b) => a.downloadedBytes - b.downloadedBytes)[
+    Math.floor(samples.length / 2)
+  ];
+  const files = new Map();
+  for (const { path, bytes } of median.transfers) {
+    files.set(path, (files.get(path) ?? 0) + bytes);
+  }
+  return {
+    ref,
+    runs_ms: samples.map((sample) => sample.homeContentMs),
+    kb_before_home: median.downloadedBytes / 1000,
+    files_before_home: [...files.entries()]
+      .sort(([, left], [, right]) => right - left)
+      .map(([u, bytes]) => ({ u, kb: bytes / 1000 })),
+  };
+}
+
+async function measureRun({ side, dist, index, proof }) {
+  const name = `${side}-${index}`;
+  const { code, result } = await measureColdStartFixture({
+    dist,
+    screenshot:
+      side === 'after' && index === sampleCount ? join(proof, 'cold-home.png') : undefined,
+  });
+  await writeFile(join(proof, `${name}.json`), JSON.stringify({ code, ...result }, null, 2) + '\n');
+  assert.ok(result.homeContentMs > 0, `${name}: ${result.outcome}`);
+  assert.deepEqual(result.pageErrors, [], `${name}: browser errors`);
+  assert.equal(result.home, 'task-rows', `${name}: expected both synthetic tasks at first paint`);
+  if (side === 'after') assert.equal(code, 0, `${name} exceeded the existing cold-start gate`);
+  console.log(
+    `${name}: ${result.homeContentMs} ms, ${result.downloadedBytes} bytes (${result.home})`
+  );
+  return result;
+}
+
+async function compareBrotli(dist, files) {
+  const assets = new Set(await readdir(join(dist, 'assets')));
+  const comparisons = [];
+  for (const { u } of files.filter(({ u }) => assets.has(u.slice('/assets/'.length))).slice(0, 3)) {
+    assert.ok(u.startsWith('/assets/'));
+    const path = join(dist, u);
+    const original = await readFile(path);
+    const gzipBytes = (await readFile(`${path}.gz`)).length;
+    const compressed = await brotli(original, { params: { [zlib.BROTLI_PARAM_QUALITY]: 11 } });
+    comparisons.push({
+      path: u,
+      gzipBytes,
+      brotliBytes: compressed.length,
+      savedKb: (gzipBytes - compressed.length) / 1000,
+    });
+  }
+  return comparisons;
+}
+
+assert.equal(process.argv.length, 3, 'Usage: node cold-bytes-measure.mjs <proof-directory>');
+const proof = resolve(process.argv[2]);
+await mkdir(proof, { recursive: true });
+const baselineRef = git(['rev-parse', 'origin/release']);
+const afterRef = git(['rev-parse', 'HEAD']);
+const checkout = await mkdtemp(join(tmpdir(), 'lody-cold-release-'));
+try {
+  assert.ok(
+    afterRef.startsWith(await buildRef(currentDist)),
+    'Rebuild apps/web-oss at the current HEAD'
+  );
+  await prepareRelease(checkout, baselineRef);
+  const releaseDist = join(checkout, 'apps/web-oss/dist');
+  assert.ok(baselineRef.startsWith(await buildRef(releaseDist)));
+
+  const baselineSamples = [];
+  const afterSamples = [];
+  for (let index = 1; index <= sampleCount; index++) {
+    baselineSamples.push(await measureRun({ side: 'baseline', dist: releaseDist, index, proof }));
+    afterSamples.push(await measureRun({ side: 'after', dist: currentDist, index, proof }));
+  }
+  const baseline = summarize(baselineRef, baselineSamples);
+  const after = summarize(afterRef, afterSamples);
+  const homeComplete = afterSamples.every(
+    (sample) => sample.homeComplete && sample.home === 'task-rows'
+  );
+  await writeFile(
+    join(proof, 'cold.json'),
+    JSON.stringify({ baseline, after, home_complete: homeComplete }, null, 2) + '\n'
+  );
+  await writeFile(
+    join(proof, 'brotli.json'),
+    JSON.stringify(await compareBrotli(currentDist, after.files_before_home), null, 2) + '\n'
+  );
+} finally {
+  await rm(checkout, { recursive: true, force: true });
+}

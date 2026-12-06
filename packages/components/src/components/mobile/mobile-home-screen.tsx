@@ -45,11 +45,7 @@ import { CarbonSettingsAdjust } from '@/components/icons/carbon-settings-adjust'
 import { GlassIconButton } from '@/components/mobile/glass-icon-button';
 import { mobileLinkHint } from '@/components/mobile/mobile-patch-1202';
 import { type MobileConversationItem } from './mobile-project-screen';
-import {
-  MobileChatList,
-  type MobileChatGroupBy,
-  type MobileChatListSelectionLabels,
-} from './mobile-chat-list';
+import type { MobileChatGroupBy, MobileChatListSelectionLabels } from './mobile-chat-list';
 import type { MobileSyncPhase } from '@/lib/mobile-sync-indicator';
 import {
   MobileConnectionStatus,
@@ -77,6 +73,10 @@ type MobileScreenTab = MobileHomeTab | 'home' | 'more' | 'pinned';
 /* Lazy so the Tasks surface (board/list + detail graph) stays out of the
    mobile home chunk for the vast majority of users who never enable the
    Tasks beta — the tab only renders when `showTasksTab` is on. */
+const MobileChatList = lazy(() =>
+  import('./mobile-chat-list').then(({ MobileChatList }) => ({ default: MobileChatList }))
+);
+
 const TasksListBody = lazy(() =>
   import('../tasks/tasks-workspace').then((m) => ({ default: m.TasksListBody }))
 );
@@ -117,6 +117,12 @@ export type { MobileChatGroupBy };
    via an inner sub-tab; the 设置 surface lives in the header's gear
    button. */
 export type MobileHomeTab = 'inbox' | 'chat' | 'projects' | 'tasks';
+
+export type MobileHomeViewSelection = {
+  tab: MobileHomeTab;
+  query: string;
+  command: string;
+};
 
 /* Sub-tab inside the "项目" tab. Drives both the heading + full list
    below the segmented selector. Persisted via `mobileHomeProjectsSubTabAtom`
@@ -381,6 +387,7 @@ export type MobileHomeScreenProps = {
     onSubmit: (text: string) => void;
   };
   startOnHome?: boolean;
+  initialSearchQuery?: string;
   actionOverview?: ReactNode;
   workspace: MobileHomeWorkspace;
   workspaceOptions?: MobileHomeWorkspaceOption[];
@@ -469,7 +476,8 @@ export type MobileHomeScreenProps = {
      stories without the sheet). Most consumers should wire the sheet
      instead and select via that. */
   onWorkspaceSelect?: (workspaceId: string) => void;
-  onTabSelect?: (tab: MobileHomeTab) => void;
+  onTabSelect?: (tab: MobileHomeTab, query: string) => void;
+  overviewOnly?: boolean;
   /**
    * Bottom「对话」opens the pinned 主脑 session.
    * Return false when no session was opened so the screen shows the list.
@@ -1270,6 +1278,8 @@ export function filterMobileInboxItems(
 export function MobileHomeScreen({
   quickCompose,
   startOnHome = false,
+  initialSearchQuery = '',
+  overviewOnly = false,
   actionOverview,
   workspace,
   workspaceOptions = [],
@@ -1326,8 +1336,11 @@ export function MobileHomeScreen({
   );
   const [pinnedId, setPinnedId] = useAtom(mobilePinnedEntryAtom);
   const selectExistingTab = (tab: MobileHomeTab) => {
-    setOverlayTab(null);
-    onTabSelect?.(tab);
+    if (!overviewOnly) {
+      setOverlayTab(null);
+      setListOpened(true);
+    }
+    onTabSelect?.(tab, searchQuery);
   };
   const moreEntries: MobileMoreEntry[] = [
     {
@@ -1391,6 +1404,7 @@ export function MobileHomeScreen({
   ];
   const pinnedEntry = moreEntries.find((entry) => entry.id === pinnedId);
   const dashboardActive = overlayTab !== null;
+  const [listOpened, setListOpened] = useState(!startOnHome);
   /* `workspaceOptions` was the source for the inline workspace dropdown
      menu — that's now handled by `MobileWorkspaceSwitcherSheet` rendered
      by the parent. The prop stays on the type for backward compatibility
@@ -1407,7 +1421,7 @@ export function MobileHomeScreen({
      surprise users who flick between tabs while searching for the same
      thing in both ("react" could match a project name AND a chat
      title). Persisting keeps the filter useful. */
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   // Controls the add-project action sheet launched from the Projects header.
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [privateHelpOpen, setPrivateHelpOpen] = useState(false);
@@ -1429,7 +1443,7 @@ export function MobileHomeScreen({
   } = usePullToRefresh({
     scrollRef: listScrollRef,
     onRefresh: () => onPullToRefresh?.() ?? Promise.resolve(),
-    enabled: Boolean(onPullToRefresh),
+    enabled: listOpened && Boolean(onPullToRefresh),
   });
   const pullPastThreshold = pullDistance >= pullThreshold;
   const normalizedQuery = normalizeForSearch(searchQuery.trim());
@@ -1721,15 +1735,15 @@ export function MobileHomeScreen({
           />
 
           {/* Pull-driven content region. Filter pills + list share one
-           `translate3d` so they move as a single compositor layer.
-           The header stays put: search does a fast top→bottom exit,
-           then the centered status pill mounts. */}
+         `translate3d` so they move as a single compositor layer.
+         The header stays put: search does a fast top→bottom exit,
+         then the centered status pill mounts. */}
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             {/* The chat/projects group stays MOUNTED (but `hidden`) while
-             the Tasks tab is active: unmounting would drop the list
-             scroll element the pull-to-refresh + dock-collapse listeners
-             are bound to, and would reset the chat list's scroll
-             position on every Tasks round-trip. */}
+           the Tasks tab is active: unmounting would drop the list
+           scroll element the pull-to-refresh + dock-collapse listeners
+           are bound to, and would reset the chat list's scroll
+           position on every Tasks round-trip. */}
             <div
               className={cn('flex min-h-0 flex-1 flex-col', tasksTabActive && 'hidden')}
               style={
@@ -1742,8 +1756,8 @@ export function MobileHomeScreen({
               }
             >
               {/* Chat-tab filter pill bar — toggled from the first group
-               heading's trailing chip. Stays ABOVE the list scroll region
-               (pinned) and rides pull-to-refresh with the list. */}
+             heading's trailing chip. Stays ABOVE the list scroll region
+             (pinned) and rides pull-to-refresh with the list. */}
               <AnimatePresence initial={false}>
                 {selectedTab === 'chat' &&
                 chatFiltersOpen &&
@@ -1802,7 +1816,7 @@ export function MobileHomeScreen({
                   />
                 ) : null}
 
-                {selectedTab === 'chat' ? (
+                {selectedTab === 'chat' && listOpened ? (
                   showChatOnboarding ? (
                     <MobileHomeOnboarding
                       labels={labels.onboarding ?? {}}
@@ -1840,11 +1854,11 @@ export function MobileHomeScreen({
             </div>
 
             {/* Tasks tab: the shared All Tasks body (inbox + list) fills the
-             content region under the home header, dock still visible.
-             `embedded` skips BaseHeader's safe-area / drawer menu so we
-             don't double-stack chrome under the home header. The home
-             search row stays hidden (it only filters chats/projects).
-             Tapping a card routes to full-screen `/tasks/$taskId`. */}
+           content region under the home header, dock still visible.
+           `embedded` skips BaseHeader's safe-area / drawer menu so we
+           don't double-stack chrome under the home header. The home
+           search row stays hidden (it only filters chats/projects).
+           Tapping a card routes to full-screen `/tasks/$taskId`. */}
             {tasksTabActive ? (
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <Suspense fallback={null}>
@@ -1855,10 +1869,10 @@ export function MobileHomeScreen({
           </div>
 
           {/* Shared workspace tabbar (chat / tasks / projects) + the
-            optional separate new-chat chip. The 设置 surface is reached
-            via the gear button in the top header, so it's no longer one
-            of the bottom tabs. Tabs are built locally so the
-            translations stay co-located with the other screen copy. */}
+          optional separate new-chat chip. The 设置 surface is reached
+          via the gear button in the top header, so it's no longer one
+          of the bottom tabs. Tabs are built locally so the
+          translations stay co-located with the other screen copy. */}
         </div>
         {dashboardActive && quickCompose ? (
           <MobileHomeCommandBar
@@ -2505,23 +2519,25 @@ function ChatsFlatView({
       aria-label={labels.chatTab ?? t('chat.mobileHome.chatGroup')}
       className="flex flex-col"
     >
-      <MobileChatList
-        chats={visible}
-        groupBy={groupBy}
-        groupLabels={labels.chatGroupLabels}
-        /* Active list is flat — no "全部对话" section label. Only the
+      <Suspense fallback={<TabEmptyState label={t('common.loading', 'Loading…')} />}>
+        <MobileChatList
+          chats={visible}
+          groupBy={groupBy}
+          groupLabels={labels.chatGroupLabels}
+          /* Active list is flat — no "全部对话" section label. Only the
            archived surface keeps a heading so the mode is obvious. */
-        flatHeading={archived ? (labels.archivedChatsHeading ?? '归档对话') : undefined}
-        firstGroupTrailing={firstGroupTrailing}
-        onSelect={onSelect}
-        rowActions={{ onTogglePin, onArchive, onRestore }}
-        archived={archived}
-        onPermanentDelete={onPermanentDelete}
-        selectionLabels={labels.archiveSelection}
-        privateLabel={labels.privateLabel}
-        privateHelpAriaLabel={labels.privateHelpAriaLabel}
-        onPrivateHelp={onPrivateHelp}
-      />
+          flatHeading={archived ? (labels.archivedChatsHeading ?? '归档对话') : undefined}
+          firstGroupTrailing={firstGroupTrailing}
+          onSelect={onSelect}
+          rowActions={{ onTogglePin, onArchive, onRestore }}
+          archived={archived}
+          onPermanentDelete={onPermanentDelete}
+          selectionLabels={labels.archiveSelection}
+          privateLabel={labels.privateLabel}
+          privateHelpAriaLabel={labels.privateHelpAriaLabel}
+          onPrivateHelp={onPrivateHelp}
+        />
+      </Suspense>
     </section>
   );
 }

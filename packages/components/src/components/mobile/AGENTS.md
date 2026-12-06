@@ -74,8 +74,10 @@ Two families of swipe-back, split by how the surface animates:
 - Screens: `mobile-home-screen.tsx`, `mobile-project-screen.tsx`,
   `mobile-chat-landing-screen.tsx`, `mobile-archive-screen.tsx`.
 - Bare phone `/chat` opens the action overview; explicit chat/project contexts
-  keep their destination. `ChatLanding` supplies `actionOverview` so the home
-  chrome remains usable without data providers. Decisions use wf `wait` and
+  keep their destination. Self-hosted mobile web shares the same
+  `MobileHomeScreen` and overview as `ChatLanding`, with the list and composer
+  controller loaded on demand. Keep the overview, header, and dock together
+  through first paint. Decisions use wf `wait` and
   brain `等长官`, never tool permission requests. Wf `updatedAt` is seconds.
   Home glance counts one current card per root. A review card joins the card in
   its `of` field; the home does not guess families from id suffixes. Keep the

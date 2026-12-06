@@ -1,4 +1,4 @@
-import type { SessionMeta } from '@lody/shared';
+import type { SessionId, SessionMeta } from '@lody/shared';
 import { resolveMobileStartupSession } from '@/lib/main-brain-session';
 
 export type MobileGreeting = {
@@ -67,7 +67,7 @@ export function openMobileChatTab({
 }: {
   sessions: readonly SessionMeta[];
   savedSessionId: string | null;
-  openSession: (sessionId: string) => void;
+  openSession: (sessionId: SessionId) => void;
   showList: () => void;
 }): boolean {
   const target = resolveMobileStartupSession(sessions, savedSessionId);

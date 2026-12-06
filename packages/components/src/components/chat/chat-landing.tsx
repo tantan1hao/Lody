@@ -275,6 +275,7 @@ import {
   type MobileHomeRecentLocalProject,
   type MobileHomeRecentRepo,
   type MobileHomeTab,
+  type MobileHomeViewSelection,
   type MobileProjectsSubTab,
 } from '@/components/mobile/mobile-home-screen';
 import type { FilterPill, MultiSelectPill } from '@/components/mobile/mobile-filter-pill-bar';
@@ -308,10 +309,9 @@ import {
   isThoughtLevelSelector,
   type AcpSelectConfigOptionSelector,
 } from '@/components/shared/acp-selector-options';
-import { chatScopeAtom, mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
-import { openMobileChatTab } from '@/components/mobile/mobile-patch-1202';
-import { resolveMainBrainSession } from '@/lib/main-brain-session';
-import { LOCAL_FULL_MAIN_BRAIN_ID, useLocalFullBoard } from '@/lib/local-full-board';
+import { chatScopeAtom } from '@/atoms/sidebar-state';
+import { useMobileHomeBrain } from '@/components/mobile/use-mobile-home-brain';
+import { useLocalFullBoard } from '@/lib/local-full-board';
 import {
   lodyConnectionUiStateAtom,
   lodyControlConnectionStateAtom,
@@ -451,6 +451,7 @@ interface ChatLandingProps {
   onSelectionUrlSync?: (search: ChatLandingSearch) => void;
   resetDraftKey?: string;
   resetDraftOnKeyChange?: boolean;
+  initialMobileView?: MobileHomeViewSelection;
 }
 
 const getGitHubOwnerHandle = (fullName: string): string => {
@@ -628,6 +629,7 @@ function WorkspaceChatLanding({
   onSelectionUrlSync,
   resetDraftKey,
   resetDraftOnKeyChange = true,
+  initialMobileView,
 }: ChatLandingProps) {
   const { t, i18n } = useTranslation();
   useLocalFullBoard();
@@ -5270,6 +5272,7 @@ function WorkspaceChatLanding({
     mobileHomeProjectsSubTabAtom
   );
   const [selectedMobileHomeTab, setSelectedMobileHomeTab] = useState<MobileHomeTab>(() => {
+    if (initialMobileView) return initialMobileView.tab;
     if (preSelectedContext === 'chat') return 'chat';
     const hasProjectPreselection = Boolean(
       preSelectedRepo || (preSelectedMachine && preSelectedProject)
@@ -5446,62 +5449,13 @@ function WorkspaceChatLanding({
     },
     [navigate, organizations, switchOrganization]
   );
-  const savedMainBrainSessionId = useAtomValue(mainBrainSessionIdAtom);
-  const [homeCommand, setHomeCommand] = useState('');
-  const handleOpenMobileChatTab = useCallback(() => {
-    return openMobileChatTab({
-      sessions: visibleActiveSessions,
-      savedSessionId: savedMainBrainSessionId,
-      openSession: (sessionId) => {
-        void navigate({
-          to: '/$workspaceName/sessions/$sessionId',
-          params: { workspaceName: workspaceSlug, sessionId: sessionId as SessionId },
-        });
-      },
-      showList: () => {},
-    });
-  }, [navigate, savedMainBrainSessionId, visibleActiveSessions, workspaceSlug]);
-  const handleHandRadarToBrain = useCallback(
-    (sentence: string) => {
-      const target = resolveMainBrainSession(visibleActiveSessions, savedMainBrainSessionId);
-      const text = sentence.trim();
-      if (!target || !userId || !text) return false;
-      const inputBlocks = [{ type: 'text' as const, text }];
-      const inputConfig = buildSessionTurnInputConfig({
-        inputBlocks,
-        prompt: text,
-        cliType: target.cliType,
-        agentType: target.agentType,
-      });
-      const entry = buildPendingUserHistoryEntry({
-        userId,
-        inputBlocks,
-        timestamp: new Date(getServerNow()).toISOString(),
-        inputConfig,
-      });
-      if (!entry) return false;
-      const openBrain = () =>
-        navigate({
-          to: '/$workspaceName/sessions/$sessionId',
-          params: { workspaceName: workspaceSlug, sessionId: target.id },
-        });
-      void addSessionHistory(target.id, entry, { dispatch: true })
-        .then(() => openBrain())
-        .catch((error: unknown) => {
-          console.error('Failed to hand radar item to main brain', error);
-          if (target.id === LOCAL_FULL_MAIN_BRAIN_ID) void openBrain();
-        });
-      return true;
-    },
-    [
-      addSessionHistory,
-      navigate,
-      savedMainBrainSessionId,
-      userId,
-      visibleActiveSessions,
-      workspaceSlug,
-    ]
-  );
+  const [homeCommand, setHomeCommand] = useState(initialMobileView?.command ?? '');
+  const { openChat, handToBrain } = useMobileHomeBrain({
+    workspaceSlug,
+    sessions: visibleActiveSessions,
+    userId,
+    addSessionHistory,
+  });
   const handleMobileHomeTabSelect = useCallback(
     (nextTab: MobileHomeTab) => {
       setSelectedMobileHomeTab(nextTab);
@@ -5532,6 +5486,12 @@ function WorkspaceChatLanding({
     },
     [navigate, persistedProjectsSubTab, workspaceSlug]
   );
+  const applyInitialMobileViewOnce = useFireOncePerKey();
+  useEffect(() => {
+    if (initialMobileView && applyInitialMobileViewOnce(workspaceSlug)) {
+      handleMobileHomeTabSelect(initialMobileView.tab);
+    }
+  }, [applyInitialMobileViewOnce, handleMobileHomeTabSelect, initialMobileView, workspaceSlug]);
   const handleMobileHomeProjectsSubTabSelect = useCallback(
     (nextSub: MobileProjectsSubTab) => {
       /* Persist for later restoration AND update `contextType` so the
@@ -6495,13 +6455,18 @@ function WorkspaceChatLanding({
             onChange: setHomeCommand,
             disabled: false,
             onSubmit: (text) => {
-              if (handleHandRadarToBrain(text)) setHomeCommand('');
+              if (handToBrain(text)) setHomeCommand('');
             },
           }}
+          initialSearchQuery={initialMobileView?.query}
           startOnHome={
-            !preSelectedContext && !preSelectedRepo && !preSelectedMachine && !preSelectedProject
+            !initialMobileView &&
+            !preSelectedContext &&
+            !preSelectedRepo &&
+            !preSelectedMachine &&
+            !preSelectedProject
           }
-          actionOverview={<MobileHomeDashboard onHandToBrain={handleHandRadarToBrain} />}
+          actionOverview={<MobileHomeDashboard onHandToBrain={handToBrain} />}
           workspace={mobileHomeWorkspace}
           workspaceOptions={mobileHomeWorkspaceOptions}
           machines={mobileHomeMachines}
@@ -6667,7 +6632,7 @@ function WorkspaceChatLanding({
             multiWorkspaceAvailable ? () => setMobileWorkspaceSheetOpen(true) : undefined
           }
           onTabSelect={handleMobileHomeTabSelect}
-          onOpenChatTab={handleOpenMobileChatTab}
+          onOpenChatTab={openChat}
           onLocalProjectSelect={handleMobileHomeLocalProjectSelect}
           onGitHubRepositorySelect={handleMobileHomeGitHubRepositorySelect}
           onChatSelect={handleMobileHomeChatSelect}

@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import lodyLogo from '../src/assets/lody-icon.png';
+import lodyLogo from '../src/assets/lody-icon.webp';
 import { LoadingPlaceholder } from '../src/components/loading-placeholder';
 import { LoroSidebar, type LoroSidebarProps } from '../src/components/loro-sidebar';
 import { MobileHomeScreen } from '../src/components/mobile/mobile-home-screen';

@@ -1,9 +1,13 @@
-import { lazy, Suspense, useRef } from 'react';
+import { lazy, Suspense, useRef, useState, useTransition } from 'react';
 import { useAtomValue } from 'jotai';
 import { useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { SessionId } from '@lody/shared';
-import { ChatLanding } from '@/components/chat/chat-landing';
+import { useSelfHostedConfig } from '@lody/platform/react';
+import { isElectronRenderer } from '@/lib/electron';
+import { MobileWorkspaceOverview } from './mobile-workspace-overview';
+import type { MobileHomeViewSelection } from './mobile-home-screen';
 import { AppThemeShell } from '@/components/app-theme-shell';
+import { LoadingPlaceholder } from '@/components/loading-placeholder';
 import { Drawer, DrawerContent, DrawerTitle } from '@/ui/drawer';
 import { VaulDrawerBody } from '@/components/mobile/vaul-drawer-edge-back-zone';
 import { mobileWorkspaceBaseContextAtom, type MobileWorkspaceBaseContext } from '@/atoms';
@@ -12,6 +16,9 @@ import { useTranslation } from 'react-i18next';
 
 const CHAT_ROUTE_ID = '/$workspaceName/_auth/chat';
 const SESSION_ROUTE_ID = '/$workspaceName/_auth/sessions/$sessionId';
+const ChatLanding = lazy(() =>
+  import('@/components/chat/chat-landing').then(({ ChatLanding }) => ({ default: ChatLanding }))
+);
 const SessionDetail = lazy(() => import('@/components/sessions/session-detail'));
 
 /* Top offset for the session drawer's left-edge drag zone: it must clear the
@@ -64,7 +71,7 @@ function getMobileBaseChatSearch(base: MobileWorkspaceBaseContext): MobileChatSe
  *   - The `/chat` and `/sessions/$sessionId` routes both render `null` on
  *     mobile (see those route files); this component owns the rendering for
  *     both. Because it stays mounted across the chat↔session navigation, the
- *     base `ChatLanding` instance is never torn down when you open a session —
+ *     base view is never torn down when you open a session —
  *     its scroll position and state survive, and it is genuinely visible
  *     beneath the session drawer.
  *   - The session overlay reuses the same Vaul right-drawer the PR view uses,
@@ -87,6 +94,12 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
   // Live chat search when on `/chat`; undefined on a session route.
   const liveChatSearch = useSearch({ from: CHAT_ROUTE_ID, shouldThrow: false });
   const base = liveChatSearch ?? rememberedBase;
+  const selfHostedWeb =
+    Boolean(useSelfHostedConfig()) && !isElectronRenderer() && !isNativeAppShell();
+  const [openedView, setOpenedView] = useState<MobileHomeViewSelection>();
+  const [, startTransition] = useTransition();
+  const showOverview =
+    selfHostedWeb && !openedView && !base.context && !base.machine && !base.project && !base.repo;
 
   const sessionParams = useParams({ from: SESSION_ROUTE_ID, shouldThrow: false });
   const sessionSearch = useSearch({ from: SESSION_ROUTE_ID, shouldThrow: false });
@@ -129,13 +142,21 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
 
   return (
     <>
-      <ChatLanding
-        workspaceSlug={workspaceName}
-        preSelectedContext={base.context}
-        preSelectedMachine={base.machine}
-        preSelectedProject={base.project}
-        preSelectedRepo={base.repo}
-      />
+      {showOverview ? (
+        <MobileWorkspaceOverview
+          workspaceSlug={workspaceName}
+          onOpenTab={(selection) => startTransition(() => setOpenedView(selection))}
+        />
+      ) : (
+        <ChatLanding
+          workspaceSlug={workspaceName}
+          preSelectedContext={base.context}
+          preSelectedMachine={base.machine}
+          preSelectedProject={base.project}
+          preSelectedRepo={base.repo}
+          initialMobileView={openedView}
+        />
+      )}
       {/* repositionInputs is platform-scoped, not unconditionally off. On mobile
          web (`interactive-widget=resizes-content`) the keyboard shrinks the layout
          viewport, so vaul's visualViewport handler captures the shrunk height as
@@ -172,7 +193,9 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
           <VaulDrawerBody topInset={SESSION_DRAWER_BODY_TOP_INSET}>
             {rendered && (
               <AppThemeShell>
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={<LoadingPlaceholder variant="content" title={t('common.loading')} />}
+                >
                   <SessionDetail
                     sessionId={rendered.id}
                     urlTab={rendered.tab}

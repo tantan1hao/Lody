@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 
 import { useAuthClient } from '../providers/convex-provider';
+import { useAppCapability } from '@/lib/app-platform';
 
 export type WorkspaceMember = {
   userId: string;
@@ -23,10 +24,15 @@ export function useWorkspaceMembers(): {
   members: WorkspaceMember[];
   isMultiMember: boolean;
 } {
+  // Platform capabilities are immutable while this provider is mounted.
+  if (!useAppCapability('teamSharing')) return { members: [], isMultiMember: false };
+  // oxlint-disable-next-line rules-of-hooks
   const authClient = useAuthClient();
+  // oxlint-disable-next-line rules-of-hooks
   const { data: activeOrganization } = authClient.useActiveOrganization();
   const rawMembers = activeOrganization?.members;
 
+  // oxlint-disable-next-line rules-of-hooks
   return useMemo(() => {
     const members: WorkspaceMember[] = [];
     for (const member of rawMembers ?? []) {

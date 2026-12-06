@@ -82,6 +82,8 @@ function boardBody() {
     });
   }
   const parsed = JSON.parse(readFileSync(boardPath, 'utf8'));
+  // The Streams-only browser fixture supplies its own machine metadata.
+  if (parsed === null && process.env.LODY_DEV_ATTACH_CLIENT === '1') return 'null';
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Board file must be a JSON object');
   }

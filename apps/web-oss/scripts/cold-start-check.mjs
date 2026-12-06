@@ -97,7 +97,11 @@ async function measure(url) {
   ) {
     throw new Error('Local-only checks require a loopback HTTP URL');
   }
-  const browser = await chromium.launch({ headless: true });
+  const args =
+    process.env.VERIFY_LODY_SINGLE_PROCESS === '1'
+      ? ['--single-process', '--no-zygote', '--disable-gpu', '--disable-software-rasterizer']
+      : [];
+  const browser = await chromium.launch({ headless: true, args });
   let context;
   try {
     context = await browser.newContext({
@@ -170,6 +174,13 @@ async function measure(url) {
               timeMs: Math.round(performance.now()),
               wallMs: performance.timeOrigin + performance.now(),
               home,
+              homeComplete:
+                type === 'home-content' &&
+                visible(root?.querySelector('.mobile-home-shell > header')) &&
+                Array.from(
+                  root?.querySelectorAll('.mobile-workspace-dock [role="tablist"] [role="tab"]') ??
+                    []
+                ).filter(visible).length === 3,
               detail: type === 'boot-failed' ? failure.innerText : undefined,
             }
           );
@@ -197,6 +208,7 @@ async function measure(url) {
       budgetRequests,
       homeContentMs: firstScreen?.type === 'home-content' ? firstScreen.timeMs : null,
       home: firstScreen?.home,
+      homeComplete: firstScreen?.homeComplete ?? false,
       observedAtMs: firstScreen?.timeMs ?? null,
       downloadedBytes: transfers.reduce((sum, transfer) => sum + transfer.bytes, 0),
       requestCount: transfers.length,
