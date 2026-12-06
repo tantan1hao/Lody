@@ -258,10 +258,11 @@ const getSessionPastedTextDrafts = (sessionId: SessionId): PastedTextDraft[] => 
 /**
  * Mention ranges for the session's draft, kept beside its text.
  *
- * Same lifetime as the other draft caches — in memory, so it covers leaving the
+ * Same lifetime as the other in-memory draft caches — it covers leaving the
  * session and coming back, which is where the ranges were being lost. It does
- * not survive a restart, but neither does the draft text here, so there is
- * nothing to restore them onto.
+ * not survive a restart; the draft text does (localStorage), but ranges sit on
+ * offsets of text the restored composer has not re-typed, so they must not
+ * ride along onto it.
  */
 const sessionMentionRangesCache = new Map<SessionId, PersistedMentionRange[]>();
 
@@ -312,6 +313,53 @@ const revokeImagePreviewUrls = (images: readonly Pick<PendingImage, 'previewUrl'
   }
 };
 
+// Text drafts also survive a page reload: the same localStorage entry the
+// composer hydrates from on a fresh mount. The other draft caches (images,
+// files, pasted text, mention ranges) stay in memory on purpose — they carry
+// runtime handles or indexes that a reload cannot honor anyway.
+const CHAT_DRAFT_STORAGE_KEY = 'lody-session-chat-drafts';
+const CHAT_DRAFT_MAX_PERSISTED_CHARS = 100_000;
+
+const getDraftStorage = (): Storage | null => {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+};
+
+const readStoredChatDrafts = (): Record<string, string> => {
+  const storage = getDraftStorage();
+  if (!storage) return {};
+  try {
+    const parsed = JSON.parse(storage.getItem(CHAT_DRAFT_STORAGE_KEY) ?? '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+};
+
+const writeStoredChatDraft = (sessionId: SessionId, text: string): void => {
+  const storage = getDraftStorage();
+  if (!storage) return;
+  if (text.length > CHAT_DRAFT_MAX_PERSISTED_CHARS) return;
+  try {
+    const drafts = readStoredChatDrafts();
+    if (text) {
+      if (drafts[sessionId] === text) return;
+      drafts[sessionId] = text;
+    } else {
+      if (!(sessionId in drafts)) return;
+      delete drafts[sessionId];
+    }
+    storage.setItem(CHAT_DRAFT_STORAGE_KEY, JSON.stringify(drafts));
+  } catch {
+    // A full or unavailable localStorage keeps only the in-memory draft.
+  }
+};
+
 /**
  * Seed the composer text draft for a session that has not mounted yet. The
  * composer hydrates from this cache on mount, so callers can hand text across
@@ -323,10 +371,11 @@ export const setSessionChatInputTextDraft = (sessionId: SessionId, text: string)
   } else {
     sessionDraftsCache.delete(sessionId);
   }
+  writeStoredChatDraft(sessionId, text);
 };
 
 export const getSessionChatInputTextDraft = (sessionId: SessionId): string =>
-  sessionDraftsCache.get(sessionId) ?? '';
+  sessionDraftsCache.get(sessionId) ?? readStoredChatDrafts()[sessionId] ?? '';
 
 export const clearSessionChatInputDrafts = (sessionId: SessionId): void => {
   const images = getSessionImageDrafts(sessionId);
@@ -338,6 +387,7 @@ export const clearSessionChatInputDrafts = (sessionId: SessionId): void => {
   // The ranges belong to the text that was just cleared. Left behind, they land
   // on whatever the user types next at the old offsets.
   sessionMentionRangesCache.delete(sessionId);
+  writeStoredChatDraft(sessionId, '');
   revokeImagePreviewUrls(images);
   abortPendingFileUploads(files);
 };
@@ -799,7 +849,7 @@ export const SessionChatInputArea = memo(
 
     // Use local state with cache sync for draft persistence
     const [userInput, setUserInputState] = useState(
-      () => sessionDraftsCache.get(session.id) ?? initialInputText ?? ''
+      () => getSessionChatInputTextDraft(session.id) || initialInputText || ''
     );
     // The visible draft can move into an in-flight submission immediately while
     // its actual state stays intact until the durable writer accepts it. A
@@ -843,7 +893,7 @@ export const SessionChatInputArea = memo(
     if (prevSessionId !== session.id) {
       setPrevSessionId(session.id);
       setSubmissionPending(false);
-      const cached = sessionDraftsCache.get(session.id) ?? initialInputText ?? '';
+      const cached = getSessionChatInputTextDraft(session.id) || initialInputText || '';
       setUserInputState(cached);
       setPendingImages(getSessionImageDrafts(session.id));
       setPendingFiles(getSessionFileDrafts(session.id));

@@ -1,0 +1,1061 @@
+#!/usr/bin/env node
+// Message and steer delivery acceptance for the phone Web OSS build. Runs a
+// real CLI execution end against a local Streams server, registers two fake
+// ACP agents (request-channel and prompt-channel steer), and drives a 390x844
+// headless browser through five delivery scenarios. Every verdict comes from
+// the receiving side: the fake agents' JSONL receipt logs (primary), the CLI's
+// own log, and an independent reader that re-reads the session from the local
+// server. Screenshots are supporting evidence only.
+//
+//   node apps/web-oss/scripts/msg-delivery-check.mjs DIST PROOF_DIR
+//
+// Exit code is the verdict; delivery.json lands in PROOF_DIR. The whole run is
+// capped at ten minutes.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const TOTAL_TIMEOUT_MS = 10 * 60 * 1000;
+const runStartedAt = Date.now();
+const runId = `w${Date.now().toString(36)}`;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const iso = (ms) => new Date(ms).toISOString();
+
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(scriptDir, '..', '..', '..');
+const fakeAgentPath = path.join(scriptDir, 'msg-delivery-fake-agent.mjs');
+const leaseShimPath = path.join(scriptDir, 'msg-delivery-lease-port.mjs');
+const cliEntry = path.join(root, 'apps', 'cli', 'dist-dev', 'index.js');
+const loroBin = path.join(root, 'packages', 'loro-streams-rpc', 'node_modules', '.bin', 'loro');
+
+const [distArg, proofArg] = process.argv.slice(2);
+if (!distArg || !proofArg) {
+  console.error('Usage: node apps/web-oss/scripts/msg-delivery-check.mjs DIST PROOF_DIR');
+  process.exit(2);
+}
+const dist = path.resolve(distArg);
+const proof = path.resolve(proofArg);
+
+const failFast = async (message) => {
+  console.error(`SETUP FAIL: ${message}`);
+  throw new Error(message);
+};
+
+{
+  const distReady = await fsp.stat(path.join(dist, 'index.html')).then((entry) => entry.isFile(), () => false);
+  if (!distReady) await failFast(`missing built web dist at ${dist}`);
+}
+for (const required of [cliEntry, loroBin, fakeAgentPath, leaseShimPath]) {
+  const ok = await fsp.stat(required).then((entry) => entry.isFile() || entry.isSymbolicLink(), () => false);
+  if (!ok) await failFast(`missing ${required}`);
+}
+
+const dirs = {
+  runtime: path.join(proof, 'runtime'),
+  logs: path.join(proof, 'logs'),
+  shots: path.join(proof, 'shots'),
+  control: path.join(proof, 'control'),
+  agent: path.join(proof, 'agent'),
+};
+// The fake agents append to their receipt logs, so a re-run against the same
+// proof dir must start from a clean slate or counts carry over.
+for (const dir of Object.values(dirs)) {
+  await fsp.rm(dir, { recursive: true, force: true });
+}
+for (const dir of Object.values(dirs)) await fsp.mkdir(dir, { recursive: true });
+const homeDir = path.join(dirs.runtime, 'home');
+const tmpDir = path.join(dirs.runtime, 'tmp');
+// Isolated but short: the CLI binds three Unix sockets under `<data>/run/`
+// (probe, control, loro-data-plane) and macOS caps sun_path at 103 bytes, which
+// the evidence-dir prefix alone nearly spends. A fresh /tmp directory keeps
+// every isolation property (no operator state, run-scoped) while leaving the
+// path budget open; the symlink below keeps it discoverable from the evidence.
+const dataDir = fs.mkdtempSync('/tmp/lody-msg-delivery-');
+await fsp.rm(path.join(dirs.runtime, 'lody-data'), { recursive: true, force: true });
+await fsp.symlink(dataDir, path.join(dirs.runtime, 'lody-data'));
+for (const dir of [homeDir, tmpDir, dataDir]) await fsp.mkdir(dir, { recursive: true });
+if (Buffer.byteLength(path.join(dataDir, 'run', 'lody-oss-loro-data-plane.sock')) > 103) {
+  await failFast(`LODY_DATA_DIR too long for its Unix sockets: ${dataDir}`);
+}
+process.on('exit', () => {
+  try {
+    fs.cpSync(path.join(dataDir, 'logs'), path.join(dirs.logs, 'cli-file-logs'), { recursive: true });
+  } catch {}
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+const logFile = (name) => path.join(dirs.logs, name);
+const proxyLog = fs.createWriteStream(logFile('proxy-events.jsonl'), { flags: 'a' });
+const cliLog = fs.createWriteStream(logFile('cli.log'), { flags: 'a' });
+const loroLog = fs.createWriteStream(logFile('loro.log'), { flags: 'a' });
+const appendJsonl = (file, value) => fsp.appendFile(file, JSON.stringify(value) + '\n');
+
+// ── Ports ───────────────────────────────────────────────────────────────────
+const portIsFree = (port) =>
+  new Promise((resolve) => {
+    const probe = net.connect({ host: '127.0.0.1', port });
+    probe.once('connect', () => { probe.destroy(); resolve(false); });
+    probe.once('error', () => resolve(true));
+  });
+const pickBasePort = async () => {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const probe = net.createServer();
+    const port = await new Promise((resolve, reject) => {
+      probe.once('error', reject);
+      probe.listen(0, '127.0.0.1', () => resolve(probe.address().port));
+    });
+    probe.close();
+    const needed = [port, port + 1, port + 2, port + 3, port + 4, port + 5, port + 6];
+    if ((await Promise.all(needed.map(portIsFree))).every(Boolean)) return port;
+  }
+  await failFast('could not reserve seven loopback ports');
+};
+const basePort = await pickBasePort();
+const ports = {
+  streams: basePort + 1,
+  web: basePort + 2,
+  lease: basePort + 3,
+  cli: basePort + 4,
+};
+const webOrigin = `http://127.0.0.1:${ports.web}`;
+const cliOrigin = `http://127.0.0.1:${ports.cli}`;
+console.log(`[ports] base=${basePort} web=${ports.web} cli=${ports.cli} streams=${ports.streams} lease=${ports.lease}`);
+
+// ── Web fixture: static dist + well-known + Streams proxy with test gates ────
+const gates = { swallowRpcResponses: false, holdSessionStreams: false };
+const heldStreams = [];
+const releaseHeldStreams = () => {
+  for (const entry of heldStreams.splice(0)) entry.release();
+};
+// The browser talks to webOrigin; the CLI talks to cliOrigin. Both proxy the
+// same Streams server, so they share one workspace while keeping separate
+// HTTP connection pools — the offline and hold gates can then cut or stall ONLY
+// the browser's sockets without touching the execution end's.
+const ossConfigFor = (origin) => JSON.stringify({
+  version: 1,
+  controlOrigin: origin,
+  workspace: { id: 'lw_local', slug: 'local', name: 'WF Msg Delivery' },
+  user: { id: 'local:owner', name: 'WF Owner' },
+  ntfy: { baseUrl: 'https://127.0.0.1:1', topic: 'wf-msg-delivery' },
+  downloads: {
+    pageUrl: 'https://127.0.0.1/1/',
+    macArm64Url: 'https://127.0.0.1/1/LodyOSS.dmg',
+    windowsX64Url: 'https://127.0.0.1/1/LodyOSS.exe',
+  },
+  releaseManifestUrl: 'https://127.0.0.1/1/release.json',
+});
+const socketsByPort = new Map();
+const trackSockets = (server) => {
+  const port = server.address().port;
+  server.on('connection', (socket) => {
+    let set = socketsByPort.get(port);
+    if (!set) { set = new Set(); socketsByPort.set(port, set); }
+    set.add(socket);
+    socket.once('close', () => set.delete(socket));
+  });
+};
+const cutBrowserStreams = () => {
+  let cut = 0;
+  for (const socket of socketsByPort.get(ports.web) ?? []) { socket.destroy(); cut++; }
+  return cut;
+};
+
+const mimeTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.json': 'application/json',
+  '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+const boardJson = JSON.stringify({ wfBoard: { at: 0, cards: [], holds: [] } });
+
+const proxyEvent = (event, extra = {}) =>
+  proxyLog.write(JSON.stringify({ ts: new Date().toISOString(), event, ...extra }) + '\n');
+
+const proxyToStreams = (req, res, corsHeaders) => {
+  const upstream = http.request(
+    { host: '127.0.0.1', port: ports.streams, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${ports.streams}` } },
+    (incoming) => {
+      res.writeHead(incoming.statusCode ?? 502, { ...incoming.headers, ...corsHeaders });
+      incoming.pipe(res);
+    }
+  );
+  upstream.on('error', (error) => {
+    if (!res.headersSent) res.writeHead(502, corsHeaders);
+    if (!res.writableEnded) res.end(String(error.code ?? error.message));
+  });
+  res.on('close', () => upstream.destroy());
+  req.pipe(upstream);
+};
+
+const holdUpstream = (req, res, corsHeaders) => {
+  const upstream = http.request(
+    { host: '127.0.0.1', port: ports.streams, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${ports.streams}` } },
+    (incoming) => {
+      const buffered = [];
+      let released = false;
+      incoming.on('data', (chunk) => { if (!released) buffered.push(chunk); });
+      const entry = {
+        release: () => {
+          if (released || res.writableEnded) return;
+          released = true;
+          res.writeHead(incoming.statusCode ?? 200, { ...incoming.headers, ...corsHeaders });
+          for (const chunk of buffered.splice(0)) res.write(chunk);
+          incoming.pipe(res);
+        },
+      };
+      heldStreams.push(entry);
+      incoming.on('end', () => entry.release());
+      incoming.on('error', () => { if (!res.headersSent) res.writeHead(502, corsHeaders); if (!res.writableEnded) res.end(); });
+    }
+  );
+  upstream.on('error', () => { if (!res.headersSent) res.writeHead(502, corsHeaders); if (!res.writableEnded) res.end('upstream error'); });
+  res.on('close', () => upstream.destroy());
+  req.pipe(upstream);
+};
+
+const handleStreams = (req, res, corsHeaders, pathname) => {
+  const localPort = req.socket.localPort;
+  const startedAtMs = Date.now();
+  proxyEvent('ds_request', { method: req.method, path: pathname, port: localPort });
+  res.once('finish', () => proxyEvent('ds_done', { method: req.method, path: pathname, port: localPort, status: res.statusCode, durationMs: Date.now() - startedAtMs }));
+  res.once('close', () => {
+    if (!res.writableFinished) proxyEvent('ds_aborted', { method: req.method, path: pathname, port: localPort, durationMs: Date.now() - startedAtMs });
+  });
+  if (
+    gates.swallowRpcResponses &&
+    req.method !== 'GET' &&
+    req.method !== 'HEAD' &&
+    pathname.includes(':rpc:res:')
+  ) {
+    proxyEvent('rpc_response_swallowed', { path: pathname });
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json', ...corsHeaders });
+    return res.end('{}');
+  }
+  if (gates.holdSessionStreams && (req.method === 'GET' || req.method === 'HEAD') && localPort === ports.web && pathname.includes('session-')) {
+    proxyEvent('session_stream_held', { path: pathname });
+    return holdUpstream(req, res, corsHeaders);
+  }
+  const chunks = [];
+  req.on('data', (chunk) => chunks.push(chunk));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks);
+    if (pathname.includes(':rpc:req:') && body.length) {
+      const bodyText = body.toString('utf8');
+      if (bodyText.includes('session/dispatch-turn')) proxyEvent('dispatch_turn_request', { path: pathname, bytes: body.length });
+      if (bodyText.includes('"session/steer"')) proxyEvent('steer_request', { path: pathname, bytes: body.length });
+    }
+    if (pathname.includes(':rpc:res:') && req.method !== 'GET' && req.method !== 'HEAD') {
+      proxyEvent('rpc_response_append', { path: pathname, bytes: body.length, snippet: body.subarray(0, 400).toString('utf8') });
+    }
+    const upstream = http.request(
+      { host: '127.0.0.1', port: ports.streams, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${ports.streams}` } },
+      (incoming) => {
+        res.writeHead(incoming.statusCode ?? 502, { ...incoming.headers, ...corsHeaders });
+        incoming.pipe(res);
+      }
+    );
+    upstream.on('error', (error) => {
+      if (!res.headersSent) res.writeHead(502, corsHeaders);
+      if (!res.writableEnded) res.end(String(error.code ?? error.message));
+    });
+    res.on('close', () => upstream.destroy());
+    upstream.end(body);
+  });
+};
+
+const webHandler = async (req, res) => {
+  const url = new URL(req.url, webOrigin);
+  const pathname = decodeURIComponent(url.pathname);
+  const requestOrigin = req.headers.origin;
+  const corsHeaders = {
+    'access-control-allow-origin': requestOrigin || webOrigin,
+    'access-control-allow-credentials': 'true',
+    ...(requestOrigin ? { vary: 'Origin' } : {}),
+  };
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      ...corsHeaders,
+      'access-control-allow-methods': 'GET,HEAD,PUT,POST,DELETE,OPTIONS',
+      'access-control-allow-headers': req.headers['access-control-request-headers'] ?? 'authorization,content-type',
+      'access-control-max-age': '86400',
+    });
+    return res.end();
+  }
+  if (pathname.startsWith('/ds/')) return handleStreams(req, res, corsHeaders, pathname);
+  if (pathname === '/.well-known/lody-oss.json') {
+    const localOrigin = `http://127.0.0.1:${req.socket.localPort}`;
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...corsHeaders });
+    return res.end(ossConfigFor(localOrigin));
+  }
+  if (pathname === '/.well-known/lody-board.json') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...corsHeaders });
+    return res.end(boardJson);
+  }
+  if (pathname === '/session/status' && req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...corsHeaders });
+    return res.end('ok');
+  }
+  if (pathname === '/test-runtime-artifacts' || pathname.startsWith('/test-runtime-artifacts/')) {
+    res.writeHead(404, corsHeaders);
+    return res.end('not found');
+  }
+  let file = path.resolve(dist, '.' + pathname);
+  if (file !== dist && !file.startsWith(dist + path.sep)) {
+    res.writeHead(403);
+    return res.end('forbidden');
+  }
+  try {
+    const stat = await fsp.stat(file);
+    if (!stat.isFile()) throw new Error('not a file');
+  } catch {
+    file = path.join(dist, 'index.html');
+  }
+  try {
+    const body = await fsp.readFile(file);
+    res.writeHead(200, { 'content-type': mimeTypes[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store', ...corsHeaders });
+    return res.end(body);
+  } catch {
+    res.writeHead(404);
+    return res.end('not found');
+  }
+};
+
+const webServers = [];
+for (const port of [ports.web, ports.cli]) {
+  const server = http.createServer((req, res) => { void webHandler(req, res); });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  trackSockets(server);
+  webServers.push(server);
+}
+console.log(`[web] serving ${dist} on ${webOrigin} (browser) and ${cliOrigin} (execution end)`);
+
+// ── Processes ────────────────────────────────────────────────────────────────
+const children = [];
+const spawnTracked = (name, command, args, options) => {
+  const child = spawn(command, args, options);
+  children.push({ name, child });
+  return child;
+};
+
+const loro = spawnTracked('streams', loroBin, [
+  'dev', '--db-path', path.join(dirs.runtime, 'streams.sqlite'), '--host', '127.0.0.1', '--port', String(ports.streams), '--protocol', 'http1',
+], { stdio: ['ignore', 'pipe', 'pipe'] });
+loro.stdout.on('data', (chunk) => loroLog.write(chunk));
+loro.stderr.on('data', (chunk) => loroLog.write(chunk));
+{
+  const probe = `wf-probe-${runId}`;
+  const deadlineAt = Date.now() + 15000;
+  for (;;) {
+    try {
+      const bucket = await fetch(`http://127.0.0.1:${ports.streams}/ds/lody`, { method: 'PUT' });
+      if (bucket.ok) {
+        const stream = await fetch(`http://127.0.0.1:${ports.streams}/ds/lody/${probe}`, { method: 'PUT' });
+        if (stream.ok) break;
+      }
+    } catch {}
+    if (Date.now() > deadlineAt) await failFast('Streams server did not start');
+    await sleep(200);
+  }
+}
+console.log('[streams] up');
+
+const machineName = 'WF msg delivery check';
+const cliEnv = () => ({
+  PATH: process.env.PATH,
+  HOME: homeDir,
+  TMPDIR: tmpDir,
+  LODY_DATA_DIR: dataDir,
+  LODY_PLATFORM: 'self-hosted',
+  LODY_OSS_CONTROL_URL: cliOrigin,
+  LODY_OSS_UPDATE_URL: cliOrigin,
+  LODY_RUNTIME_BASE_URL: `${webOrigin}/test-runtime-artifacts`,
+  LODY_MSG_DELIVERY_LEASE_PORT: String(ports.lease),
+  NO_PROXY: '127.0.0.1,localhost',
+  no_proxy: '127.0.0.1,localhost',
+});
+
+const startCli = async () => {
+  const child = spawnTracked('cli', process.execPath, ['--import', leaseShimPath, cliEntry, 'start', '--machine-name', machineName], {
+    env: cliEnv(), cwd: homeDir, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let buffer = '';
+  const cliStartupNotes = [];
+  const seen = new Set();
+  const note = (line) => { if (!seen.has(line)) { seen.add(line); cliStartupNotes.push(line); } };
+  child.cliStartupNotes = cliStartupNotes;
+  child.stdout.on('data', (chunk) => {
+    cliLog.write(chunk);
+    buffer += chunk.toString('utf8');
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      if (line.includes('workspace=lw_local')) note('workspace=lw_local');
+      if (line.includes(`Self-hosted agent service is ready at ${cliOrigin}`)) note(`ready@${cliOrigin}`);
+      if (line.includes('Cannot start')) note('Cannot start');
+      if (line.includes('listening on request stream')) note('listening on request stream');
+    }
+  });
+  child.stderr.on('data', (chunk) => cliLog.write(chunk));
+  const deadlineAt = Date.now() + 45000;
+  for (;;) {
+    if (cliStartupNotes.includes(`ready@${cliOrigin}`) && cliStartupNotes.includes('workspace=lw_local')) break;
+    if (cliStartupNotes.includes('Cannot start')) await failFast('CLI refused to start (host lease conflict?)');
+    if (Date.now() > deadlineAt) await failFast(`CLI did not become ready; notes=${JSON.stringify(cliStartupNotes)}`);
+    const exitCode = child.exitCode;
+    if (exitCode !== null) await failFast(`CLI exited early with code ${exitCode}`);
+    await sleep(250);
+  }
+  console.log(`[cli] ready pid=${child.pid} notes=${JSON.stringify(cliStartupNotes)}`);
+  return child;
+};
+let cliChild = await startCli();
+
+const runCli = (args, { timeoutMs = 60000 } = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--import', leaseShimPath, cliEntry, ...args], {
+      env: cliEnv(), cwd: homeDir, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`runCli timed out: ${args.join(' ')}`)); }, timeoutMs);
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(new Error(`runCli failed (${code}): ${args.join(' ')}\n${stdout}\n${stderr}`));
+    });
+  });
+
+const parseJsonLine = (text, marker = '"ok"') => {
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('{') && trimmed.includes(marker)) {
+      try { return JSON.parse(trimmed); } catch {}
+    }
+  }
+  return null;
+};
+
+const agentNameRequest = 'WF Msg Request';
+const agentNamePrompt = 'WF Msg Prompt';
+for (const [agentName, channel] of [[agentNameRequest, 'request'], [agentNamePrompt, 'prompt']]) {
+  const output = await runCli([
+    'agent-config', 'create', '--machine', machineName,
+    '--agent-type', `wf-msg-${channel}`,
+    '--name', agentName,
+    '--command', process.execPath,
+    '--arg', fakeAgentPath,
+    '--arg', channel,
+    '--arg', path.join(dirs.agent, `${channel}.jsonl`),
+    '--arg', dirs.control,
+    '--json',
+  ]);
+  const parsed = parseJsonLine(output.stdout);
+  if (!parsed?.ok) await failFast(`agent-config create failed for ${agentName}: ${output.stdout}\n${output.stderr}`);
+  console.log(`[agent] registered ${agentName} (${channel} channel)`);
+}
+
+const seedSession = async (agentName, label) => {
+  const output = await runCli([
+    'session', 'create', '--machine', machineName,
+    '--agent-config', agentName,
+    '--title', `wf msg ${label} ${runId}`,
+    '--prompt', `WF seed ${label} ${runId}`,
+    '--wait', '--timeout', '90', '--json',
+  ], { timeoutMs: 120000 });
+  const parsed = parseJsonLine(output.stdout);
+  if (!parsed?.ok || !parsed.sessionId) await failFast(`session create failed for ${label}: ${output.stdout}\n${output.stderr}`);
+  console.log(`[session] ${label} ${parsed.sessionId}`);
+  return parsed.sessionId;
+};
+
+const sessionIds = {
+  s1: await seedSession(agentNameRequest, 's1'),
+  s2Request: await seedSession(agentNameRequest, 's2request'),
+  s2Prompt: await seedSession(agentNamePrompt, 's2prompt'),
+  s3: await seedSession(agentNameRequest, 's3'),
+  s4: await seedSession(agentNameRequest, 's4'),
+  s5: await seedSession(agentNameRequest, 's5'),
+};
+
+// apps/cli/src/session/session-execution-helpers.ts appends this reminder to a
+// session-creation prompt; dispatched follow-up messages are plain.
+const LODY_FIRST_PROMPT_SUFFIX =
+  '\n\nUse the available Lody MCP tools when relevant; rely on their tool descriptions for complete, current capabilities and usage guidance.';
+
+// ── Receipt log helpers (primary evidence) ──────────────────────────────────
+const readAgentRecords = (channel) => {
+  try {
+    return fs.readFileSync(path.join(dirs.agent, `${channel}.jsonl`), 'utf8').split('\n').filter(Boolean).map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+  } catch { return []; }
+};
+const agentRecordsMatching = (channel, predicate) => readAgentRecords(channel).filter(predicate);
+const countPromptRecords = (channel, text, { events = ['session/prompt'], steerOnly = false } = {}) =>
+  agentRecordsMatching(channel, (record) =>
+    events.includes(record.event) &&
+    record.text === text &&
+    (steerOnly ? record.steerId != null : true));
+const readProxyEvents = () => {
+  try {
+    return fs.readFileSync(logFile('proxy-events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean);
+  } catch { return []; }
+};
+
+// ── Browser ─────────────────────────────────────────────────────────────────
+const requireFromComponents = createRequire(path.join(root, 'packages', 'components', 'package.json'));
+const { chromium } = requireFromComponents('@playwright/test');
+const browser = await chromium.launch({ headless: true });
+
+let browserOffline = false;
+const attachRouting = (page) =>
+  page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (browserOffline || url.origin !== webOrigin) return route.abort();
+    if (!url.pathname.startsWith('/ds/')) return route.continue();
+    // Streams reads (SSE GETs) stay same-origin: rewriting their URL through
+    // Playwright stalls event delivery, freezing the page on its boot snapshot.
+    if (request.method() === 'GET' || request.method() === 'HEAD') {
+      return route.continue();
+    }
+    // RPC writes ride Playwright's own fetch so long-lived SSE sockets never
+    // have to share the browser's HTTP/1.1 per-origin connection budget.
+    try {
+      const response = await route.fetch({ timeout: 30000 });
+      return route.fulfill({ response });
+    } catch {
+      return route.abort();
+    }
+  });
+
+const newPhonePage = async () => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 1,
+    isMobile: true,
+    hasTouch: true,
+    locale: 'zh-CN',
+    serviceWorkers: 'block',
+  });
+  const page = await context.newPage();
+  await page.addInitScript(() => localStorage.setItem('lody-language', 'zh_CN'));
+  page.on('pageerror', (error) => console.log(`[pageerror] ${error.message}`));
+  await attachRouting(page);
+  return page;
+};
+
+const shot = async (page, name) => {
+  try {
+    await page.screenshot({ path: path.join(dirs.shots, `${name}.png`), timeout: 15000 });
+    console.log(`[shot] ${name}.png`);
+  } catch (error) {
+    console.log(`[shot-fail] ${name}: ${error.message}`);
+  }
+};
+
+const composerOf = (page) =>
+  page.getByRole('combobox', { name: 'Message' }).or(page.locator('textarea:visible, [contenteditable="true"]:visible').last());
+const sendButtonOf = (page) => page.getByRole('button', { name: /^(发送|Send)$/ });
+
+const openSession = async (page, sessionId, { timeoutMs = 45000 } = {}) => {
+  await page.goto(`${webOrigin}/local/sessions/${sessionId}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await composerOf(page).waitFor({ state: 'visible', timeout: timeoutMs });
+};
+const sendMessage = async (page, text) => {
+  await composerOf(page).fill(text, { timeout: 15000 });
+  await sendButtonOf(page).click({ timeout: 15000 });
+  return Date.now();
+};
+const findTurnId = (page, text) =>
+  page.evaluate((needle) => {
+    const rows = [...document.querySelectorAll('[data-session-turn-id]')];
+    const row = rows.find((item) => (item.textContent ?? '').includes(needle));
+    return row ? row.getAttribute('data-session-turn-id') : null;
+  }, text);
+const waitDeliveredCheck = async (page, turnId, timeoutMs) => {
+  await page.locator(`[data-session-turn-id="${turnId}"] [title="已送达"]`).first().waitFor({ state: 'visible', timeout: timeoutMs });
+  return Date.now();
+};
+const waitAgentRecord = async (channel, predicate, timeoutMs, label) => {
+  const startedAt = Date.now();
+  for (;;) {
+    const records = agentRecordsMatching(channel, predicate);
+    if (records.length > 0) return { records, waitedMs: Date.now() - startedAt };
+    if (Date.now() - startedAt > timeoutMs) throw new Error(`agent receipt timeout: ${label}`);
+    await sleep(50);
+  }
+};
+const waitUntil = async (predicate, timeoutMs, label, intervalMs = 150) => {
+  const startedAt = Date.now();
+  for (;;) {
+    if (await predicate()) return Date.now() - startedAt;
+    if (Date.now() - startedAt > timeoutMs) throw new Error(`timeout: ${label}`);
+    await sleep(intervalMs);
+  }
+};
+const armDeliveredTimer = (page, marker) =>
+  page.evaluate((needle) => {
+    window.__wfMarker = needle;
+    window.__wfDeliveredAt = null;
+    const observer = new MutationObserver(() => {
+      if (window.__wfDeliveredAt) return;
+      const rows = [...document.querySelectorAll('[data-session-turn-id]')];
+      const row = rows.find(
+        (item) =>
+          (item.textContent ?? '').includes(window.__wfMarker) &&
+          item.querySelector('[title="已送达"]')
+      );
+      if (row) {
+        window.__wfDeliveredAt = Date.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
+  }, marker);
+const readDeliveredTime = (page) => page.evaluate(() => window.__wfDeliveredAt ?? null);
+
+const setPhoneOffline = async (page, offline) => {
+  browserOffline = offline;
+  if (offline) {
+    const cut = cutBrowserStreams();
+    await page.context().setOffline(true);
+    console.log(`[network] phone offline (cut ${cut} stream sockets)`);
+  } else {
+    await page.context().setOffline(false);
+    console.log('[network] phone online');
+  }
+};
+
+// ── Scenario bookkeeping ────────────────────────────────────────────────────
+const scenarioResults = [];
+const scenario = async (name, body) => {
+  const result = { name, pass: false, sentText: null, receivedText: null, copies: null, uiDeliveredAt: null, cliAcceptedAt: null, agentReceivedAt: null, details: {}, evidence: [] };
+  const startedAt = Date.now();
+  try {
+    await body(result);
+    result.pass = true;
+  } catch (error) {
+    result.pass = false;
+    result.error = String(error?.stack ?? error);
+    console.log(`[scenario:${name}] FAIL ${result.error}`);
+  } finally {
+    // One scenario must never poison the next: undo every network gate, restore
+    // the phone to online, and bring the execution end back if a scenario
+    // stopped it on its failure path.
+    gates.swallowRpcResponses = false;
+    gates.holdSessionStreams = false;
+    releaseHeldStreams();
+    if (browserOffline) await setPhoneOffline(page, false).catch(() => {});
+    if (cliChild?.exitCode !== null && cliChild?.exitCode !== undefined) {
+      try { cliChild = await startCli(); } catch (error) {
+        console.log(`[scenario:${name}] CLI restart after failure failed: ${error}`);
+      }
+    }
+  }
+  result.durationMs = Date.now() - startedAt;
+  scenarioResults.push(result);
+  console.log(`[scenario:${name}] ${result.pass ? 'PASS' : 'FAIL'} (${result.durationMs}ms)`);
+};
+
+const page = await newPhonePage();
+
+// 1) Normal send: exactly one receiver record, text identical, and the
+// delivered check never appears before the agent's receipt exists.
+await scenario('normal-send', async (result) => {
+  await openSession(page, sessionIds.s1);
+  const text = `WFMSG1 ${runId}`;
+  result.sentText = text;
+  await armDeliveredTimer(page, text);
+  const sentAt = await sendMessage(page, text);
+  const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'normal send receipt');
+  result.agentReceivedAt = receipt.records[0].ts;
+  result.receivedText = receipt.records[0].text;
+  const receivedForm = receipt.records[0].text === text ? 'exact' : receipt.records[0].text === text + LODY_FIRST_PROMPT_SUFFIX ? 'suffixed' : 'mismatch';
+  if (receivedForm === 'mismatch') {
+    throw new Error(`received text does not match the sent text (with or without the fixed first-prompt suffix): ${JSON.stringify(receipt.records[0].text)}`);
+  }
+  await waitUntil(async () => Boolean(await readDeliveredTime(page)), 30000, 'delivered check');
+  result.uiDeliveredAt = iso(await readDeliveredTime(page));
+  result.details.replyVisibleAt = await page
+    .getByText(`Completed ${text}`, { exact: false })
+    .first()
+    .isVisible()
+    .then((visible) => (visible ? iso(Date.now()) : 'not-visible'))
+    .catch(() => 'unknown');
+  await shot(page, '01-normal-delivered');
+  const agentReceiptMs = Date.parse(result.agentReceivedAt);
+  if (agentReceiptMs > Date.parse(result.uiDeliveredAt)) {
+    throw new Error(`checkmark (${result.uiDeliveredAt}) appeared before the agent receipt (${result.agentReceivedAt})`);
+  }
+  await sleep(2500);
+  const copies = countPromptRecords('request', receipt.records[0].text);
+  result.copies = copies;
+  if (copies !== 1) throw new Error(`expected exactly 1 receiver record, found ${copies}`);
+  const bubbles = await page.getByText(text, { exact: true }).count();
+  if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
+  const turnId = await findTurnId(page, text);
+  const dispatchResponses = readProxyEvents().filter(
+    (event) => event.event === 'rpc_response_append' && (event.snippet ?? '').includes(turnId ?? '\u0000')
+  );
+  result.cliAcceptedAt = dispatchResponses.at(-1)?.ts ?? null;
+  result.evidence = ['logs/cli.log', 'logs/proxy-events.jsonl', 'agent/request.jsonl', 'shots/01-normal-delivered.png'];
+  result.details = { turnId, sentAtMs: iso(sentAt), receivedForm, dispatchResponses: dispatchResponses.length };
+});
+
+// 2) Steer while the agent is mid-step: delivered through the steer channel
+// while the previous prompt is still outstanding, for both transports.
+for (const [label, channel, agentName, sessionId] of [
+  ['steer-request-channel', 'request', agentNameRequest, sessionIds.s2Request],
+  ['steer-prompt-channel', 'prompt', agentNamePrompt, sessionIds.s2Prompt],
+]) {
+  await scenario(label, async (result) => {
+    await openSession(page, sessionId);
+    const holdTag = `${runId}-hold-${channel}`;
+    const steerTag = `${runId}-steer-${channel}`;
+    const holdText = `WFHOLD ${holdTag}`;
+    const steerText = `WFSTEER ${steerTag}`;
+    await sendMessage(page, holdText);
+    await waitAgentRecord(channel, (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(holdText), 30000, 'hold prompt receipt');
+    await page.getByText(`Holding ${holdTag}`, { exact: false }).first().waitFor({ state: 'visible', timeout: 20000 });
+    const steerRadio = page.getByRole('radio', { name: '引导', exact: true });
+    await steerRadio.waitFor({ state: 'visible', timeout: 20000 });
+    await steerRadio.click({ timeout: 10000 });
+    result.sentText = steerText;
+    await sendMessage(page, steerText);
+    await page.getByText('引导中·将在当前步骤结束后送达', { exact: true }).first().waitFor({ state: 'visible', timeout: 15000 });
+    await shot(page, `02-${channel}-steer-pending`);
+    const queuedCount = await page.getByText(/接下来.*待发送/).count();
+    if (queuedCount !== 0) throw new Error(`steer entered the ordinary queue (queued text count ${queuedCount})`);
+    const receipt = await waitAgentRecord(channel, (record) =>
+      (channel === 'request' ? record.event === '_lody/session/steer' : record.event === 'session/prompt' && record.steerId != null) &&
+      (record.text ?? '').startsWith(steerText), 30000, 'steer receipt');
+    result.agentReceivedAt = receipt.records[0].ts;
+    result.receivedText = receipt.records[0].text;
+    if (receipt.records[0].prevPending !== true) {
+      throw new Error(`steer arrived after the previous prompt returned (prevPending=false); channel=${channel}`);
+    }
+    if (channel === 'request' && receipt.records[0].event !== '_lody/session/steer') {
+      throw new Error(`request-channel steer arrived as ${receipt.records[0].event}`);
+    }
+    if (channel === 'prompt' && receipt.records[0].steerId == null) {
+      throw new Error('prompt-channel steer arrived without a steer marker');
+    }
+    await fsp.writeFile(path.join(dirs.control, `release-${steerTag}`), 'release\n');
+    const steerTurnId = await waitUntil(async () => await findTurnId(page, steerText), 15000, 'steer bubble');
+    await page.getByText('引导中·将在当前步骤结束后送达', { exact: true }).waitFor({ state: 'hidden', timeout: 30000 });
+    result.uiDeliveredAt = iso(await waitDeliveredCheck(page, steerTurnId, 30000));
+    await shot(page, `02-${channel}-steer-delivered`);
+    await fsp.writeFile(path.join(dirs.control, `release-${holdTag}`), 'release\n');
+    await page.getByText(`Completed WFHOLD ${holdTag}`, { exact: false }).first().waitFor({ state: 'visible', timeout: 30000 });
+    await sleep(3000);
+    const copies = countPromptRecords(channel, receipt.records[0].text, { events: channel === 'request' ? ['_lody/session/steer'] : ['session/prompt'], steerOnly: channel === 'prompt' });
+    result.copies = copies;
+    if (copies !== 1) throw new Error(`steer delivered ${copies} times, expected exactly 1`);
+    result.evidence = [`agent/${channel}.jsonl`, 'logs/cli.log', `shots/02-${channel}-steer-pending.png`, `shots/02-${channel}-steer-delivered.png`];
+    result.details = { holdTag, steerTag, steerTurnId };
+  });
+}
+
+// 3) Undeliverable messages: dead execution end, offline phone, and a lost
+// receipt. Visible failure with a reason, zero duplicates on resend.
+await scenario('send-fail-cli-down', async (result) => {
+  const text = `WFDEADA ${runId}`;
+  result.sentText = text;
+  await openSession(page, sessionIds.s3);
+  const cliPid = cliChild.pid;
+  cliChild.kill('SIGTERM');
+  await new Promise((resolve) => cliChild.once('close', resolve));
+  console.log(`[cli] stopped pid=${cliPid}`);
+  await sleep(1500);
+  await sendMessage(page, text);
+  const failure = page.getByText('没发出去', { exact: false }).last();
+  await failure.waitFor({ state: 'visible', timeout: 25000 });
+  const statusText = await page.locator('[role="status"]').last().innerText();
+  await shot(page, '03a-cli-down-failed');
+  const zeroReceipts = countPromptRecords('request', text).length === 0;
+  const recordsBefore = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+  if (recordsBefore.length !== 0) throw new Error(`agent already has ${recordsBefore.length} copies while the execution end was down`);
+  if (!/没发出去/.test(statusText)) throw new Error(`failure status missing reason: ${statusText}`);
+  result.details.failureStatus = statusText.trim();
+  cliChild = await startCli();
+  await sleep(2000);
+  const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
+  await retry.waitFor({ state: 'visible', timeout: 20000 });
+  let clicks = 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
+    await sleep(120);
+  }
+  result.details.resendClicks = clicks;
+  const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'failed bubble present');
+  result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 45000));
+  await shot(page, '03a-cli-down-recovered');
+  await sleep(2500);
+  const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+  result.copies = records.length;
+  result.receivedText = records[0]?.text ?? null;
+  result.agentReceivedAt = records[0]?.ts ?? null;
+  if (records.length !== 1) throw new Error(`after triple resend expected exactly 1 copy, found ${records.length}`);
+  if (await page.getByText('没发出去', { exact: false }).count() > 0) throw new Error('failure marker still visible after recovery');
+  const bubbles = await page.getByText(text, { exact: true }).count();
+  if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
+  result.evidence = ['logs/cli.log', 'agent/request.jsonl', 'shots/03a-cli-down-failed.png', 'shots/03a-cli-down-recovered.png'];
+});
+
+await scenario('send-fail-phone-offline', async (result) => {
+  const text = `WFDEADB ${runId}`;
+  result.sentText = text;
+  await openSession(page, sessionIds.s3);
+  await setPhoneOffline(page, true);
+  await sendMessage(page, text);
+  const failure = page.getByText('没发出去', { exact: false }).last();
+  await failure.waitFor({ state: 'visible', timeout: 25000 });
+  const statusText = await page.locator('[role="status"]').last().innerText();
+  await shot(page, '03b-offline-failed');
+  const recordsBefore = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+  if (recordsBefore.length !== 0) throw new Error(`agent received ${recordsBefore.length} copies while the phone was offline`);
+  if (!/没发出去/.test(statusText)) throw new Error(`failure status missing reason: ${statusText}`);
+  result.details.failureStatus = statusText.trim();
+  await setPhoneOffline(page, false);
+  await sleep(2500);
+  const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
+  await retry.waitFor({ state: 'visible', timeout: 20000 });
+  let clicks = 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
+    await sleep(120);
+  }
+  result.details.resendClicks = clicks;
+  const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'offline bubble present');
+  result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 45000));
+  await shot(page, '03b-offline-recovered');
+  await sleep(2500);
+  const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+  result.copies = records.length;
+  result.receivedText = records[0]?.text ?? null;
+  result.agentReceivedAt = records[0]?.ts ?? null;
+  if (records.length !== 1) throw new Error(`after offline recovery + triple resend expected exactly 1 copy, found ${records.length}`);
+  if (await page.getByText('没发出去', { exact: false }).count() > 0) throw new Error('failure marker still visible after recovery');
+  const bubbles = await page.getByText(text, { exact: true }).count();
+  if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
+  result.evidence = ['agent/request.jsonl', 'shots/03b-offline-failed.png', 'shots/03b-offline-recovered.png'];
+});
+
+await scenario('send-fail-receipt-lost', async (result) => {
+  const text = `WFDEADC ${runId}`;
+  result.sentText = text;
+  await openSession(page, sessionIds.s3);
+  gates.swallowRpcResponses = true;
+  gates.holdSessionStreams = true;
+  try {
+    await sendMessage(page, text);
+    const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'receipt-lost prompt receipt');
+    result.agentReceivedAt = receipt.records[0].ts;
+    result.receivedText = receipt.records[0].text;
+    let sawFailure = false;
+    try {
+      await page.getByText('没发出去', { exact: false }).last().waitFor({ state: 'visible', timeout: 22000 });
+      sawFailure = true;
+      result.details.failureStatus = (await page.locator('[role="status"]').last().innerText()).trim();
+      await shot(page, '03c-receipt-lost-failed');
+    } catch {
+      result.details.failureStatus = 'not shown before delivery';
+    }
+    result.details.sawFailure = sawFailure;
+    gates.swallowRpcResponses = false;
+    gates.holdSessionStreams = false;
+    releaseHeldStreams();
+    const turnId = await waitUntil(async () => await findTurnId(page, text), 15000, 'receipt-lost bubble');
+    result.uiDeliveredAt = iso(await waitDeliveredCheck(page, turnId, 30000));
+    if (sawFailure) {
+      const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
+      if (await retry.count() > 0) {
+        await retry.click({ timeout: 10000 }).catch(() => {});
+      }
+      await sleep(3000);
+    }
+    await shot(page, '03c-receipt-lost-recovered');
+    const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+    result.copies = records.length;
+    if (records.length !== 1) throw new Error(`lost-receipt scenario delivered ${records.length} copies, expected exactly 1`);
+    if (await page.getByText('没发出去', { exact: false }).count() > 0) throw new Error('failure marker stuck after recovery');
+    const bubbles = await page.getByText(text, { exact: true }).count();
+    if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
+    result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl', 'shots/03c-receipt-lost-failed.png', 'shots/03c-receipt-lost-recovered.png'];
+  } finally {
+    gates.swallowRpcResponses = false;
+    gates.holdSessionStreams = false;
+    releaseHeldStreams();
+  }
+});
+
+// 4) Offline catch-up: five segments produced while the phone is away come
+// back exactly once, in order, within ten seconds of reconnection.
+await scenario('offline-catchup', async (result) => {
+  await openSession(page, sessionIds.s4);
+  const tag = `${runId}-catchup`;
+  const text = `WFCATCHUP ${tag}`;
+  result.sentText = text;
+  await sendMessage(page, text);
+  await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'catchup prompt receipt');
+  await setPhoneOffline(page, true);
+  const expected = [1, 2, 3, 4, 5].map((index) => `WFCATCHUP ${tag} ${index}/5`);
+  await waitUntil(async () => agentRecordsMatching('request', (record) => record.event === 'agent_message_chunk').length >= 5, 30000, 'five segments produced');
+  await sleep(1500);
+  const offlineDomCount = await page.getByText(/WFCATCHUP .* \/5/, { exact: false }).count();
+  result.details.segmentsSeenWhileOffline = offlineDomCount;
+  await shot(page, '04-offline-during-catchup');
+  if (offlineDomCount !== 0) throw new Error(`phone rendered ${offlineDomCount} segments while offline`);
+  const onlineAt = Date.now();
+  await setPhoneOffline(page, false);
+  const catchupDeadline = onlineAt + 10000;
+  for (const segment of expected) {
+    await page.getByText(segment, { exact: true }).first().waitFor({ state: 'visible', timeout: Math.max(1000, catchupDeadline - Date.now()) });
+  }
+  result.details.catchupMs = Date.now() - onlineAt;
+  await shot(page, '04-catchup-recovered');
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    await setPhoneOffline(page, true);
+    await sleep(1200);
+    await setPhoneOffline(page, false);
+    await sleep(1800);
+  }
+  await sleep(1500);
+  for (const [index, segment] of expected.entries()) {
+    const count = await page.getByText(segment, { exact: true }).count();
+    if (count !== 1) throw new Error(`segment ${index + 1} rendered ${count} times after reconnect cycles, expected 1`);
+  }
+  const orderTexts = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
+  );
+  const positions = expected.map((segment) => orderTexts.findIndex((t) => t.includes(segment)));
+  result.details.segmentPositions = positions;
+  if (positions.some((p) => p < 0) || positions.some((p, i) => i > 0 && p <= positions[i - 1])) {
+    throw new Error(`segments out of order: ${JSON.stringify(positions)}`);
+  }
+  const readerPage = await newPhonePage();
+  try {
+    await openSession(readerPage, sessionIds.s4);
+    const readerTexts = await readerPage.evaluate(() =>
+      [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
+    );
+    const readerPositions = expected.map((segment) => readerTexts.findIndex((t) => t.includes(segment)));
+    result.details.readerSegmentPositions = readerPositions;
+    if (readerPositions.some((p) => p < 0)) throw new Error(`independent reader missed segments: ${JSON.stringify(readerPositions)}`);
+  } finally {
+    await readerPage.context().close();
+  }
+  result.receivedText = expected.join(' | ');
+  result.copies = 1;
+  result.agentReceivedAt = agentRecordsMatching('request', (record) => record.event === 'agent_message_chunk')[0]?.ts ?? null;
+  result.evidence = ['agent/request.jsonl', 'shots/04-offline-during-catchup.png', 'shots/04-catchup-recovered.png'];
+});
+
+// 5) Composer draft: typed text survives reload, alone and beside a failed
+// bubble; sending clears it and never stuffs sent text back.
+await scenario('composer-draft', async (result) => {
+  await openSession(page, sessionIds.s5);
+  const draftA = `WFDRAFT ${runId}a`;
+  await composerOf(page).fill(draftA, { timeout: 15000 });
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+  await composerOf(page).waitFor({ state: 'visible', timeout: 30000 });
+  await sleep(1200);
+  const draftAfterReload = await composerOf(page).inputValue().catch(() => '');
+  result.details.draftAfterReload = draftAfterReload;
+  if (draftAfterReload !== draftA) throw new Error(`draft lost on reload: ${JSON.stringify(draftAfterReload)}`);
+  await shot(page, '05-draft-reload');
+  const failText = `WFDRAFTFAIL ${runId}`;
+  const draftB = `WFDRAFT ${runId}b`;
+  await setPhoneOffline(page, true);
+  await sendMessage(page, failText);
+  await page.getByText('没发出去', { exact: false }).last().waitFor({ state: 'visible', timeout: 25000 });
+  await composerOf(page).fill(draftB, { timeout: 15000 });
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+  await composerOf(page).waitFor({ state: 'visible', timeout: 30000 });
+  await sleep(1200);
+  const draftAfterFailedReload = await composerOf(page).inputValue().catch(() => '');
+  const failureStillVisible = await page.getByText('没发出去', { exact: false }).count() > 0;
+  result.details.draftAfterFailedReload = draftAfterFailedReload;
+  result.details.failureBubbleAfterReload = failureStillVisible;
+  await shot(page, '05-draft-and-failure-reload');
+  if (draftAfterFailedReload !== draftB) throw new Error(`draft beside failed bubble lost on reload: ${JSON.stringify(draftAfterFailedReload)}`);
+  if (!failureStillVisible) throw new Error('failed bubble disappeared on reload');
+  await setPhoneOffline(page, false);
+  await sleep(2000);
+  const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
+  await retry.waitFor({ state: 'visible', timeout: 20000 });
+  await retry.click({ timeout: 10000 });
+  await waitUntil(async () => (await page.getByText('没发出去', { exact: false }).count()) === 0, 45000, 'failure cleared after resend');
+  await sleep(1500);
+  const composerAfterSend = await composerOf(page).inputValue().catch(() => '');
+  result.details.composerAfterSend = composerAfterSend;
+  if (composerAfterSend !== '') throw new Error(`composer not cleared after send: ${JSON.stringify(composerAfterSend)}`);
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+  await composerOf(page).waitFor({ state: 'visible', timeout: 30000 });
+  await sleep(1200);
+  const composerAfterReload = await composerOf(page).inputValue().catch(() => '');
+  result.details.composerAfterReload = composerAfterReload;
+  if (composerAfterReload !== '') throw new Error(`sent text stuffed back into composer after reload: ${JSON.stringify(composerAfterReload)}`);
+  await shot(page, '05-draft-cleared-after-send');
+  result.sentText = draftB;
+  result.receivedText = draftB;
+  result.evidence = ['shots/05-draft-reload.png', 'shots/05-draft-and-failure-reload.png', 'shots/05-draft-cleared-after-send.png'];
+});
+
+// ── Report ───────────────────────────────────────────────────────────────────
+const finishedAt = Date.now();
+const pass = scenarioResults.length > 0 && scenarioResults.every((result) => result.pass);
+const report = {
+  pass,
+  runId,
+  startedAt: iso(runStartedAt),
+  finishedAt: iso(finishedAt),
+  durationMs: finishedAt - runStartedAt,
+  webOrigin,
+  machineName,
+  scenarios: scenarioResults,
+  limits: [
+    'The local server and the production nginx both serve /ds/ over HTTP/1.1 (ops/lody-oss/nginx-public-web.inc uses proxy_http_version 1.1 with no http2 on the listener), so the browser per-origin connection budget applies to the real entry too; the product manages inside it and this check only splits test loopback ports so the harness does not starve the pool.',
+    'Scenario 1 additionally asserts the delivered check never precedes the agent receipt log entry; the receipt log timestamp is written by the fake agent on stdin read.',
+  ],
+};
+await fsp.writeFile(path.join(proof, 'delivery.json'), JSON.stringify(report, null, 2) + '\n');
+for (const result of scenarioResults) {
+  console.log(`[delivery] ${result.name}: ${result.pass ? 'PASS' : 'FAIL'}`);
+  if (!result.pass) console.log(`[delivery] ${result.name} error: ${result.error}`);
+}
+console.log(`[delivery] overall: ${pass ? 'PASS' : 'FAIL'}`);
+
+// ── Cleanup: own PIDs only, headless browser, loopback-only pages ─────────────
+try { await page.context().close(); } catch {}
+try { await browser.close(); } catch {}
+for (const { child, name } of children.splice(0).reverse()) {
+  if (child.exitCode === null && !child.killed) {
+    try { child.kill('SIGTERM'); } catch {}
+  }
+}
+await sleep(1500);
+await Promise.allSettled(webServers.map((server) => new Promise((resolve) => server.close(resolve))));
+proxyLog.end();
+cliLog.end();
+loroLog.end();
+await sleep(500);
+console.log('Cleanup OK');
+process.exit(pass ? 0 : 1);
