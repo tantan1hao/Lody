@@ -294,10 +294,12 @@ function webBootAssets(): Plugin {
         ),
       });
       const recoveryHash = createHash('sha256').update(recoveryMap).digest('base64');
+      // The release smoke scans HTML for .js and .css path prefixes.
+      // Serve the import map as text so its path cannot be mistaken for a script.
       const recoveryName =
         'assets/lody-deferred-imports-' +
         createHash('sha256').update(recoveryMap).digest('hex').slice(0, 12) +
-        '.json';
+        '.txt';
       preloads.push(`<span data-deferred-recovery="/${recoveryName}"></span>`);
       const directory = output.dir!;
       await Promise.all([

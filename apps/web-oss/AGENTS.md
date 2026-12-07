@@ -43,7 +43,9 @@ entries. Requests use Vite's normal module and stylesheet loader. On an
 on-demand download failure, the Retry button opens the same route in a fresh
 document. The retry import map and stylesheet URLs use the same recovery suffix
 so shared dependencies reload together. The map is fetched only on recovery
-and its build-time CSP hash authorizes its contents.
+and its build-time CSP hash authorizes its contents. Ship the map as a
+hashed `.txt` asset. The release smoke matches `.js` path prefixes in the
+HTML, so a `.json` path would be checked as a nonexistent script.
 The Web build
 drops Flock's debug name section before hashing the WASM asset.
 The self-hosted platform provider
