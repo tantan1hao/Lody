@@ -121,18 +121,14 @@ export async function assertColdRpcRecovery({ dist, log }) {
               const chunks = [];
               for await (const chunk of body) chunks.push(chunk);
               const script = Buffer.concat(chunks);
-              outgoing.writeHead(body.statusCode, body.headers);
-              if (decodeURIComponent(path).includes(':rpc:')) {
-                record({
-                  event: 'rpc-http',
-                  method: incoming.method,
-                  path: decodeURIComponent(path),
-                  status: body.statusCode,
-                });
-              }
               if (cut) {
                 const partial = script.subarray(0, Math.min(50_000, script.length >> 1));
                 assert.ok(partial.length > 0);
+                outgoing.writeHead(body.statusCode, {
+                  'content-type': body.headers['content-type'],
+                  'content-length': script.length,
+                  connection: 'close',
+                });
                 await new Promise((resolve, reject) =>
                   outgoing.write(partial, (error) => (error ? reject(error) : resolve()))
                 );
@@ -143,8 +139,11 @@ export async function assertColdRpcRecovery({ dist, log }) {
                   bytes: partial.length,
                   total: script.length,
                 });
-                outgoing.socket.resetAndDestroy();
+                // Close after flushing the prefix. The advertised full length
+                // makes the premature EOF a failed download on the browser.
+                outgoing.socket.end();
               } else {
+                outgoing.writeHead(body.statusCode, body.headers);
                 outgoing.end(script);
                 record({
                   event: 'rpc-complete',
