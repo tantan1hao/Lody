@@ -1,4 +1,8 @@
-import { buildPendingUserHistoryEntry, type SessionHistoryInput } from '@lody/shared';
+import {
+  buildPendingUserHistoryEntry,
+  getLegacyReadForSessionHistoryStatus,
+  type SessionHistoryInput,
+} from '@lody/shared';
 import type { SessionRpcTurnOffer } from './session-dispatch-watcher';
 
 /** Materialize an RPC turn at its original place, even if a newer send has synced. */
@@ -22,7 +26,6 @@ export function insertRecoveredUserTurn(
     inputConfig,
     inputBlocks,
     preserveText: true,
-    status: isSteer ? 'pending_apply' : _lodyHistory?.status,
     clientNonce: _lodyHistory?.clientNonce,
     replyToId: _lodyHistory?.replyToId,
   });
@@ -33,9 +36,13 @@ export function insertRecoveredUserTurn(
   const nextUser = history.findIndex(
     (candidate) => candidate.role === 'user' && Date.parse(candidate.timestamp) > sentAt
   );
+  // The turn is already executing. `pending_apply` is the pre-delivery steer
+  // state the chat lifts out of the transcript; an applied steer is `processing`.
   history.splice(nextUser === -1 ? history.length : nextUser, 0, {
     ...entry,
     id: offer.userTurnId,
+    status: 'processing',
+    read: getLegacyReadForSessionHistoryStatus('processing'),
     rpcTurnHistory: true,
   });
   return true;

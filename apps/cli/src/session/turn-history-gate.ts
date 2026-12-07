@@ -27,10 +27,18 @@ export type TurnHistoryGateArgs = {
   /** Create the assistant entry before releasing any output writers. */
   onBeforeOpen?: (reason: TurnHistoryGateOpenReason) => Promise<void>;
   timeoutMs?: number;
+  maxWaitMs?: number;
 };
 
-/** Recover after 45 seconds without document download or import progress. */
+/**
+ * Recover after 45 seconds without backlog progress on this session.
+ * The document reports progress only while its own catch-up download is
+ * still advancing. A new message does not move this clock.
+ * The wait is also capped at 2 minutes from the moment this turn started
+ * waiting, so continued backlog progress cannot postpone recovery forever.
+ */
 export const DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS = 45_000;
+export const DEFAULT_TURN_HISTORY_GATE_MAX_WAIT_MS = 120_000;
 
 export class TurnHistoryGate {
   private phase: 'waiting' | 'opening' | 'open';
@@ -51,7 +59,9 @@ export class TurnHistoryGate {
     this.opened = new Promise<void>((resolve) => {
       this.releaseWaiters = resolve;
     });
-    this.scheduleTimeout(args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
+    const timeoutMs = args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS;
+    const maxWaitMs = args.maxWaitMs ?? DEFAULT_TURN_HISTORY_GATE_MAX_WAIT_MS;
+    this.scheduleTimeout(Math.min(timeoutMs, maxWaitMs));
     this.unsubscribe = args.subscribeHistory(() => this.scheduleCheck());
     this.scheduleCheck();
   }
@@ -81,11 +91,14 @@ export class TurnHistoryGate {
     this.timer = setTimeout(() => {
       const args = this.args;
       if (!args || this.phase !== 'waiting') return;
+      const now = Date.now();
       const timeoutMs = args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS;
+      const maxWaitMs = args.maxWaitMs ?? DEFAULT_TURN_HISTORY_GATE_MAX_WAIT_MS;
+      const capAt = this.createdAtMs + maxWaitMs;
       const lastProgress = Math.max(this.createdAtMs, args.lastSyncProgressAt?.() ?? 0);
-      const remaining = lastProgress + timeoutMs - Date.now();
-      if (remaining > 0) this.scheduleTimeout(remaining);
-      else void this.openGate('timeout');
+      const dueAt = Math.min(lastProgress + timeoutMs, capAt);
+      if (now >= dueAt) void this.openGate('timeout');
+      else this.scheduleTimeout(dueAt - now);
     }, delayMs);
     this.timer.unref?.();
   }

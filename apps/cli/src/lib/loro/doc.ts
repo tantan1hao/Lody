@@ -164,6 +164,8 @@ const createLocalLoroDataPlaneServer = (
 let streamsDiagnosticsInstalled = false;
 let streamsDiagLogger: Logger | null = null;
 const sessionDownloadProgress = new Map<string, () => void>();
+const BACKLOG_CHUNK_GAP_MS = 1_000;
+const BACKLOG_IMPORT_WINDOW_MS = 2_000;
 
 function installStreamsDiagnostics(logger: Logger): void {
   // Always update the logger so the most-recently-created workspace's logger
@@ -1715,7 +1717,12 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
   private unsubscribeHistoryRepair?: () => void;
   private unsubscribeSyncProgress?: () => void;
   private rpcHistoryNeedsRepair = false;
+  /** Set only by the runtime that executes this session. Other openers read. */
+  private turnHistoryRepairOwner = false;
   private lastHistorySyncProgressAt = 0;
+  private lastDownloadChunkAt = 0;
+  private downloadChunksInBurst = 0;
+  private backlogImportUntil = 0;
   private stopTrackingDownload?: () => void;
 
   get isDestroyed(): boolean {
@@ -1780,7 +1787,7 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
       const stream = getLoroStreamIdForDocId(this.workspaceId, this.roomId);
       const roomPath = `/ds/${LORO_STREAMS_BUCKET_ID}/${stream}`;
       const onProgress = () => {
-        this.lastHistorySyncProgressAt = Date.now();
+        this.noteDownloadChunk();
       };
       sessionDownloadProgress.set(roomPath, onProgress);
       this.stopTrackingDownload = () => {
@@ -1792,7 +1799,9 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
     this.rpcHistoryNeedsRepair = true;
     this.repairRpcHistory();
     this.unsubscribeSyncProgress = handle.doc.subscribe((event) => {
-      if (event.by === 'import') this.lastHistorySyncProgressAt = Date.now();
+      if (event.by === 'import' && Date.now() <= this.backlogImportUntil) {
+        this.lastHistorySyncProgressAt = Date.now();
+      }
     });
     const mirror = this.mirror;
     this.unsubscribeHistoryRepair = mirror.subscribe((_state, { source }) => {
@@ -1806,11 +1815,29 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
     this.sanitizeSystemNoticeMetaInHistory();
   }
 
+  /** The executing runtime owns list repairs. Every other opener only reads. */
+  claimTurnHistoryRepair(): void {
+    this.turnHistoryRepairOwner = true;
+    this.rpcHistoryNeedsRepair = true;
+    this.repairRpcHistory();
+  }
+
+  private noteDownloadChunk(): void {
+    const now = Date.now();
+    if (now - this.lastDownloadChunkAt > BACKLOG_CHUNK_GAP_MS) this.downloadChunksInBurst = 0;
+    this.lastDownloadChunkAt = now;
+    this.downloadChunksInBurst += 1;
+    // One response is a live write. A catch-up download keeps sending chunks.
+    if (this.downloadChunksInBurst < 2) return;
+    this.lastHistorySyncProgressAt = now;
+    this.backlogImportUntil = now + BACKLOG_IMPORT_WINDOW_MS;
+  }
+
   private repairRpcHistory(): void {
-    if (!this.handle || !this.rpcHistoryNeedsRepair) return;
+    if (!this.turnHistoryRepairOwner || !this.handle || !this.rpcHistoryNeedsRepair) return;
     this.rpcHistoryNeedsRepair = false;
     try {
-      const repaired = reconcileRpcTurnHistory(this.handle.doc);
+      const repaired = reconcileRpcTurnHistory(this.handle.doc, true);
       if (repaired) {
         this.logger.debug(`[${this.sessionId}] Reconciled RPC turn history (list edits=${repaired})`);
       }

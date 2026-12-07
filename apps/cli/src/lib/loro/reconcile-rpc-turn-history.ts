@@ -1,6 +1,7 @@
 import { isContainer, type LoroDoc, type LoroMap } from 'loro-crdt';
 
 type Row = { index: number; map: LoroMap };
+type AssistantRow = Row & { userId: string; key: string };
 
 const lifecycleRank: Record<string, number> = {
   pending: 0,
@@ -28,17 +29,40 @@ function copyFields(target: LoroMap, source: LoroMap, skip?: ReadonlySet<string>
   }
 }
 
+function itemCount(map: LoroMap): number {
+  const items = map.get('items');
+  if (!isContainer(items)) return 0;
+  const length = (items as { length?: unknown }).length;
+  return typeof length === 'number' ? length : 0;
+}
+
+function richness(map: LoroMap): number {
+  return itemCount(map) * 2 + (map.get('finished') === true ? 1 : 0);
+}
+
+function preferAssistant(current: AssistantRow, candidate: AssistantRow): AssistantRow {
+  const score = richness(candidate.map) - richness(current.map);
+  if (score !== 0) return score > 0 ? candidate : current;
+  return candidate.key < current.key ? candidate : current;
+}
+
 const executionFields = new Set(['id', 'rpcTurnHistory', 'status', 'read', 'inputConfig']);
 
 /**
- * Loro list insertions have distinct operation IDs even when the application
- * row IDs match. Remove copies by their list index before Mirror's keyed diff
- * can send a lifecycle update to the wrong container.
+ * List copies with the same application id are separate Loro containers.
+ * Copying a reply on two peers keeps both containers after the merge, so
+ * only the process executing the session may write this repair. The write
+ * flag defaults off, so a reader that forgets it leaves the document unchanged.
+ *
+ * Moves are limited to a recovered or duplicated user turn. Same-id replies
+ * are removed in place. The kept container is the richer one, then the
+ * smaller container id, so a later pass does not mint another copy.
  */
-export function reconcileRpcTurnHistory(doc: LoroDoc): number {
+export function reconcileRpcTurnHistory(doc: LoroDoc, owner = false): number {
+  if (!owner) return 0;
   const list = doc.getList('history');
-  const users = new Map<string, [Row, ...Row[]]>();
-  const replies: Array<Row & { userId: string }> = [];
+  const users = new Map<string, Row[]>();
+  const assistants = new Map<string, AssistantRow[]>();
   const firstUsers: number[] = [];
   for (let index = 0; index < list.length; index++) {
     const map = list.get(index);
@@ -52,28 +76,33 @@ export function reconcileRpcTurnHistory(doc: LoroDoc): number {
         users.set(id, [{ index, map }]);
         firstUsers.push(index);
       }
-    } else if (map.get('role') === 'assistant' && map.get('rpcTurnHistory') === true) {
-      const userId = map.get('userTurnId');
-      if (typeof userId === 'string') replies.push({ index, map, userId });
+      continue;
     }
+    if (map.get('role') !== 'assistant') continue;
+    const userId = map.get('userTurnId');
+    if (typeof userId !== 'string') continue;
+    const row: AssistantRow = { index, map, userId, key: String(map.id) };
+    const rows = assistants.get(id);
+    if (rows) rows.push(row);
+    else assistants.set(id, [row]);
   }
 
   const removals = new Set<number>();
-  const moves = new Map<number, Row>();
-  for (const [first, ...copies] of users.values()) {
-    if (!copies.length) continue;
-    const rows = [first, ...copies];
-    const recovered = rows.find(({ map }) => map.get('rpcTurnHistory') === true);
+  const anchored = new Set<string>();
+  for (const [id, rows] of users) {
+    const recovered = rows.some((row) => row.map.get('rpcTurnHistory') === true);
     if (!recovered) continue;
-    const original = rows.find(({ map }) => map.get('rpcTurnHistory') !== true);
-    const target = first.map;
+    anchored.add(id);
+    if (rows.length < 2) continue;
+    const [first, ...copies] = rows;
+    const original = rows.find((row) => row.map.get('rpcTurnHistory') !== true);
+    const target = first!.map;
     const progress = rows.reduce((latest, row) =>
       (lifecycleRank[String(row.map.get('status'))] ?? -1) >
       (lifecycleRank[String(latest.map.get('status'))] ?? -1)
         ? row
         : latest
     );
-
     if (original && original.map.id !== target.id) {
       copyFields(target, original.map, executionFields);
     }
@@ -81,8 +110,8 @@ export function reconcileRpcTurnHistory(doc: LoroDoc): number {
     if (status !== undefined) target.set('status', status);
     const read = progress.map.get('read');
     if (read !== undefined) target.set('read', read);
-
-    const recoveryConfig = recovered.map.get('inputConfig');
+    const recovery = rows.find((row) => row.map.get('rpcTurnHistory') === true);
+    const recoveryConfig = recovery?.map.get('inputConfig');
     const originalConfig = original?.map.get('inputConfig');
     let config = target.get('inputConfig');
     if (!isMap(config)) {
@@ -91,38 +120,46 @@ export function reconcileRpcTurnHistory(doc: LoroDoc): number {
     } else if (isMap(originalConfig) && config.id !== originalConfig.id) {
       copyFields(config, originalConfig);
     }
-    if (
-      isMap(config) &&
-      isMap(recoveryConfig) &&
-      recoveryConfig.get('_lodyDeliveryKind') === 'steer'
-    ) {
+    if (isMap(config) && isMap(recoveryConfig) && recoveryConfig.get('_lodyDeliveryKind') === 'steer') {
       config.set('_lodyDeliveryKind', 'steer');
     }
     target.set('rpcTurnHistory', true);
-    for (const { index } of copies) removals.add(index);
+    for (const copy of copies) removals.add(copy.index);
+  }
+
+  const keptAssistants: AssistantRow[] = [];
+  for (const rows of assistants.values()) {
+    const keeper = rows.reduce((best, row) => preferAssistant(best, row));
+    keptAssistants.push(keeper);
+    for (const row of rows) {
+      if (row.index !== keeper.index) removals.add(row.index);
+    }
   }
 
   const followingUser = new Map(
     firstUsers.map((index, i) => [index, firstUsers[i + 1] ?? list.length])
   );
-  for (const reply of replies) {
+  const insertsAfter = new Map<number, AssistantRow[]>();
+  for (const reply of keptAssistants) {
+    if (!anchored.has(reply.userId) || removals.has(reply.index)) continue;
     const user = users.get(reply.userId)?.[0];
     if (!user) continue;
-    // An old sender can publish its user row on either side of the local
-    // copy. Keep the first position, with its own reply before the next user.
-    // Also handle a reply saved while no recovery payload was available.
-    if (reply.index < user.index || reply.index >= (followingUser.get(user.index) ?? list.length)) {
-      moves.set(user.index, reply);
-      removals.add(reply.index);
-    }
+    const end = followingUser.get(user.index) ?? list.length;
+    if (reply.index > user.index && reply.index < end) continue;
+    removals.add(reply.index);
+    const bucket = insertsAfter.get(user.index);
+    if (bucket) bucket.push(reply);
+    else insertsAfter.set(user.index, [reply]);
   }
 
   if (!removals.size) return 0;
-  // Clone attached containers using Loro's own copy operation. Insert and
-  // delete in one commit, leaving rich text and nested items intact.
   for (let index = list.length - 1; index >= 0; index--) {
-    const reply = moves.get(index);
-    if (reply) list.insertContainer(index + 1, reply.map);
+    const replies = insertsAfter.get(index);
+    if (replies) {
+      for (let i = replies.length - 1; i >= 0; i--) {
+        list.insertContainer(index + 1, replies[i]!.map);
+      }
+    }
     if (removals.has(index)) list.delete(index, 1);
   }
   doc.commit();

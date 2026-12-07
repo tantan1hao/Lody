@@ -1144,7 +1144,6 @@ export class MessageHandler {
           id: turnId,
           role: 'assistant',
           userTurnId,
-          ...(userTurnId ? { rpcTurnHistory: true } : {}),
           items: [] as unknown as SessionHistoryInput['items'],
           timestamp: new Date(getServerNow()).toISOString(),
           userId: undefined,
@@ -6352,6 +6351,7 @@ export class MessageHandler {
     gateContext?: ConversationTurnGateContext
   ): string {
     const turnId = userTurnId ? this.getAssistantEntryIdForUserTurn(userTurnId) : uuidV4();
+    gateContext?.sessionDoc.claimTurnHistoryRepair();
     this.store.beginTurn(sessionId, {
       turnId,
       assistantEntryId: turnId,
