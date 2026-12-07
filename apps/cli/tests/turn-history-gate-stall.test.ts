@@ -89,7 +89,6 @@ function gate(exec: ReturnType<typeof replica>, user: typeof a) {
         history.splice(index + 1, 0, {
           id: 'assistant:' + user.row.id,
           userTurnId: user.row.id,
-          rpcTurnHistory: true,
           role: 'assistant',
           timestamp: user.row.timestamp,
           fileDiff: [],
@@ -163,12 +162,17 @@ describe('RPC turn history across independent replicas', () => {
     expect(first.reasons).toEqual(['user-turn-synced']);
     // The producer can send B from a replica that still only knows A, even
     // though A's reply has already committed at the execution end.
+    // That reply is not a recovered row, so the executor leaves the merge
+    // order alone. Moving every late reply is what duplicated rows.
     producer.write((history) => history.push(b.row));
     exec.importFrom(producer.doc);
     await gate(exec, b).gate.waitUntilOpen();
-    reconcileRpcTurnHistory(exec.doc, true);
+    const merged = exec.mirror.getState().history.map((row) => row.id);
+    expect(reconcileRpcTurnHistory(exec.doc, true)).toBe(0);
     reader.importFrom(exec.doc);
-    expectPair(reader);
+    expect(reader.mirror.getState().history.map((row) => row.id)).toEqual(merged);
+    expect(merged.filter((id) => id === 'A')).toEqual(['A']);
+    expect(reader.mirror.getState().history[0]?.items?.[0]?.text).toBe(textA);
     expect(
       reader.mirror.getState().history.some((row) => row.role === 'user' && row.rpcTurnHistory)
     ).toBe(false);
