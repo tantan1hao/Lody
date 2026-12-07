@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Ellipsis } from 'lucide-react';
+import { Ellipsis, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useLongPress } from '@/hooks/use-long-press';
@@ -22,10 +22,12 @@ export type MobileMoreEntry = {
 
 export function MobileMoreScreen({
   entries,
+  pendingId,
   pinnedId,
   onPin,
 }: {
   entries: MobileMoreEntry[];
+  pendingId?: string;
   pinnedId: string | null;
   onPin: (id: string | null) => void;
 }) {
@@ -35,6 +37,7 @@ export function MobileMoreScreen({
         <MobileMoreCard
           key={entry.id}
           entry={entry}
+          pending={entry.id === pendingId}
           isPinned={pinnedId === entry.id}
           onPin={onPin}
         />
@@ -45,10 +48,12 @@ export function MobileMoreScreen({
 
 function MobileMoreCard({
   entry,
+  pending,
   isPinned,
   onPin,
 }: {
   entry: MobileMoreEntry;
+  pending: boolean;
   isPinned: boolean;
   onPin: (id: string | null) => void;
 }) {
@@ -67,6 +72,7 @@ function MobileMoreCard({
       <button
         type="button"
         aria-label={entry.title}
+        aria-busy={pending || undefined}
         {...handlers}
         onPointerDown={(event) => {
           contextPress.current = false;
@@ -97,7 +103,7 @@ function MobileMoreCard({
             data-mobile-more-art={entry.id}
             className="mobile-more-art flex size-9 items-center justify-center"
           >
-            {entry.icon}
+            {pending ? <Loader2 className="animate-spin" /> : entry.icon}
           </span>
         </span>
       </button>

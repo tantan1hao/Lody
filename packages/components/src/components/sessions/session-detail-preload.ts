@@ -1,12 +1,13 @@
 import { useEffect } from 'react';
 import type { BrainTask } from '@/components/jiangong/brain-tasks';
+import { loadSessionDetail } from '@/lib/workspace-deferred-modules';
 
 /**
- * 会话路由的懒加载分块（未压缩约 500KB）。监工页、侧栏的主脑入口点了就进
- * 会话，入口页在空闲时把这个分块拉热，点击后不再等取回和解析。
- * 与路由共用同一个 import()，浏览器按 URL 缓存模块，两者命中同一分块。
+ * 监工页、侧栏的主脑入口点了就进会话。入口页在空闲时把会话路由的懒加载
+ * 分块（未压缩约 500KB）拉热，点击后不再等取回和解析。实际加载委托
+ * workspace-deferred-modules 的 loadSessionDetail：与路由共用同一个
+ * deferred() 实例，浏览器按 URL 缓存模块，两边命中同一分块、同一重试语义。
  */
-export const loadSessionDetail = () => import('@/components/sessions/session-detail');
 
 let scheduled = false;
 
@@ -14,7 +15,9 @@ let scheduled = false;
 export function preloadSessionDetail(): void {
   if (scheduled) return;
   scheduled = true;
-  const start = () => void loadSessionDetail();
+  // prefetch: 后台预热失败不走启动失败兜底（那是用户主动加载的路径），
+  // 静默吞掉，点击入口时由路由自己的加载路径重新暴露错误。
+  const start = () => void loadSessionDetail({ prefetch: true }).catch(() => undefined);
   if (typeof window === 'undefined') return;
   const idle = (
     window as Window & {

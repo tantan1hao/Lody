@@ -11,7 +11,6 @@ import {
 } from '@/atoms';
 import { currentWorkspaceIdAtom } from '@/atoms/workspace-context';
 import { localMachineIdAtom } from '@/atoms/local-probe';
-import { getAgentDisplayName } from '@/components/icons/agent-icon';
 import { useVisibleLocalProjects } from '@/hooks/use-visible-local-projects';
 import {
   AUTO_EXTERNAL_AGENT_HISTORY_POLL_MS,
@@ -110,6 +109,7 @@ export function AutoExternalAgentHistoryWatcher() {
                 requestedByUserId: currentUserId,
               });
               if (imported.summary.imported > 0) {
+                const { getAgentDisplayName } = await import('@/lib/agent-display-name');
                 const providerLabel =
                   getAgentDisplayName(target.provider.cliType, target.provider.agentType) ??
                   target.provider.agentType;

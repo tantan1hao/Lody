@@ -3,7 +3,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { lazy, Suspense } from 'react';
 import { AppThemeShell } from '@/components/app-theme-shell';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { loadSessionDetail } from '@/components/sessions/session-detail-preload';
+import { loadSessionDetail } from '@/lib/workspace-deferred-modules';
 
 const SessionDetail = lazy(loadSessionDetail);
 
