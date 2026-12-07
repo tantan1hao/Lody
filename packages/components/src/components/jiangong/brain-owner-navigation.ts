@@ -5,7 +5,7 @@ type BrainOwnerVisit = { taskId: string; fromIndex: number };
 declare module '@tanstack/react-router' {
   interface HistoryState {
     brainOwnerVisit?: BrainOwnerVisit;
-    brainTaskDetailFromSidebar?: string;
+    jiangongBrainTab?: boolean;
   }
 }
 

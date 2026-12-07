@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -257,6 +258,7 @@ it('groups the supervisor overview by project without exposing project manager n
         </Provider>
       );
     });
+    await openJiangongBrainTab(container);
     expect(container.querySelector('[data-jg-overview]')).not.toBeNull();
     expect(container.textContent).not.toContain('项目经理');
     expect(container.querySelector('[data-jg-project="收件箱"]')?.textContent).toContain(

@@ -360,6 +360,10 @@ async function checkViewport(phone, scenarios) {
       }
     });
     await click(supervisorEntry(phone), phone);
+    await click(
+      page.locator('[data-jg-project-tabs]').getByRole('button', { name: '主脑', exact: true }),
+      phone
+    );
     await expect(row(task.id)).toBeVisible();
     assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1440);
     scenarios['board-row'][width] = await enter(row(task.id), phone, 'board-row');

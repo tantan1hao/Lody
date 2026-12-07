@@ -22,6 +22,7 @@ import {
   type MobileJiangongCard,
 } from '../src/components/mobile/mobile-jiangong-screen';
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 const NOW = Date.parse('2026-12-03T12:00:00.000Z');
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -443,6 +444,7 @@ describe('paused project history on the mobile board', () => {
         </Provider>
       );
     });
+    await openJiangongBrainTab(boardHost!);
   }
 
   function projectButton(name: string) {

@@ -173,38 +173,53 @@ function ProjectTabs({
   selected,
   onSelect,
   lookCounts,
+  brainTab,
 }: {
   groups: ReturnType<typeof useBoardProjects>['allGroups'];
   selected: string;
   onSelect: (project: string) => void;
   lookCounts?: ReadonlyMap<string, number>;
+  brainTab?: { selected: boolean; onSelect: () => void };
 }) {
   const { t } = useTranslation();
-  const tabClass = (project: string) =>
+  const tabClass = (pressed: boolean) =>
     cn(
       'flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[13px] transition-colors',
-      selected === project
+      pressed
         ? 'bg-selection font-medium text-foreground'
         : 'hover:bg-hover hover:text-foreground'
     );
   return (
-    <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div
+      data-jg-project-tabs
+      className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
       <button
         type="button"
-        aria-pressed={selected === ALL_PROJECTS}
-        className={tabClass(ALL_PROJECTS)}
+        aria-pressed={!brainTab?.selected && selected === ALL_PROJECTS}
+        className={tabClass(!brainTab?.selected && selected === ALL_PROJECTS)}
         onClick={() => onSelect(ALL_PROJECTS)}
       >
         {t('mobile.filterDrawer.allLabel', '全部')}
       </button>
+      {brainTab ? (
+        <button
+          type="button"
+          aria-pressed={brainTab.selected}
+          className={tabClass(brainTab.selected)}
+          onClick={brainTab.onSelect}
+        >
+          {t('jiangong.brainTab', '主脑')}
+        </button>
+      ) : null}
       {groups.map((group) => {
         const look = lookCounts?.get(group.project) ?? 0;
         return (
           <button
             key={group.project}
             type="button"
-            aria-pressed={selected === group.project}
-            className={tabClass(group.project)}
+            aria-pressed={!brainTab?.selected && selected === group.project}
+            className={tabClass(!brainTab?.selected && selected === group.project)}
             onClick={() => onSelect(group.project)}
           >
             <span>{group.project}</span>
@@ -2383,14 +2398,14 @@ export function JiangongView() {
   const { t } = useTranslation();
   const location = useLocation();
   const router = useRouter();
-  const sidebarDetail = location.state.brainTaskDetailFromSidebar;
-  const requestedDetail = useMemo(
-    () =>
-      typeof sidebarDetail === 'string'
-        ? { taskId: sidebarDetail, close: () => router.history.back() }
-        : undefined,
-    [router, sidebarDetail]
+  const [brainTabSelected, setBrainTabSelected] = useState(
+    () => location.state.jiangongBrainTab === true
   );
+  const selectBrainTab = (selected: boolean) => {
+    setBrainTabSelected(selected);
+    const { href, state } = router.history.location;
+    router.history.replace(href, { ...state, jiangongBrainTab: selected });
+  };
   const overviewScroll = useElementScrollRestoration({ id: 'jiangong-overview' });
   const restoreOverviewScroll = useCallback(
     (element: HTMLDivElement | null) => {
@@ -2434,7 +2449,7 @@ export function JiangongView() {
   const [restoreCount, setRestoreCount] = useState(0);
 
   const [needsYouOnly, setNeedsYouOnly] = useState(false);
-  const [mobileGraph, setMobileGraph] = useState(false);
+  const [mobileGraph, setMobileGraph] = useState(true);
   const needsYouHintId = useId();
   const [showDone, setShowDone] = useState(true);
   const [compactDone, setCompactDone] = useState(true);
@@ -2481,7 +2496,7 @@ export function JiangongView() {
     nowSec,
     archive.archived
   );
-  const showOverview = selectedProject === ALL_PROJECTS && !needsYouOnly;
+  const showOverview = brainTabSelected && !needsYouOnly;
   const brain = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
   const staleDays = brainLedgerStaleDays(brain, now.getTime());
   const laneCounts = brainLaneCounts(brain, now.getTime());
@@ -2496,8 +2511,7 @@ export function JiangongView() {
     brain,
     brain?.machineId ? machines[getMachineRoomId(brain.machineId as MachineId)] : undefined,
     now,
-    { hasSession: hasOwnerSession, open: openSession },
-    requestedDetail
+    { hasSession: hasOwnerSession, open: openSession }
   );
   const focusRunning = (location.search as { glance?: string }).glance === 'run' && showOverview;
   const brainLane = brain ? (
@@ -2801,7 +2815,7 @@ export function JiangongView() {
         />
       ) : null}
       {archivedBrainTasks.map((task) => (
-        <BrainTaskCard key={task.id} task={task} now={now} compact />
+        <BrainTaskCard key={task.id} task={task} now={now} />
       ))}
       {!archivedCount ? (
         <p className="py-10 text-center text-sm text-muted-foreground">
@@ -2955,18 +2969,29 @@ export function JiangongView() {
       groups={allGroups}
       selected={selectedProject}
       onSelect={(project) => {
+        selectBrainTab(false);
         setSelectedProject(project);
+        setMobileGraph(true);
         if (project === ALL_PROJECTS) setNeedsYouOnly(false);
       }}
       lookCounts={lookCounts}
+      brainTab={{
+        selected: showOverview,
+        onSelect: () => {
+          setSelectedProject(ALL_PROJECTS);
+          setNeedsYouOnly(false);
+          selectBrainTab(true);
+        },
+      }}
     />
   );
 
   const freshness = <BoardFreshness machines={Object.values(machines)} now={now.getTime()} />;
   const goBack = () => {
-    if (!showOverview) {
+    if (brainTabSelected || selectedProject !== ALL_PROJECTS || needsYouOnly || !mobileGraph) {
+      selectBrainTab(false);
       setSelectedProject(ALL_PROJECTS);
-      setMobileGraph(false);
+      setMobileGraph(true);
       setNeedsYouOnly(false);
       setSelectedNodeId(null);
       return;
@@ -3050,6 +3075,7 @@ export function JiangongView() {
             </Button>
           ) : null}
         </header>
+        <div className="shrink-0 border-b border-border/45 px-2 py-1">{projectTabs}</div>
         {freshness}
         <div className="flex min-h-0 flex-1">
           <div
@@ -3087,7 +3113,11 @@ export function JiangongView() {
                   : undefined
               }
               now={now}
-              onProject={setSelectedProject}
+              onProject={(project) => {
+                selectBrainTab(false);
+                setSelectedProject(project);
+                setMobileGraph(false);
+              }}
               onAttention={() => setNeedsYouOnly(true)}
               onSession={openSession}
             />
@@ -3100,22 +3130,12 @@ export function JiangongView() {
     );
   }
 
-  if (isMobile && !mobileGraph) {
+  if (isMobile && (!mobileGraph || needsYouOnly)) {
     return (
       <MobileJiangongScreen
         key={selectedProject}
         cards={needsYouOnly ? [] : mobileCards}
-        beforeCards={!needsYouOnly && !staleDays ? brainLane : null}
-        afterCards={
-          !needsYouOnly && staleDays ? (
-            <>
-              {brainLane}
-              {details.dialog}
-            </>
-          ) : (
-            details.dialog
-          )
-        }
+        afterCards={details.dialog}
         archiveControls={
           <>
             {freshness}
@@ -3130,7 +3150,7 @@ export function JiangongView() {
         projectTabs={
           <>
             {projectTabs}
-            {selectedProject !== ALL_PROJECTS && !needsYouOnly ? (
+            {!needsYouOnly ? (
               <div className="flex items-center justify-between">
                 <Button variant="ghost" className="min-h-11" onClick={() => setMobileGraph(true)}>
                   {t('jiangong.summary.graph', '查看流程图')}
@@ -3168,14 +3188,22 @@ export function JiangongView() {
       <Button
         variant="ghost"
         className="min-h-11"
+        onClick={goBack}
+      >
+        {t('common.back', '返回')}
+      </Button>
+      <h1 className="mr-auto truncate text-sm font-medium">{t('sidebar.jiangong', '监工')}</h1>
+      <Button
+        variant="ghost"
+        className="min-h-11"
         onClick={() => {
           setMobileGraph(false);
           setSelectedNodeId(null);
         }}
       >
-        {t('jiangong.summary.backToCards', '返回卡片')}
+        {t('jiangong.cardsView', '卡片列表')}
       </Button>
-      <span className="truncate text-sm font-medium">{selectedProject}</span>
+      {archiveControls}
     </div>
   ) : (
     <div
@@ -3196,14 +3224,12 @@ export function JiangongView() {
         </Button>
       ) : null}
 
-      <span className="shrink-0 text-[14px] font-semibold text-foreground">监工</span>
+      <h1 className="shrink-0 text-[14px] font-semibold text-foreground">{t('sidebar.jiangong', '监工')}</h1>
       {isStandaloneWindow ? (
         <span className="shrink-0 rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
           全景窗口
         </span>
       ) : null}
-
-      {projectTabs}
 
       <div className="ml-auto flex shrink-0 items-center gap-2.5">
         {freshness}
@@ -3286,7 +3312,10 @@ export function JiangongView() {
   );
 
   const desktopSummary = (
-    <div className="shrink-0 border-b border-border/45 px-4 py-1">{needsYouSummary}</div>
+    <div className="shrink-0 border-b border-border/45 px-3 py-1">
+      {projectTabs}
+      {needsYouSummary}
+    </div>
   );
   const desktopClass = 'flex h-full w-full min-w-0 flex-col overflow-hidden bg-background';
   if (needsYouList) {
@@ -3317,7 +3346,7 @@ export function JiangongView() {
         </div>
       ) : null}
 
-      {!staleDays ? brainLane : null}
+      {isMobile ? archivePanel : null}
       {details.dialog}
 
       {/* 主区域：左 DAG 并行拓扑画布 + 右固定详情栏 */}
@@ -3325,6 +3354,7 @@ export function JiangongView() {
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <div
             ref={canvasRef}
+            data-jg-flow
             onMouseDown={onCanvasMouseDown}
             className={cn(
               'relative min-h-0 flex-1 overflow-auto',
@@ -4061,7 +4091,7 @@ export function JiangongView() {
         </div>
 
         {/* 右侧固定栏：「已归档」抽屉，或点画布节点展开的详情 */}
-        {archiveDrawer ??
+        {(!isMobile ? archiveDrawer : null) ??
           (selectedNode ? (
             <NodeInspector
               card={selectedNode.card}
@@ -4080,7 +4110,6 @@ export function JiangongView() {
             />
           ) : null)}
       </div>
-      {staleDays ? brainLane : null}
     </div>
   );
 }

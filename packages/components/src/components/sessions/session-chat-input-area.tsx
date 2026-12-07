@@ -15,6 +15,7 @@ import { ArrowUp, Loader2 } from 'lucide-react';
 import { Button } from '@/ui/button';
 import { wfChatRoute } from './wf-notice-text';
 import type { AcpSessionSelectOption } from '@/components/shared/acp-session-select';
+import { pendingMainBrainDraftAtom } from '@/hooks/use-main-brain-session';
 import { useSessionAgentRole } from '@/hooks/use-session-agent-role';
 import { buildAgentRoleFormValueFromRunConfig } from '@/lib/agent-role-form';
 import { doesAgentRolePinPermissionMode } from '@/lib/composer-agent-roles';
@@ -1022,6 +1023,19 @@ export const SessionChatInputArea = memo(
       },
       [isArchived, session.id, setUserInput, updatePastedTextDraftsForSession]
     );
+
+    const [mainBrainDraft, setMainBrainDraft] = useAtom(pendingMainBrainDraftAtom);
+    useEffect(() => {
+      if (mainBrainDraft?.sessionId !== session.id || !commandsEnabled || isArchived) return;
+      setMainBrainDraft(null);
+      setInputText(mainBrainDraft.text);
+      requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea || textarea.value !== mainBrainDraft.text) return;
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      });
+    }, [commandsEnabled, isArchived, mainBrainDraft, session.id, setInputText, setMainBrainDraft]);
 
     const updatePendingImage = useCallback(
       (

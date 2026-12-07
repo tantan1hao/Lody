@@ -36,14 +36,12 @@ function useMinuteNow(): Date {
 export function BrainTaskCard({
   task,
   now,
-  compact,
   onOpen,
   firstRunning,
   opensSession,
 }: {
   task: BrainTask;
   now: Date;
-  compact?: boolean;
   onOpen?: (task: BrainTask) => void;
   firstRunning?: boolean;
   opensSession?: boolean;
@@ -62,7 +60,7 @@ export function BrainTaskCard({
       className={cn(
         'flex min-w-0 flex-col gap-1 rounded-lg border px-2.5 py-2',
         tone.card,
-        compact ? 'w-full' : 'w-full shrink-0 sm:w-[260px]',
+        'w-full',
         onOpen && 'cursor-pointer text-left hover:border-primary/50',
         task.status === '已完成' && 'opacity-70'
       )}
@@ -109,8 +107,7 @@ export function BrainTaskCard({
 
 /**
  * 监工看板顶部的「主脑」泳道：主脑（cc）自己的任务。数据来自机器信息的 brainTasks 键；
- * 没有任何机器写过这个键时整条不显示。variant=board 手机上竖排（等长官的排最前，
- * 不用横向滑）、桌面横向一排（可横滑），variant=panel 竖排（会话侧栏里的监工面板）。
+ * 没有任何机器写过这个键时整条不显示。两端均竖排，等长官的任务排最前。
  * kind=digest 的每晚汇总不算任何状态数，单独排在最后。
  */
 export function BrainLane({ variant = 'board' }: { variant?: 'board' | 'panel' }) {
@@ -247,19 +244,13 @@ export function BrainLaneContent({
           <div
             ref={listRef}
             data-brain-lane-list
-            className={cn(
-              'pt-2',
-              panel
-                ? 'flex flex-col gap-1.5'
-                : 'flex flex-col gap-1.5 pb-1 sm:flex-row sm:gap-2 sm:overflow-x-auto'
-            )}
+            className="flex flex-col gap-1.5 pt-2 pb-1"
           >
             {shown.map((t) => (
               <BrainTaskCard
                 key={t.id}
                 task={t}
                 now={now}
-                compact={panel}
                 onOpen={onOpen}
                 opensSession={opensSession?.(t)}
                 firstRunning={t.id === firstRunningId}

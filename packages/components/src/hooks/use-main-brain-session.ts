@@ -28,6 +28,8 @@ export const pendingMainBrainMessageAtom = atom<{ sessionId: SessionId; text: st
   null
 );
 
+export const pendingMainBrainDraftAtom = atom<{ sessionId: SessionId; text: string } | null>(null);
+
 export const resolvedMainBrainSessionAtom = atom((get) => {
   const cache = get(sessionMetaCacheAtom);
   const savedSessionId = get(mainBrainSessionIdAtom);
