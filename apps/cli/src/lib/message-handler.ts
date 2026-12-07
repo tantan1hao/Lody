@@ -6351,7 +6351,7 @@ export class MessageHandler {
     gateContext?: ConversationTurnGateContext
   ): string {
     const turnId = userTurnId ? this.getAssistantEntryIdForUserTurn(userTurnId) : uuidV4();
-    gateContext?.sessionDoc.claimTurnHistoryRepair();
+    gateContext?.sessionDoc.claimTurnHistoryRepair?.();
     this.store.beginTurn(sessionId, {
       turnId,
       assistantEntryId: turnId,
