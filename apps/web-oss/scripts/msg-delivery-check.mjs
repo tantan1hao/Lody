@@ -2193,7 +2193,11 @@ await scenario('legacy-terminal-receipt-after-reload', async (result) => {
           gates.holdSessionDocReads = false;
           releaseHeldStreams();
           await waitForStoredTurn(sessionId, turnId, () => true);
-          await page.getByText(`Holding ${marker}`).first().waitFor({ state: 'visible', timeout: 20000 });
+          const assistant = await waitForStoredTurn(
+            sessionId, `assistant:${turnId}`, (entry) => entry.role === 'assistant'
+          );
+          outcome.assistantObservedAt = iso(Date.now());
+          outcome.assistantTurnId = assistant.id;
         }
         if (mode !== 'cancel') {
           await releaseControl(marker);
