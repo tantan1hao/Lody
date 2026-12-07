@@ -514,6 +514,22 @@ type DispatchRequestOptions = {
   delivery?: 'track' | 'retry';
 };
 
+function withRpcHistoryFields(
+  inputConfig: SessionTurnInputConfig,
+  entry: Pick<SessionHistory, 'clientNonce' | 'replyToId' | 'status'> | undefined
+): SessionTurnInputConfig {
+  if (!entry) return inputConfig;
+  const { clientNonce, replyToId, status } = entry;
+  return {
+    ...inputConfig,
+    _lodyHistory: {
+      clientNonce,
+      replyToId,
+      status: status === 'pending_apply' ? 'pending_apply' : 'pending',
+    },
+  };
+}
+
 function fireSessionDispatchTurnRpc(
   runtime: WorkspaceRuntime,
   store: ReturnType<typeof useStore>,
@@ -950,7 +966,7 @@ export function useSessionActions(): SessionActions {
           userTurnId,
           machineId,
           timestamp: entry?.timestamp,
-          inputConfig,
+          inputConfig: inputConfig && withRpcHistoryFields(inputConfig, entry),
           dispatchUserId,
           retryHandoffToken,
           onDelivery: options?.delivery ? updateDelivery : undefined,
@@ -1138,7 +1154,14 @@ export function useSessionActions(): SessionActions {
       if (entry.status !== 'pending_apply') return false;
       const response = await runtime.requestSessionSteer(
         machineId,
-        { sessionId, expectedTurnId, userTurnId, userId, timestamp: entry.timestamp, inputConfig },
+        {
+          sessionId,
+          expectedTurnId,
+          userTurnId,
+          userId,
+          timestamp: entry.timestamp,
+          inputConfig: withRpcHistoryFields(inputConfig, entry),
+        },
         { timeoutMs: STEER_DELIVERY_TIMEOUT_MS }
       );
       if (response?.applied) {

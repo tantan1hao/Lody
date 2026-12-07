@@ -84,7 +84,18 @@ const handlePrompt = async (id, params) => {
   const session = adoptSession(sessionId);
   const text = promptText(params);
   const steerId = steerIdOf(params);
-  record({ event: 'session/prompt', sessionId, id, text, prevPending: session.outstanding.size > 0, steerId });
+  record({
+    event: 'session/prompt',
+    sessionId,
+    id,
+    text,
+    prevPending: session.outstanding.size > 0,
+    steerId,
+    ...(process.env.WF_GATE_ATTACHMENT_PROOF === '1' ? {
+      images: params.prompt.filter((block) => block.type === 'image').map((block) => block.data),
+      resources: params.prompt.filter((block) => block.type === 'resource_link').map((block) => block.uri),
+    } : {}),
+  });
   session.outstanding.set(id, text);
 
   if (steerId) {
@@ -120,13 +131,19 @@ const handlePrompt = async (id, params) => {
       kind: 'execute',
       status: 'in_progress',
     });
+    if (holdTag === 'turn-gate-a') textChunk(sessionId, `Completed ${text}`);
     await waitForRelease(holdTag);
     notifySessionUpdate(sessionId, {
       sessionUpdate: 'tool_call_update',
       toolCallId: `hold-${holdTag}`,
       status: 'completed',
     });
-    finishTurn(sessionId, session, id, text);
+    if (holdTag === 'turn-gate-a') {
+      session.outstanding.delete(id);
+      reply(id, { stopReason: 'end_turn' });
+    } else {
+      finishTurn(sessionId, session, id, text);
+    }
     return;
   }
 

@@ -1680,5 +1680,13 @@ export type ACPSessionConfig = {
  * Persisted per-user-turn dispatch config.
  * Keep this looser than `ACPSessionConfig` so older docs and partial writes remain readable.
  */
-export type SessionTurnInputConfig = Partial<ACPSessionConfig>;
+export type SessionTurnInputConfig = Partial<ACPSessionConfig> & {
+  _lodyDeliveryKind?: 'steer';
+  /** Sender-owned fields needed only when the history write loses the RPC race. */
+  _lodyHistory?: {
+    clientNonce?: string;
+    replyToId?: string;
+    status?: 'pending' | 'pending_apply';
+  };
+};
 import type { OperationCompletionContent } from './session-orchestration';

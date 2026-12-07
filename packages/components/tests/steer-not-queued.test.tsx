@@ -77,6 +77,14 @@ it('removes the guide notice when its delivery is confirmed', async () => {
   expect(view.textContent).toBe('');
 });
 
+it('keeps an applied guide out of the timeout notice for 120 seconds', async () => {
+  await render('processing', []);
+  await act(async () => vi.advanceTimersByTime(120_000));
+  expect(view.textContent).toBe('');
+  expect(view.textContent).not.toContain('引导未送达');
+  expect(view.textContent).not.toContain(guide.inputConfig.prompt);
+});
+
 it('shows failure and both recovery actions at 120 seconds', async () => {
   await render('pending_apply', []);
   await act(async () => vi.advanceTimersByTime(119_999));

@@ -136,55 +136,60 @@ describe('TurnHistoryGate', () => {
     expect(doc.subscriberCount).toBe(0);
   });
 
-  it('stays closed on timeout and opens with user-turn-synced when the entry later appears', async () => {
-    const warn = vi.fn();
+  it('keeps the gate closed until the local recovery write finishes', async () => {
     const doc = createFakeDoc([]);
     const reasons: TurnHistoryGateOpenReason[] = [];
+    let completeRecovery: () => void = () => {};
+    const recovery = new Promise<void>((resolve) => {
+      completeRecovery = resolve;
+    });
     const gate = TurnHistoryGate.waitForUserTurn({
-      logger: { ...logger, warn },
+      logger,
       sessionId,
       userTurnId,
       readHistory: doc.readHistory,
       subscribeHistory: doc.subscribeHistory,
+      recoverUserTurn: async () => {
+        await recovery;
+        doc.setHistory([userEntry(userTurnId)]);
+        return true;
+      },
       onBeforeOpen: async (reason) => {
+        expect(await doc.readHistory()).toEqual([userEntry(userTurnId)]);
         reasons.push(reason);
       },
     });
-    await flushMicrotasks();
-    expect(gate.isOpen).toBe(false);
-
     await vi.advanceTimersByTimeAsync(DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
-    await flushMicrotasks();
     expect(gate.isOpen).toBe(false);
     expect(reasons).toEqual([]);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0]?.[0])).toContain('holding turn history list writes');
-
-    doc.setHistory([userEntry(userTurnId)]);
-    await flushMicrotasks();
+    completeRecovery();
+    await gate.waitUntilOpen();
     expect(gate.isOpen).toBe(true);
-    expect(reasons).toEqual(['user-turn-synced']);
-    await expect(gate.waitUntilOpen()).resolves.toBeUndefined();
+    expect(reasons).toEqual(['user-turn-recovered']);
+    expect(doc.subscriberCount).toBe(0);
   });
 
-  it('respects a custom timeout as a diagnostic only', async () => {
-    const warn = vi.fn();
+  it('rechecks locally at the deadline when the sync notification is late', async () => {
     const doc = createFakeDoc([]);
+    const reasons: TurnHistoryGateOpenReason[] = [];
     const gate = TurnHistoryGate.waitForUserTurn({
-      logger: { ...logger, warn },
+      logger,
       sessionId,
       userTurnId,
       readHistory: doc.readHistory,
-      subscribeHistory: doc.subscribeHistory,
+      subscribeHistory: () => undefined,
+      recoverUserTurn: async () => !(await doc.readHistory()).some((row) => row.id === userTurnId),
+      onBeforeOpen: async (reason) => {
+        reasons.push(reason);
+      },
       timeoutMs: 5_000,
     });
     await vi.advanceTimersByTimeAsync(4_999);
+    doc.setHistory([userEntry(userTurnId)]);
     expect(gate.isOpen).toBe(false);
-    expect(warn).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    await flushMicrotasks();
-    expect(gate.isOpen).toBe(false);
-    expect(warn).toHaveBeenCalledTimes(1);
+    await gate.waitUntilOpen();
+    expect(reasons).toEqual(['user-turn-synced']);
   });
 
   it('dispose releases waiters without running onBeforeOpen', async () => {
@@ -293,21 +298,33 @@ describe('TurnHistoryGate', () => {
     expect(gate.isOpen).toBe(true);
   });
 
-  it('keeps list writes held when no doc subscription is available', async () => {
-    const warn = vi.fn();
+  it('releases output and records the recovery error if the local write fails', async () => {
+    const error = new Error('history write failed');
+    const logError = vi.fn();
+    const doc = createFakeDoc();
+    const reply = assistantEntry('assistant:' + userTurnId);
+    const hook = vi.fn(async () => doc.setHistory([reply]));
     const gate = TurnHistoryGate.waitForUserTurn({
-      logger: { ...logger, warn },
+      logger: { ...logger, error: logError },
       sessionId,
       userTurnId,
-      readHistory: () => Promise.resolve([]),
-      subscribeHistory: () => undefined,
+      readHistory: doc.readHistory,
+      subscribeHistory: doc.subscribeHistory,
+      recoverUserTurn: async () => {
+        throw error;
+      },
+      onBeforeOpen: hook,
       timeoutMs: 1_000,
     });
-    await flushMicrotasks();
     expect(gate.isOpen).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
-    await flushMicrotasks();
-    expect(gate.isOpen).toBe(false);
-    expect(warn).toHaveBeenCalledTimes(1);
+    await expect(gate.waitUntilOpen()).resolves.toBeUndefined();
+    expect(gate.isOpen).toBe(true);
+    expect(hook).toHaveBeenCalledExactlyOnceWith('user-turn-unavailable');
+    expect(logError).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(`User turn ${userTurnId} history recovery failed: ${error.message}`)
+    );
+    expect(doc.subscriberCount).toBe(0);
+    expect(await doc.readHistory()).toEqual([reply]);
   });
 });

@@ -37,3 +37,8 @@
   `LODY_RPC_TURN_STASH_TTL_MS` overrides it. Journal states `writing`, `written`,
   and `received` are not dispatched again. Before that acceptance the row still
   has neither `status` nor `read`.
+- Session history is a Loro list. Its key extractor cannot collapse concurrent
+  inserts. The executing CLI reconciles backfilled user rows against late
+  originals in the raw list before writing lifecycle state. Keep
+  `readSessionHistory` for a reader that has received the insertion and is
+  still waiting for the repair to sync.

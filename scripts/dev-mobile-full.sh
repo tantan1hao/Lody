@@ -45,6 +45,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+import { createGzip } from 'node:zlib';
 
 const webOss = process.env.WEB_OSS_DIR;
 const port = Number(process.env.LODY_DEV_PORT);
@@ -52,6 +53,7 @@ const origin = `http://127.0.0.1:${port}`;
 const boardPath = process.env.LODY_BOARD_PATH || '';
 const runDir = process.env.LODY_DEV_RUN_DIR;
 const distDir = process.env.LODY_DEV_DIST_DIR;
+const assetEncoding = process.env.LODY_DEV_ASSET_ENCODING;
 const streams = new URL(process.env.LODY_DEV_STREAMS_URL || `http://127.0.0.1:${process.env.LODY_DEV_STREAMS_PORT}`);
 if (streams.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(streams.hostname) ||
     streams.username || streams.password || streams.pathname !== '/' || streams.search || streams.hash) {
@@ -112,6 +114,13 @@ function sendJson(res, body) {
   res.end(body);
 }
 
+function acceptsEncoding(req, encoding) {
+  return (req.headers['accept-encoding'] ?? '').split(',').some((item) => {
+    const [name, ...params] = item.trim().toLowerCase().split(';');
+    return name.trim() === encoding && !params.some((param) => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(param));
+  });
+}
+
 function configureFixtures(server) {
   server.middlewares.use(async (req, res, next) => {
     const url = req.url?.split('?')[0];
@@ -165,24 +174,39 @@ function configureFixtures(server) {
     }
     // Vite preview's dynamic compression excludes WASM. Serve the same
     // precompressed assets that nginx uses for the production Web build.
-    const asset = distDir && /^\/assets\/[\w.-]+\.(js|css|wasm)$/.exec(url ?? '');
-    if (asset && req.method === 'GET' && /\bgzip\b/.test(req.headers['accept-encoding'] ?? '')) {
-      const contentTypes = { js: 'text/javascript', css: 'text/css', wasm: 'application/wasm' };
-      const sidecar = path.join(distDir, `${asset[0]}.gz`);
-      try {
-        const { size } = await stat(sidecar);
-        res.writeHead(200, {
-          'content-type': contentTypes[asset[1]],
-          'content-encoding': 'gzip',
-          'content-length': size,
-          'cache-control': 'public, max-age=31536000, immutable',
-          'access-control-allow-origin': '*',
-          vary: 'Accept-Encoding',
-        });
-        pipeline(createReadStream(sidecar), res, () => {});
-        return;
-      } catch (error) {
-        if (error.code !== 'ENOENT') return next(error);
+    const asset = distDir && /^\/assets\/[\w.-]+\.(js|css|wasm|txt)$/.exec(url ?? '');
+    if (asset && req.method === 'GET' && (asset[1] !== 'txt' || assetEncoding)) {
+      const contentTypes = {
+        js: 'text/javascript', css: 'text/css', wasm: 'application/wasm', txt: 'text/plain',
+      };
+      const original = path.join(distDir, asset[0]);
+      const candidates = [];
+      if (assetEncoding === 'brotli' && acceptsEncoding(req, 'br')) {
+        candidates.push({ encoding: 'br', file: original + '.br' });
+      }
+      if (acceptsEncoding(req, 'gzip')) {
+        candidates.push(assetEncoding === 'gzip-dynamic'
+          ? { encoding: 'gzip', file: original, compress: true }
+          : { encoding: 'gzip', file: original + '.gz' });
+      }
+      for (const { encoding, file, compress } of candidates) {
+        try {
+          const { size } = await stat(file);
+          res.writeHead(200, {
+            'content-type': contentTypes[asset[1]],
+            'content-encoding': encoding,
+            ...(compress ? {} : { 'content-length': size }),
+            'cache-control': 'public, max-age=31536000, immutable',
+            'access-control-allow-origin': '*',
+            vary: 'Accept-Encoding',
+          });
+          const input = createReadStream(file);
+          if (compress) pipeline(input, createGzip({ level: 6 }), res, () => {});
+          else pipeline(input, res, () => {});
+          return;
+        } catch (error) {
+          if (error.code !== 'ENOENT') return next(error);
+        }
       }
     }
     next();
