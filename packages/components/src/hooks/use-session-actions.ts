@@ -906,6 +906,14 @@ export function useSessionActions(): SessionActions {
         updateDelivery();
         return;
       }
+      if (options?.delivery === 'retry' && !entry?.dispatchDeferred) {
+        await runtime.withSessionStore(sessionId, (sessionStore) => {
+          sessionStore.setState((draft: SessionDocMeta) => {
+            const turn = draft.history.find((item) => item.id === userTurnId && item.role === 'user');
+            if (turn) turn.dispatchDeferred = true;
+          });
+        });
+      }
       const inputConfig =
         options?.inputConfig ?? normalizeSessionTurnInputConfig(entry?.inputConfig);
       const dispatchUserId = entry?.userId?.trim();

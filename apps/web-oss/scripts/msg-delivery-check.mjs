@@ -870,6 +870,7 @@ const armDeliveredTimer = (page, marker) =>
               window.__wfDeliveredEntryState = {
                 status: message.status ?? null,
                 read: message.read ?? null,
+                promptDelivery: message.promptDelivery ?? null,
                 finished: message.finished ?? null,
                 id: message.id ?? null,
               };
@@ -2186,6 +2187,13 @@ await scenario('legacy-terminal-receipt-after-reload', async (result) => {
           if (!timeoutSnapshot?.includes(turnId)) throw new Error('observed timeout was not stored');
           if (!rpcEvent('rpc_response_swallowed', turnId)) throw new Error('missing swallowed legacy ACK');
           await shot(page, '101-legacy-timeout-before-prompt-return');
+          // Let the held pending row and assistant activity finish syncing
+          // while the legacy prompt still cannot return.
+          gates.swallowRpcResponses = false;
+          gates.holdSessionDocReads = false;
+          releaseHeldStreams();
+          await waitForStoredTurn(sessionId, turnId, () => true);
+          await page.getByText(`Holding ${marker}`).first().waitFor({ state: 'visible', timeout: 20000 });
         }
         if (mode !== 'cancel') {
           await releaseControl(marker);
@@ -2227,80 +2235,207 @@ await scenario('legacy-terminal-receipt-after-reload', async (result) => {
   });
 });
 
+const prepareDeferredResend = async (result, sessionId, text, name, releasePage) => {
+  result.sentText = text;
+  await openSession(page, sessionId);
+  if (releasePage) await openSession(releasePage, sessionId, { origin: releaseWebOrigin });
+  await setPhoneOffline(page, true);
+  await armDeliveredTimer(page, text);
+  await sendMessage(page, text);
+  const turnId = await requireTurnId(page, text);
+  const group = turnGroup(page, turnId);
+  result.details.failureStatus = await requireFailureReason(page, turnId, /^没发出去\s*[·：:]?\s*连接不可用[。.]?$/);
+  if (promptReceipts(text).length !== 0 || await deliveredCheck(group).isVisible()) {
+    throw new Error('offline phone dispatched or acknowledged before reconnect');
+  }
+  const offlineShot = `${name}-offline-failure`;
+  await shot(page, offlineShot);
+  result.evidence.push(`shots/${offlineShot}.png`);
+  await setPhoneOffline(page, false);
+  if (releasePage) {
+    if (await requireTurnId(releasePage, text) !== turnId) throw new Error('release web saw a different turn');
+    const oldGroup = turnGroup(releasePage, turnId);
+    await oldGroup.waitFor({ state: 'visible', timeout: 10000 });
+    const releaseShot = `${name}-release-web-before-retry`;
+    await shot(releasePage, releaseShot);
+    result.evidence.push(`shots/${releaseShot}.png`);
+    if (await deliveredCheck(oldGroup).isVisible()) throw new Error('release web showed a check before retry');
+  }
+  result.details.beforeRetry = await waitForStoredTurn(sessionId, turnId, () => true);
+  const { status, read, dispatchDeferred } = result.details.beforeRetry;
+  if (status !== undefined || read !== undefined || !dispatchDeferred) {
+    throw new Error('deferred send exposed a legacy lifecycle state before explicit retry');
+  }
+  if (promptReceipts(text).length !== 0 || rpcEvent('dispatch_turn_request', turnId)) {
+    throw new Error('daemon dispatched before explicit retry');
+  }
+  return { group, turnId };
+};
+
+const verifyDeferredResend = async (result, { sessionId, marker, name, legacy, releasePage }) => {
+  const text = `WFHOLD ${marker}`;
+  const initMarker = `${marker}-initialize`;
+  const fault = path.join(dirs.control, 'initialize-fault');
+  try {
+    const { group, turnId } = await prepareDeferredResend(result, sessionId, text, name, releasePage);
+    if (legacy) {
+      // Keep the phone's document behind the live RPC path until we prove
+      // the old ACK alone cannot paint a check.
+      gates.holdSessionDocReads = true;
+      cutSessionRoomSockets();
+    } else {
+      await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
+    }
+    const retry = retryButton(group);
+    await retry.waitFor({ state: 'visible', timeout: 10000 });
+    await tapResendThreeTimes(page, retry, result);
+    if (!legacy) {
+      result.details.initializationBlocked = await waitForFault('initialize_blocked', initMarker, 'agent');
+    }
+    await waitUntil(() => rpcEvent('rpc_response_append', turnId), 5000, 'resend received a dispatch response');
+    const ack = rpcEvent('rpc_response_append', turnId);
+    if (parseJsonLine(ack?.snippet ?? '', '"result"')?.result?.accepted !== true) {
+      throw new Error('resend did not receive an accepted dispatch ACK');
+    }
+    result.cliAcceptedAt = ack.ts;
+    if (legacy) {
+      result.details.claimWhilePhoneSyncHeld = await waitForStoredTurn(
+        sessionId, turnId, (entry) => entry.status === 'processing'
+      );
+    } else {
+      result.details.beforeProcessing = await waitForStoredTurn(sessionId, turnId, () => true);
+      const before = result.details.beforeProcessing;
+      if (before.status === 'processing' || before.promptDelivery || promptReceipts(text).length !== 0) {
+        throw new Error('modern pre-processing hold already exposed execution evidence');
+      }
+    }
+    if (await readDeliveredTime(page) || await deliveredCheck(group).isVisible()) {
+      throw new Error('dispatch ACK lit the checkmark before the phone had execution evidence');
+    }
+    const ackShot = `${name}-ack-before-processing`;
+    await shot(page, ackShot);
+    result.evidence.push(`shots/${ackShot}.png`);
+
+    gates.holdSessionDocReads = false;
+    releaseHeldStreams();
+    await releaseControl(initMarker);
+    const { records: [receipt] } = await waitForPrompt(text);
+    await waitUntil(() => readDeliveredTime(page), 25000, 'resend delivery icon');
+    const deliveredAt = await readDeliveredTime(page);
+    result.uiDeliveredAt = iso(deliveredAt);
+    result.details.atFirstCheck = await page.evaluate(() => window.__wfDeliveredEntryState ?? null);
+    result.details.processing = await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === 'processing');
+    const expectedReceipt = legacy ? null : 'sent';
+    if (result.details.atFirstCheck?.id !== turnId ||
+        result.details.atFirstCheck.status !== 'processing' ||
+        result.details.atFirstCheck.promptDelivery !== expectedReceipt ||
+        (result.details.processing.promptDelivery ?? null) !== expectedReceipt || promptResponse(receipt)) {
+      throw new Error(`checkmark lacked the required processing evidence: ${JSON.stringify(result.details.atFirstCheck)}`);
+    }
+    if (!legacy && deliveredAt <= Date.parse(receipt.ts)) {
+      throw new Error('receipt-aware retry did not display delivery after agent receipt');
+    }
+    const processingShot = `${name}-delivered-while-processing`;
+    await shot(page, processingShot);
+    result.evidence.push(`shots/${processingShot}.png`);
+    await releaseControl(marker);
+    await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === 'handled');
+    result.details.serverTurn = await readBackUserTurn(sessionId, turnId, text);
+    if (await failureStatus(group).isVisible() || await retryButton(group).isVisible()) {
+      throw new Error('retry still offered resend after delivery');
+    }
+    verifySingleReceipt(result, text);
+    const doneShot = `${name}-delivered`;
+    await shot(page, doneShot);
+    result.evidence.push(`shots/${doneShot}.png`);
+  } finally {
+    gates.holdSessionDocReads = false;
+    releaseHeldStreams();
+    await releaseControl(initMarker);
+    await releaseControl(marker);
+    await fsp.rm(fault, { force: true });
+  }
+};
+
 await scenario('deferred-send-release-web-and-legacy-cli', async (result) => {
   const release = await buildReleaseWeb(root, dirs.runtime, logFile('release-web-build.log'));
   releaseWebDist = release.dist;
   result.details.webRevision = release.revision;
   result.details.cliRevision = LEGACY_CLI_REVISION;
   result.evidence = ['logs/release-web-build.log', 'agent/request.jsonl', 'logs/proxy-events.jsonl'];
-  await withLegacyDaemon(async (legacyChild) => {
+  await withLegacyDaemon(async () => {
     const sessionId = await seedSession(legacyAgentName, 'legacy-offline-retry', legacyTarget);
-    // Restore the session in a fresh CLI so startup can be held during retry.
-    // This gives the test a window with a real ACK and zero agent receipts.
-    await stopCli(legacyChild);
-    const restarted = await startCli(legacyTarget);
     const releasePage = await newPhonePage(releaseWebOrigin);
-    const marker = `${runId}-legacy-offline`;
-    const text = `WF legacy offline ${marker}`;
-    const fault = path.join(dirs.control, 'initialize-fault');
-    result.sentText = text;
     try {
+      await verifyDeferredResend(result, {
+        sessionId, marker: `${runId}-legacy-offline`, name: '102-legacy-retry', legacy: true, releasePage,
+      });
+    } finally {
+      await releasePage.context().close();
+    }
+  });
+});
+
+await scenario('deferred-send-current-cli', async (result) => {
+  result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl'];
+  const sessionId = await seedSession(agentNameRequest, 'current-offline-retry');
+  await restartCurrentCli();
+  await verifyDeferredResend(result, {
+    sessionId, marker: `${runId}-current-offline`, name: '103-current-retry', legacy: false,
+  });
+});
+
+await scenario('legacy-processing-after-interruption', async (result) => {
+  result.details.cliRevision = LEGACY_CLI_REVISION;
+  result.evidence = ['agent/request.jsonl', 'logs/cli.log', 'logs/proxy-events.jsonl'];
+  await withLegacyDaemon(async (legacyChild) => {
+    if (!releaseWebDist) throw new Error('release comparison build was not available');
+    const sessionId = await seedSession(legacyAgentName, 'legacy-processing-interruption', legacyTarget);
+    const marker = `${runId}-legacy-processing-interruption`;
+    const text = `WFHOLD ${marker}`;
+    const releasePage = await newPhonePage(releaseWebOrigin);
+    let restarted;
+    try {
+      const { turnId } = await prepareDeferredResend(result, sessionId, text, '104-legacy-processing-interruption', releasePage);
+      await tapResendThreeTimes(page, retryButton(turnGroup(page, turnId)), result);
+      const { records: [receipt] } = await waitForPrompt(text);
+      result.agentReceivedAt = receipt.ts;
+      result.receivedText = receipt.text;
+      await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === 'processing');
+      await waitDeliveredByText(page, text, 15000);
+      if (promptResponse(receipt) || promptReceipts(text).length !== 1) {
+        throw new Error('interruption was not poised during the first prompt');
+      }
+      result.details.stop = await stopCli(legacyChild, 'SIGKILL');
+      if (result.details.stop.signal !== 'SIGKILL' || promptResponse(receipt)) {
+        throw new Error('legacy daemon did not exit during the outstanding prompt');
+      }
+      const stopped = await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === 'processing');
+      result.details.whileStopped = { status: stopped.status, copies: promptReceipts(text).length };
+      restarted = await startCli(legacyTarget);
       await openSession(page, sessionId);
       await openSession(releasePage, sessionId, { origin: releaseWebOrigin });
-      await setPhoneOffline(page, true);
-      await armDeliveredTimer(page, text);
-      await sendMessage(page, text);
-      const turnId = await requireTurnId(page, text);
-      const group = turnGroup(page, turnId);
-      result.details.failureStatus = await requireFailureReason(page, turnId, /^没发出去\s*[·：:]?\s*连接不可用[。.]?$/);
-      if (promptReceipts(text).length !== 0 || await deliveredCheck(group).isVisible()) {
-        throw new Error('offline phone dispatched or acknowledged before reconnect');
+      await requireTurnId(page, text);
+      await requireTurnId(releasePage, text);
+      const row = await waitForStoredTurn(sessionId, turnId, () => true);
+      result.details.afterRestart = {
+        status: row.status ?? null,
+        promptDelivery: row.promptDelivery ?? null,
+        copies: promptReceipts(text).length,
+        newWebDelivered: await deliveredCheck(turnGroup(page, turnId)).isVisible(),
+        newWebRetry: await retryButton(turnGroup(page, turnId)).isVisible(),
+        releaseWebDelivered: await deliveredCheck(turnGroup(releasePage, turnId)).isVisible(),
+        sampledAt: iso(Date.now()),
+      };
+      if (result.details.afterRestart.newWebDelivered !== result.details.afterRestart.releaseWebDelivered) {
+        throw new Error('legacy interruption displayed differently from release web');
       }
-      await shot(page, '102-new-web-offline-failure');
-      // The offline browser can publish the failed row only after reconnect.
-      // Keep both tabs open and inspect the old build before clicking resend.
-      await setPhoneOffline(page, false);
-      if (await requireTurnId(releasePage, text) !== turnId) throw new Error('release web saw a different turn');
-      const oldGroup = turnGroup(releasePage, turnId);
-      await oldGroup.waitFor({ state: 'visible', timeout: 10000 });
-      await shot(releasePage, '102-release-web-before-retry');
-      result.details.beforeRetry = await waitForStoredTurn(sessionId, turnId, () => true);
-      const { status, read, dispatchDeferred } = result.details.beforeRetry;
-      if (status !== undefined || read !== undefined || !dispatchDeferred) {
-        throw new Error('deferred send exposed a legacy lifecycle state before explicit retry');
-      }
-      if (await deliveredCheck(oldGroup).isVisible() || promptReceipts(text).length !== 0 ||
-          rpcEvent('dispatch_turn_request', turnId)) {
-        throw new Error('release web showed a check or the legacy CLI dispatched before explicit retry');
-      }
-      await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker }));
-      const retry = retryButton(group);
-      await retry.waitFor({ state: 'visible', timeout: 10000 });
-      await tapResendThreeTimes(page, retry, result);
-      await waitForFault('initialize_blocked', marker, 'agent');
-      await waitUntil(() => rpcEvent('rpc_response_append', turnId), 5000, 'legacy resend received an ACK');
-      if (await readDeliveredTime(page) || promptReceipts(text).length !== 0) {
-        throw new Error('legacy ACK lit the new phone checkmark before the agent received the prompt');
-      }
-      await shot(page, '102-legacy-retry-before-agent-receipt');
-      await releaseControl(marker);
-      const { records: [receipt] } = await waitForPrompt(text);
-      await waitUntil(() => readDeliveredTime(page), 25000, 'legacy retry delivered icon');
-      const deliveredAt = await readDeliveredTime(page);
-      result.uiDeliveredAt = iso(deliveredAt);
-      if (deliveredAt < Date.parse(receipt.ts)) throw new Error('legacy retry checkmark preceded agent receipt');
-      await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === 'handled');
-      result.details.serverTurn = await readBackUserTurn(sessionId, turnId, text);
-      if (await failureStatus(group).isVisible() || await retryButton(group).isVisible()) {
-        throw new Error('legacy retry still offered resend after delivery');
-      }
-      verifySingleReceipt(result, text);
-      await shot(page, '102-new-web-legacy-retry-delivered');
-      result.evidence.push('shots/102-new-web-offline-failure.png', 'shots/102-release-web-before-retry.png',
-        'shots/102-legacy-retry-before-agent-receipt.png', 'shots/102-new-web-legacy-retry-delivered.png');
+      result.copies = result.details.afterRestart.copies;
+      await shot(page, '104-legacy-processing-after-restart');
+      await shot(releasePage, '104-release-web-processing-after-restart');
+      result.evidence.push('shots/104-legacy-processing-after-restart.png', 'shots/104-release-web-processing-after-restart.png');
     } finally {
       await releaseControl(marker);
-      await fsp.rm(fault, { force: true });
       await releasePage.context().close();
       if (isRunning(restarted)) await stopCli(restarted);
     }

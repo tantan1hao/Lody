@@ -2963,10 +2963,14 @@ const UserMessageRowView = ({
     message
   );
   const isUnconfirmed = message.promptDelivery === 'unconfirmed';
-  // For a deferred resend, old daemons can mark processing before writing ACP.
-  // Wait for the terminal history update unless the daemon provides a receipt.
-  const deferredTerminal =
-    message.status === 'handled' || message.status === 'failed' || message.status === 'canceled';
+  // Without ACP receipts, a deferred resend uses the daemon's durable claim.
+  // A dispatch RPC ACK alone can precede that claim.
+  const legacyDeferredReceipt =
+    !usesHandoffReceipt &&
+    (message.status === 'processing' ||
+      message.status === 'handled' ||
+      message.status === 'failed' ||
+      message.status === 'canceled');
   const legacyReceipt =
     !usesHandoffReceipt && (rpcAccepted || (message.status === 'seen' && !storedFailure));
   const isDelivered =
@@ -2974,7 +2978,7 @@ const UserMessageRowView = ({
     (message.promptDelivery !== undefined
       ? message.promptDelivery === 'sent'
       : message.dispatchDeferred
-        ? deferredTerminal
+        ? legacyDeferredReceipt
         : (message.status !== 'seen' && isSessionHistoryDelivered(message)) ||
           (message.status === 'pending_apply' && rpcAccepted) ||
           legacyReceipt);

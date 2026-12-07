@@ -20,5 +20,7 @@
 - A composer send blocked before dispatch sets `dispatchDeferred` without either
   legacy lifecycle field (`status` or `read`). Old readers leave it unconfirmed and
   old executors skip it in ordinary history scans. Explicit resend offers the same
-  turn via RPC. A legacy terminal history status remains delivered when no ACP
-  receipt field is available.
+  turn via RPC and sets the same marker for other retryable failures. Resends
+  require the agent receipt on receipt-capable daemons, or durable processing
+  or a terminal status on legacy daemons. Unmarked legacy terminal history
+  remains delivered when the ACP receipt field is absent.

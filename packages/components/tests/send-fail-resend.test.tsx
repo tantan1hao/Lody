@@ -4,8 +4,16 @@ import { act } from 'react';
 import { createStore, Provider } from 'jotai';
 import { createRoot } from 'react-dom/client';
 import { expect, it } from 'vitest';
-import type { SessionHistoryParsed, SessionId } from '@lody/shared';
+import {
+  CURRENT_MACHINE_PROTOCOL_CAPABILITIES,
+  getMachineRoomId,
+  getSessionRoomId,
+  type MachineId,
+  type SessionHistoryParsed,
+  type SessionId,
+} from '@lody/shared';
 
+import { machineMetaCacheAtom, sessionMetaCacheAtom } from '../src/atoms/doc-meta';
 import { rpcAcceptedTurnsAtom } from '../src/atoms/session-dispatch-delivery';
 import { MessageRowView } from '../src/components/ai-gui/view';
 import { initI18n } from '../src/i18n';
@@ -205,5 +213,60 @@ it('restores terminal delivery from history even when a stale timeout is present
   } finally {
     await act(async () => root.unmount());
     localStorage.removeItem(storageKey);
+  }
+});
+
+it('uses a legacy claim or a modern agent receipt for a resend, never an ACK alone', async () => {
+  await initI18n('en');
+  const sessionId = 'deferred-resend' as SessionId;
+  const machineId = 'resend-machine' as MachineId;
+  const message: SessionHistoryParsed = {
+    id: 'deferred-turn',
+    role: 'user',
+    items: [{ type: 'text', text: 'Deferred turn' }],
+    timestamp: '2026-12-07T08:00:00.000Z',
+    read: false,
+    dispatchDeferred: true,
+  };
+  const store = createStore();
+  store.set(sessionMetaCacheAtom, {
+    [getSessionRoomId(sessionId)]: {
+      id: sessionId, machineId, userId: 'fixture-owner', createdAt: message.timestamp,
+      cliType: 'builtin', agentType: 'codex',
+    },
+  });
+  store.set(rpcAcceptedTurnsAtom, new Set([`${sessionId}:${message.id}`]));
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const render = async (
+    receiptCapable: boolean,
+    status: SessionHistoryParsed['status'],
+    promptDelivery?: SessionHistoryParsed['promptDelivery']
+  ) => {
+    await act(async () => {
+      store.set(machineMetaCacheAtom, {
+        [getMachineRoomId(machineId)]: {
+          id: machineId, name: 'Resend machine', cliVersion: '0.0.0', os: 'darwin',
+          sessions: [sessionId],
+          protocolCapabilities: receiptCapable ? CURRENT_MACHINE_PROTOCOL_CAPABILITIES : {},
+        },
+      });
+      root.render(
+        <Provider store={store}>
+          <MessageRowView sessionId={sessionId} message={{ ...message, status, promptDelivery }} />
+        </Provider>
+      );
+    });
+    return container.querySelector('[title="Delivered"]');
+  };
+  try {
+    expect(await render(false, undefined)).toBeNull();
+    expect(await render(false, 'seen')).toBeNull();
+    expect(await render(false, 'processing')).not.toBeNull();
+    expect(await render(true, undefined)).toBeNull();
+    expect(await render(true, 'processing')).toBeNull();
+    expect(await render(true, 'processing', 'sent')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
   }
 });
