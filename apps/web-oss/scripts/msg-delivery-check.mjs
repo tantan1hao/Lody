@@ -2535,22 +2535,32 @@ const withMetaRepo = async (inspect) => {
 };
 
 const waitForPromptDeliveryCapability = async (sessionId) => {
-  await withMetaRepo(async (repo) => {
-    const deadline = Date.now() + 20000;
-    let last = null;
-    for (;;) {
-      const synced = await repo.sync({ scope: 'meta' });
-      if (!synced.ok) throw new Error('machine meta sync failed');
-      const sessionMeta = (await repo.getDocMeta(`session-${sessionId}`))?.meta;
-      const machineId = sessionMeta?.machineId;
-      last = machineId ? (await repo.getDocMeta(`machine-${machineId}`))?.meta ?? null : null;
-      if (last?.protocolCapabilities?.sessionPromptDelivery) return;
-      if (Date.now() > deadline) {
-        throw new Error(`upgraded executor did not advertise sessionPromptDelivery: ${JSON.stringify(last?.protocolCapabilities ?? null)}`);
-      }
-      await sleep(400);
+  const deadline = Date.now() + 20000;
+  let last = null;
+  let lastError = null;
+  // The upgraded process can refuse the first meta sync while it is still
+  // opening its streams room. A new repo each attempt avoids a poisoned client.
+  for (;;) {
+    try {
+      const machine = await withMetaRepo(async (repo) => {
+        const synced = await repo.sync({ scope: 'meta' });
+        if (!synced.ok) throw new Error('machine meta sync failed');
+        const sessionMeta = (await repo.getDocMeta(`session-${sessionId}`))?.meta;
+        const machineId = sessionMeta?.machineId;
+        return machineId ? (await repo.getDocMeta(`machine-${machineId}`))?.meta ?? null : null;
+      });
+      last = machine;
+      lastError = null;
+      if (machine?.protocolCapabilities?.sessionPromptDelivery) return;
+    } catch (error) {
+      lastError = error;
     }
-  });
+    if (Date.now() > deadline) {
+      const reason = lastError ? String(lastError.message ?? lastError) : JSON.stringify(last?.protocolCapabilities ?? null);
+      throw new Error(`upgraded executor did not advertise sessionPromptDelivery: ${reason}`);
+    }
+    await sleep(400);
+  }
 };
 
 let legacyInitRestartCopies = null;
