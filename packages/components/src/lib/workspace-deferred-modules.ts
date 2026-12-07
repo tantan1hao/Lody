@@ -44,7 +44,7 @@ export const loadChatLanding = deferred(() => import('@/components/chat/chat-lan
 export const loadMobileChatList = deferred(
   () => import('@/components/mobile/mobile-chat-list-entry')
 );
-export const loadMachineRpc = deferred(
+export const loadMachineRpc = deferred<typeof import('../providers/workspace-machine-rpc')>(
   () => import('../providers/workspace-machine-rpc'),
   (url) => import(/* @vite-ignore */ url)
 );
