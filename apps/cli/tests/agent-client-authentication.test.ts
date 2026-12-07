@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Stream } from '@agentclientprotocol/sdk';
 import type { ACPSessionId, SessionId } from '@lody/shared';
 import type { AuthMethod, InitializeResponse, NewSessionResponse } from '@agentclientprotocol/sdk';
 
@@ -70,6 +71,15 @@ function initializeResponse(): InitializeResponse {
   } as InitializeResponse;
 }
 
+const createTestStream = (): Stream => ({
+  readable: new ReadableStream({
+    start(controller) {
+      controller.close();
+    },
+  }),
+  writable: new WritableStream(),
+});
+
 describe('AgentClient Kimi authentication and resume', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -87,7 +97,7 @@ describe('AgentClient Kimi authentication and resume', () => {
     connectionMocks.newSession.mockRejectedValue(protocolError);
     const client = createClient();
 
-    const rejection = await client.startSession({} as never, '/tmp').catch((error) => error);
+    const rejection = await client.startSession(createTestStream(), '/tmp').catch((error) => error);
 
     expect(rejection).toBeInstanceOf(AcpAuthenticationRequiredError);
     expect(rejection).toMatchObject({
@@ -109,7 +119,11 @@ describe('AgentClient Kimi authentication and resume', () => {
   it('uses resumeSession instead of loadSession for builtin Kimi', async () => {
     const client = createClient();
 
-    const response = await client.startSession({} as never, '/tmp', 'existing-session' as never);
+    const response = await client.startSession(
+      createTestStream(),
+      '/tmp',
+      'existing-session' as never
+    );
 
     expect(connectionMocks.resumeSession).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'existing-session' })
@@ -121,7 +135,7 @@ describe('AgentClient Kimi authentication and resume', () => {
   it('keeps loadSession preference for other builtin agents', async () => {
     const client = createClient('claude');
 
-    await client.startSession({} as never, '/tmp', 'existing-session' as never);
+    await client.startSession(createTestStream(), '/tmp', 'existing-session' as never);
 
     expect(connectionMocks.loadSession).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'existing-session' })
@@ -132,7 +146,7 @@ describe('AgentClient Kimi authentication and resume', () => {
   it('lets builtin Grok use its local terminal runner', async () => {
     const client = createClient('grok');
 
-    await client.startSession({} as never, '/tmp');
+    await client.startSession(createTestStream(), '/tmp');
 
     expect(connectionMocks.initialize).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -157,7 +171,7 @@ describe('AgentClient Kimi authentication and resume', () => {
     } as unknown as NewSessionResponse);
     const client = createClient('grok');
 
-    const response = await client.startSession({} as never, '/tmp');
+    const response = await client.startSession(createTestStream(), '/tmp');
     expect(client.currentModel).toEqual({ modelId: 'grok-4.5', name: 'Grok 4.5' });
 
     await client.unstable_setSessionModel(
