@@ -35,8 +35,26 @@ Start the entry module and both WASM downloads after session validation. The
 WASM loaders consume the bytes already read by boot. JS and CSS use native
 loading. Startup must stay within budget with HTTP cache reuse disabled.
 On the authenticated mobile home route, start loading the board after session
-validation alongside the entry and WASM. The self-hosted platform provider
+validation alongside the entry and WASM. On narrow home routes the same gate
+activates native preloads for home modules, styles, and the bundled workspace
+icon. Keep these hints inert on entry recovery so the retry's module graph owns
+its URLs. The Web build checks the callable exports of the deferred workspace
+entries. Requests use Vite's normal module and stylesheet loader. On an
+on-demand download failure, the Retry button opens the same route in a fresh
+document. The retry import map and stylesheet URLs use the same recovery suffix
+so shared dependencies reload together. The map is fetched only on recovery
+and its build-time CSP hash authorizes its contents. Ship the map as a
+hashed `.txt` asset. The release smoke matches `.js` path prefixes in the
+HTML, so a `.json` path would be checked as a nonexistent script.
+The Web build
+drops Flock's debug name section before hashing the WASM asset.
+The self-hosted platform provider
 owns the workspace configuration fetch. The cold hosted browser check opens
 the workspace on an HTTPS origin with empty site storage, then opens a session.
 The slow-network fixture budgets HTTP requests and encoded response bytes up to
-the home task overview and rejects chunks for unopened features.
+the home task overview and rejects chunks for unopened features. Start
+the chat, RPC and document-mirror prefetch after the initial metadata sync and
+the painted home or an explicitly opened More view. Session Detail loads when
+selected. The comparison records an immediate tap into the main conversation
+on both revisions, a separate tap into the warmed chat list, prefetch transfers,
+and recovery from interrupted JS entries, shared dependencies and stylesheets.

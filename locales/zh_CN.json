@@ -375,6 +375,7 @@
   "chat.mobileHome.connectionBanner.loading": "连接中…",
   "connection.dataSaver": "网慢，已切省流",
   "chat.mobileHome.connectionBanner.offline": "离线",
+  "chat.mobileHome.connectionBanner.offlineHint": "已离线",
   "chat.mobileHome.connectionBanner.reconnecting": "正在重连…",
   "chat.mobileHome.connectionBanner.recovered": "已连接",
   "chat.mobileHome.connectionBanner.refreshing": "刷新中…",

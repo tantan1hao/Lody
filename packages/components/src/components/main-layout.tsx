@@ -1,18 +1,33 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
+import { bugReportDialogOpenAtom } from '@/atoms/bug-report';
 import { settingsDialogOpenAtom, tasksFeatureEnabledAtom } from '@/atoms/settings';
+import { taskQuickAddOpenAtom } from '@/atoms/tasks';
 import { useIsMobile } from '../hooks/use-mobile';
 import { useTaskIndexSync } from '../hooks/use-task-index';
 import { MobileWorkspaceLayout } from './mobile/mobile-workspace-layout';
-import { BugReportDialogContainer } from './bug-report/bug-report-dialog-container';
 import { JoinCommunityDialogContainer } from './settings/join-community-dialog-container';
 import { StuckConnectionBannerContainer } from './stuck-connection-banner';
-import { TaskQuickAddDialogContainer } from './tasks/task-quick-add-dialog-container';
-import { TaskStatusWatcher } from './tasks/task-status-watcher';
 export {
   getMobileMainLayoutContentClassName,
   getMobileMainLayoutRootClassName,
 } from './workspace-layout-utils';
+
+const BugReportDialogContainer = lazy(() =>
+  import('./bug-report/bug-report-dialog-container').then(({ BugReportDialogContainer }) => ({
+    default: BugReportDialogContainer,
+  }))
+);
+const TaskQuickAddDialogContainer = lazy(() =>
+  import('./tasks/task-quick-add-dialog-container').then(({ TaskQuickAddDialogContainer }) => ({
+    default: TaskQuickAddDialogContainer,
+  }))
+);
+const TaskStatusWatcher = lazy(() =>
+  import('./tasks/task-status-watcher').then(({ TaskStatusWatcher }) => ({
+    default: TaskStatusWatcher,
+  }))
+);
 
 const DesktopSettingsModal = lazy(() =>
   import('./settings/desktop-settings-modal').then((module) => ({
@@ -61,6 +76,16 @@ export function MainLayout({
   // watcher, no quick-add dialog listening for its open atom.
   const tasksEnabled = useAtomValue(tasksFeatureEnabledAtom);
   const settingsOpen = useAtomValue(settingsDialogOpenAtom);
+  const bugReportOpen = useAtomValue(bugReportDialogOpenAtom);
+  const quickAddOpen = useAtomValue(taskQuickAddOpenAtom);
+  const [bugReportOpened, setBugReportOpened] = useState(bugReportOpen);
+  const [quickAddOpened, setQuickAddOpened] = useState(quickAddOpen);
+  useEffect(() => {
+    if (bugReportOpen) setBugReportOpened(true);
+  }, [bugReportOpen]);
+  useEffect(() => {
+    if (quickAddOpen) setQuickAddOpened(true);
+  }, [quickAddOpen]);
 
   return (
     <WorkspaceRuntimeShell workspaceReady={workspaceReady}>
@@ -68,11 +93,17 @@ export function MainLayout({
       {tasksEnabled && workspaceReady ? (
         <>
           <TaskIndexSync />
-          <TaskStatusWatcher />
-          <TaskQuickAddDialogContainer />
+          <Suspense fallback={null}>
+            <TaskStatusWatcher />
+            {quickAddOpen || quickAddOpened ? <TaskQuickAddDialogContainer /> : null}
+          </Suspense>
         </>
       ) : null}
-      {workspaceReady ? <BugReportDialogContainer /> : null}
+      {workspaceReady && (bugReportOpen || bugReportOpened) ? (
+        <Suspense fallback={null}>
+          <BugReportDialogContainer />
+        </Suspense>
+      ) : null}
       <JoinCommunityDialogContainer />
       <StuckConnectionBannerContainer />
       {workspaceReady && settingsOpen ? (

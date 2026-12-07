@@ -374,6 +374,7 @@
   "chat.mobileHome.swipeActions.unpin": "Unpin",
   "chat.mobileHome.connectionBanner.loading": "Connecting…",
   "chat.mobileHome.connectionBanner.offline": "Offline",
+  "chat.mobileHome.connectionBanner.offlineHint": "Offline",
   "chat.mobileHome.connectionBanner.reconnecting": "Reconnecting…",
   "chat.mobileHome.connectionBanner.recovered": "Connected",
   "chat.mobileHome.connectionBanner.refreshing": "Refreshing…",

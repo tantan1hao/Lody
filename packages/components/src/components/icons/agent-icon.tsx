@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react';
 import { Bot, SquareTerminal } from 'lucide-react';
 import {
-  REGISTRY_ACP_AGENTS,
-  getBuiltinAgentByAgentType,
   resolveAgentBrandId,
   type AgentBrandId,
   type AgentConfigCliType,
@@ -17,21 +15,7 @@ import { MinimaxIcon } from './minimax-icon';
 import { OpenAIIcon } from './openai-icon';
 import { REGISTRY_AGENT_ICON_SVGS } from './registry-agent-icons';
 
-const registryNameMap = new Map(REGISTRY_ACP_AGENTS.map((a) => [a.id, a.name] as const));
-
-export function getAgentDisplayName(
-  cliType: AgentConfigCliType | null | undefined,
-  agentType: string | null | undefined
-): string | null {
-  if (!cliType || !agentType) return null;
-  if (cliType === 'builtin') {
-    return getBuiltinAgentByAgentType(agentType)?.displayName ?? agentType;
-  }
-  // Custom agentTypes are per-config uuid slugs; the config's `name` is the
-  // real display name, which callers with access to the config should prefer.
-  if (cliType === 'custom') return 'Custom Agent';
-  return registryNameMap.get(agentType) ?? agentType;
-}
+export { getAgentDisplayName } from '@/lib/agent-display-name';
 
 type BrandIconComponent = (props: { className?: string }) => ReactNode;
 
