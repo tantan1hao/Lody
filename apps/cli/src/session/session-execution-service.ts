@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { SessionPromptJournal } from './session-prompt-journal';
 import { AgentStdinClosedBeforeWrite } from '@/utils/stream';
+import type { SessionRpcTurnOffer } from './session-dispatch-watcher';
 import {
   type ACPSessionId,
   type AgentConfigId,
@@ -417,6 +418,7 @@ export type SessionExecutionServiceDeps = {
     userTurnId?: string,
     gateContext?: {
       dispatchSource?: SessionDispatchSource;
+      rpcUserTurn?: SessionRpcTurnOffer;
       sessionDoc: SessionDocument;
       deferACPUpdateTarget?: boolean;
     }
@@ -1282,6 +1284,7 @@ export class SessionExecutionService {
         }
         const nextTurnId = this.deps.beginConversationTurn(options.sessionId, options.userTurnId, {
           dispatchSource: 'rpc',
+          rpcUserTurn: options,
           sessionDoc,
         });
         try {
@@ -3627,8 +3630,8 @@ export class SessionExecutionService {
             });
             // A one-shot sync can finish before the Web client's current turn
             // reaches Streams. For RPC turns, wait for that causally-later
-            // history entry; once it is local, the preceding conversation is
-            // local too. Non-RPC turns have an already-open gate.
+            // history entry or recover it from the RPC payload. Non-RPC turns
+            // already have their user row.
             yield* self.tryPromise(() => self.deps.awaitTurnHistoryGate(sessionId));
             // An earlier turn can fail before ACP owns its prompt (for example
             // while its process is starting), or a newly selected provider can

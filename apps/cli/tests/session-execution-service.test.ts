@@ -279,16 +279,18 @@ describe('SessionExecutionService', () => {
       }
     ).turnRuntimeBySession.set(sessionId, runtime);
 
-    await expect(
-      service.steerSession({
-        sessionId,
-        expectedTurnId: 'assistant:user-1',
-        userTurnId: 'user-2',
-        userId: 'user-1',
-        timestamp: '2026-07-11T00:00:00.000Z',
-        inputConfig: { prompt: 'change direction' },
-      })
-    ).resolves.toMatchObject({ applied: true, disposition: 'applied' });
+    const steerTurn = {
+      sessionId,
+      expectedTurnId: 'assistant:user-1',
+      userTurnId: 'user-2',
+      userId: 'user-1',
+      timestamp: '2026-07-11T00:00:00.000Z',
+      inputConfig: { prompt: 'change direction' },
+    };
+    await expect(service.steerSession(steerTurn)).resolves.toMatchObject({
+      applied: true,
+      disposition: 'applied',
+    });
 
     expect(deps.turnFinalization.finalizeACPState).toHaveBeenCalledWith(
       sessionId,
@@ -296,6 +298,7 @@ describe('SessionExecutionService', () => {
     );
     expect(deps.beginConversationTurn).toHaveBeenCalledWith(sessionId, 'user-2', {
       dispatchSource: 'rpc',
+      rpcUserTurn: steerTurn,
       sessionDoc,
     });
     expect(steerPrompt).toHaveBeenCalledWith('acp-steer', [{ type: 'text', text: 'hello' }]);

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
-import { gzipSync } from 'node:zlib';
+import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
@@ -352,14 +352,38 @@ function webBootAssets(): Plugin {
             `'wasm-unsafe-eval' 'sha256-${hash}' 'sha256-${importMapHash}' 'sha256-${recoveryHash}'`
           )
       );
+      const compressedAssets = Object.keys(bundle)
+        .filter((name) => /^assets\/.*\.(?:js|css|wasm)$/.test(name))
+        .map((name) => resolve(directory, name));
       await Promise.all(
-        Object.entries(bundle)
-          .filter(([name]) => /^assets\/.*\.(?:js|css|wasm)$/.test(name))
-          .map(async ([name]) => {
-            const path = resolve(directory, name);
-            await writeFile(`${path}.gz`, gzipSync(await readFile(path), { level: 9 }));
-          })
+        compressedAssets.map(async (path) => {
+          await writeFile(`${path}.gz`, gzipSync(await readFile(path), { level: 9 }));
+        })
       );
+
+      // Bound the peak memory of quality 11 and time only the added build work.
+      const started = performance.now();
+      for (const path of [resolve(directory, recoveryName), ...compressedAssets]) {
+        const bytes = await readFile(path);
+        await writeFile(
+          `${path}.br`,
+          brotliCompressSync(bytes, {
+            params: {
+              [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_GENERIC,
+              [zlib.BROTLI_PARAM_QUALITY]: 11,
+              [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.length,
+            },
+          })
+        );
+      }
+      const buildExtra = (performance.now() - started) / 1000;
+      this.info(`Brotli sidecars: ${buildExtra.toFixed(2)} s`);
+      if (process.env.FLOW_SCRATCH) {
+        await writeFile(
+          resolve(process.env.FLOW_SCRATCH, 'web-brotli-build.json'),
+          JSON.stringify({ ...buildInfo, build_extra_s: buildExtra })
+        );
+      }
     },
   };
 }

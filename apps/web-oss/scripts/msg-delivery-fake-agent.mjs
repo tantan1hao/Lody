@@ -9,7 +9,7 @@
 // channel: `request` (a separate _lody/session/steer request, Codex style) or
 // `prompt` (a session/prompt carrying a steer marker in _meta, Claude style,
 // declared exactly like the real Claude extension does).
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -35,7 +35,7 @@ const textChunk = (sessionId, text) =>
   });
 
 const record = (entry) =>
-  appendFileSync(logPath, JSON.stringify({ ts: new Date().toISOString(), channel, pid: process.pid, ...entry }) + '\n');
+  appendFileSync(logPath, JSON.stringify({ ts: new Date().toISOString(), channel, ...entry }) + '\n');
 const promptText = (params) =>
   (params?.prompt ?? []).filter((item) => item?.type === 'text').map((item) => item.text).join('\n');
 const markerOf = (text, prefix) => {
@@ -55,28 +55,22 @@ const adoptSession = (sessionId) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitForRelease = async (tag) => {
-  await waitFor(() => existsSync(join(controlDir, `release-${tag}`)));
+  for (;;) {
+    if (existsSync(join(controlDir, `release-${tag}`))) return;
+    await sleep(100);
+  }
 };
 const waitFor = async (predicate) => {
-  const deadline = Date.now() + 2 * 60 * 1000;
-  while (Date.now() < deadline) {
+  for (;;) {
     if (predicate()) return;
     await sleep(100);
   }
-  throw new Error('Synthetic ACP control timed out');
-};
-const replyPrompt = (sessionId, session, id, response) => {
-  const text = session.outstanding.get(id);
-  // Record before writing the reply. A snapshot taken before a crash can
-  // prove no prompt response had been sent at the moment the CLI was killed.
-  record({ event: 'session/prompt_response', sessionId, id, requestText: text, ...response });
-  session.outstanding.delete(id);
-  send({ id, ...response });
 };
 
 const finishTurn = (sessionId, session, id, text) => {
   textChunk(sessionId, `Completed ${text}`);
-  replyPrompt(sessionId, session, id, { result: { stopReason: 'end_turn' } });
+  session.outstanding.delete(id);
+  reply(id, { stopReason: 'end_turn' });
 };
 
 const handlePrompt = async (id, params) => {
@@ -84,7 +78,12 @@ const handlePrompt = async (id, params) => {
   const session = adoptSession(sessionId);
   const text = promptText(params);
   const steerId = steerIdOf(params);
-  record({ event: 'session/prompt', sessionId, id, text, prevPending: session.outstanding.size > 0, steerId });
+  record({ event: 'session/prompt', sessionId, text, prevPending: session.outstanding.size > 0, steerId,
+    ...(process.env.WF_GATE_ATTACHMENT_PROOF === '1' ? {
+      images: params.prompt.filter((block) => block.type === 'image').map((block) => block.data),
+      resources: params.prompt.filter((block) => block.type === 'resource_link').map((block) => block.uri),
+    } : {}),
+  });
   session.outstanding.set(id, text);
 
   if (steerId) {
@@ -99,15 +98,8 @@ const handlePrompt = async (id, params) => {
     record({ event: 'steer_applied', sessionId, steerId });
     await waitFor(() => session.outstanding.size <= 1);
     textChunk(sessionId, `Completed ${text}`);
-    replyPrompt(sessionId, session, id, { result: { stopReason: 'end_turn' } });
-    return;
-  }
-
-  const failureTag = markerOf(text, 'WFPOSTFAIL');
-  if (failureTag) {
-    textChunk(sessionId, `Started ${text}`);
-    await waitForRelease(failureTag);
-    replyPrompt(sessionId, session, id, { error: { code: -32603, message: 'Fixture failed after receiving the prompt' } });
+    reply(id, { stopReason: 'end_turn' });
+    session.outstanding.delete(id);
     return;
   }
 
@@ -120,13 +112,19 @@ const handlePrompt = async (id, params) => {
       kind: 'execute',
       status: 'in_progress',
     });
+    if (holdTag === 'turn-gate-a') textChunk(sessionId, `Completed ${text}`);
     await waitForRelease(holdTag);
     notifySessionUpdate(sessionId, {
       sessionUpdate: 'tool_call_update',
       toolCallId: `hold-${holdTag}`,
       status: 'completed',
     });
-    finishTurn(sessionId, session, id, text);
+    if (holdTag === 'turn-gate-a') {
+      session.outstanding.delete(id);
+      reply(id, { stopReason: 'end_turn' });
+    } else {
+      finishTurn(sessionId, session, id, text);
+    }
     return;
   }
 
@@ -142,7 +140,8 @@ const handlePrompt = async (id, params) => {
       record({ event: 'agent_message_chunk', sessionId, text: segment, index });
       await sleep(650);
     }
-    replyPrompt(sessionId, session, id, { result: { stopReason: 'end_turn' } });
+    session.outstanding.delete(id);
+    reply(id, { stopReason: 'end_turn' });
     return;
   }
 
@@ -166,36 +165,12 @@ lines.on('line', (line) => {
   }
   const { id, method, params } = message;
   if (method === 'initialize') {
-    void (async () => {
-      if (channel === 'request') {
-        const startupFaultPath = join(controlDir, 'initialize-fault');
-        if (existsSync(startupFaultPath)) {
-          const { kind, marker } = JSON.parse(readFileSync(startupFaultPath, 'utf8'));
-          if (kind === 'fail') {
-            record({ event: 'initialize_failed', marker });
-            send({ id, error: { code: -32603, message: 'Fixture rejected ACP initialize' } });
-            return;
-          }
-          if (kind === 'hold') {
-            record({ event: 'initialize_blocked', marker });
-            await waitForRelease(marker);
-          }
-        }
-      }
-      // The check script drops a "slow-init" control file to stretch the
-      // executor-accepted -> prompt-written window (cold start) so the honest
-      // intermediate bubble state is observable.
-      if (existsSync(join(controlDir, 'slow-init'))) {
-        record({ event: 'slow_initialize_wait', ms: 1500 });
-        await sleep(1500);
-      }
-      reply(id, {
-        protocolVersion: 1,
-        agentCapabilities: { loadSession: true, _meta: steeringMeta },
-        agentInfo: { name: `wf-msg-delivery-${channel}`, version: '1.0.0' },
-        authMethods: [],
-      });
-    })();
+    reply(id, {
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: true, _meta: steeringMeta },
+      agentInfo: { name: `wf-msg-delivery-${channel}`, version: '1.0.0' },
+      authMethods: [],
+    });
   } else if (method === 'session/new') {
     const sessionId = randomUUID();
     adoptSession(sessionId);
@@ -225,11 +200,4 @@ lines.on('line', (line) => {
     send({ id, error: { code: -32601, message: `Unsupported synthetic agent method: ${method}` } });
   }
 });
-lines.on('close', () => {
-  for (const [sessionId, session] of sessions) {
-    for (const [id, text] of session.outstanding) {
-      record({ event: 'session/prompt_disconnected', sessionId, id, requestText: text });
-    }
-  }
-  process.exit(0);
-});
+lines.on('close', () => process.exit(0));

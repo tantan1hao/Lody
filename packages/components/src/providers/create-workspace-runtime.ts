@@ -3878,7 +3878,7 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
 
     // Open persisted doc immediately - this reads from local IndexedDB
     // and does NOT require transport/workspaceId
-    const { Mirror, sessionDocSchema } = await loadDocumentMirrors();
+    const { Mirror, readSessionHistory, sessionDocSchema } = await loadDocumentMirrors();
     const persistedDoc = await repo.openPersistedDoc(roomId);
 
     const mirror = new Mirror({
@@ -3890,6 +3890,17 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       initialState: { session: { id: sessionId }, history: [] },
       debug: false,
     });
+
+    type Snapshot = ReturnType<typeof mirror.getState>;
+    let lastSnapshot: Snapshot | undefined;
+    let visibleSnapshot: Snapshot | undefined;
+    const readVisibleState = (state: Snapshot): Snapshot => {
+      if (state === lastSnapshot && visibleSnapshot) return visibleSnapshot;
+      const history = readSessionHistory(state.history);
+      lastSnapshot = state;
+      visibleSnapshot = history === state.history ? state : { ...state, history };
+      return visibleSnapshot;
+    };
 
     const readHistory = () => {
       const { history } = mirror.getState();
@@ -4027,11 +4038,11 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         syncTracker.subscribeSyncState((state) => {
           listener(syncLeaseCount > 0 || roomSub || syncJoinPromise ? state : 'idle');
         }),
-      getState: () => mirror.getState(),
+      getState: () => readVisibleState(mirror.getState()),
       setState: (updater) => {
         mirror.setState(updater as never);
       },
-      subscribe: (listener) => mirror.subscribe(listener),
+      subscribe: (listener) => mirror.subscribe((state) => listener(readVisibleState(state))),
       dispose: () => {
         disposed = true;
         observedSessionHistories.delete(roomId);

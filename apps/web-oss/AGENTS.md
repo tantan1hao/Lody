@@ -17,8 +17,10 @@ because Vite module tags use `crossorigin`. Without it, iOS Safari reports
 iOS Safari often drops `Set-Cookie` from `fetch('/session')`. The login page
 must also persist `X-Lody-Session` via `document.cookie` before navigating.
 
-Deploy the Vite-generated `.gz` sidecars with their hashed JS/CSS/wasm originals
-and keep `gzip_static on`. Avoid on-the-fly gzip for wasm.
+The Web build writes gzip and Brotli sidecars beside the same originals.
+Deploy the sidecars with the originals. Serve them via Accept-Encoding
+negotiation at the original URLs, keeping `gzip_static on` for fallback.
+Avoid on-the-fly gzip for wasm and keep sidecars out of resource manifests.
 The tiny boot module is inlined with its CSP hash so it can report failures
 before any application module downloads. Feed both `/` and `/login` the built
 HTML and expose `/session/status` through the same session gate as the Streams API.

@@ -43,6 +43,7 @@ function observeTransfers(cdp) {
     const transfer = transfers.get(requestId);
     if (!transfer) return;
     transfer.status = response.status;
+    transfer.mimeType = response.mimeType;
     transfer.encoding = Object.entries(response.headers).find(
       ([name]) => name.toLowerCase() === 'content-encoding'
     )?.[1];
@@ -74,9 +75,10 @@ function observeTransfers(cdp) {
     const since = documentRequest.timestamp + sinceWallMs / 1000 - documentRequest.wallTime;
     return [...redirected, ...transfers.values()]
       .filter((transfer) => transfer.timestamp >= since && transfer.timestamp <= cutoff)
-      .map(({ path, status, encoding, error, timestamp, chunks, finished }) => ({
+      .map(({ path, status, mimeType, encoding, error, timestamp, chunks, finished }) => ({
         path,
         status,
+        mimeType,
         encoding,
         error,
         startMs: Math.round((timestamp - documentRequest.timestamp) * 1000),
@@ -177,8 +179,16 @@ async function measure(url) {
     const cdp = await context.newCDPSession(page);
     const transfersAt = observeTransfers(cdp);
     const pageErrors = [];
+    const directSidecarRequests = [];
     page.on('pageerror', (error) => pageErrors.push(error.name));
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.endsWith('.br')) directSidecarRequests.push(pathname);
+    });
     await cdp.send('Network.enable');
+    if (process.env.LODY_COLD_START_GZIP_ONLY === '1') {
+      await cdp.send('Network.setAcceptedEncodings', { encodings: ['gzip'] });
+    }
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     if (localOnly) {
       await cdp.send('Network.setBlockedURLs', {
@@ -268,6 +278,9 @@ async function measure(url) {
         : undefined;
     const screenshot = process.env.LODY_COLD_START_SCREENSHOT;
     if (screenshot) await page.screenshot({ path: screenshot, timeout: 5000 });
+    const aria = process.env.LODY_COLD_START_ARIA === '1'
+      ? await page.locator('.mobile-home-shell').ariaSnapshot({ timeout: 5000 })
+      : undefined;
     const firstTap =
       process.env.LODY_COLD_START_FIRST_TAP === '1'
         ? await measureFirstTap(page, transfersAt, firstScreen.wallMs)
@@ -290,6 +303,8 @@ async function measure(url) {
       detail: firstScreen?.detail,
       navigationError,
       pageErrors,
+      directSidecarRequests,
+      aria,
       transfers,
       firstTap,
       immediateTap,

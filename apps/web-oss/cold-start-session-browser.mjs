@@ -38,7 +38,7 @@ export const runningFixture = {
   turnId: 'cold-start-running-turn',
 };
 
-async function startFixture({ dist, board }) {
+async function startFixture({ dist, board, assetEncoding }) {
   const base = process.env.WF_PORT_BASE;
   const child = spawn('bash', ['scripts/dev-mobile-full.sh'], {
     cwd: root,
@@ -48,6 +48,7 @@ async function startFixture({ dist, board }) {
       LODY_BOARD_JSON: board,
       LODY_DEV_ATTACH_CLIENT: '1',
       LODY_DEV_DIST_DIR: resolve(dist),
+      LODY_DEV_ASSET_ENCODING: assetEncoding ?? '',
       LODY_DEV_LORO_BIN: join(root, 'packages/loro-streams-rpc/node_modules/.bin/loro'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -195,14 +196,17 @@ function getSessionStreamId(url) {
   return /^\/ds\/lody\/([^/]+:s:[^/]+)(?:\/|$)/.exec(path)?.[1];
 }
 
-export async function withColdStartFixture({ dist, running = false, files = false }, drive) {
+export async function withColdStartFixture(
+  { dist, running = false, files = false, assetEncoding },
+  drive
+) {
   const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
   try {
     // A null board disables the dev entry's local fallback session. The rows
     // observed by the browser must come through the real meta stream.
     const board = join(dir, 'board.json');
     await writeFile(board, 'null');
-    const fixture = await startFixture({ dist, board });
+    const fixture = await startFixture({ dist, board, assetEncoding });
     try {
       await seedStreams(fixture.origin, running, files);
       return await drive(fixture.origin);
@@ -360,8 +364,10 @@ export async function measureColdStartFixture({
   screenshot,
   firstTap = false,
   immediateTap = false,
+  assetEncoding,
+  gzipOnly = false,
 }) {
-  return withColdStartFixture({ dist }, async (origin) => {
+  return withColdStartFixture({ dist, assetEncoding }, async (origin) => {
     const child = spawn(
       process.execPath,
       [fileURLToPath(new URL('./scripts/cold-start-check.mjs', import.meta.url)), origin],
@@ -373,6 +379,8 @@ export async function measureColdStartFixture({
           LODY_COLD_START_SCREENSHOT: screenshot ?? '',
           LODY_COLD_START_FIRST_TAP: firstTap ? '1' : '',
           LODY_COLD_START_IMMEDIATE_TAP: immediateTap ? '1' : '',
+          LODY_COLD_START_GZIP_ONLY: gzipOnly ? '1' : '',
+          LODY_COLD_START_ARIA: screenshot && assetEncoding ? '1' : '',
         },
         stdio: ['ignore', 'pipe', 'inherit'],
         timeout: 60_000,
