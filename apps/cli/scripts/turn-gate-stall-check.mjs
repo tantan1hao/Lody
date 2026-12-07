@@ -840,8 +840,20 @@ async function run() {
       JSON.parse(JSON.stringify(steered.b.entry.inputConfig))
     );
     for (const [i, originalItem] of [image, attachment].entries()) {
+      const item = bRow.items[i + 1];
+      // A 60s hold is long enough for the existing local-file relay to finish.
+      // That rewrite changes fileId, transport, and machineId on purpose.
+      const relayed =
+        originalItem.type === 'file' && item?.transport === 'r2' && item.fileId !== originalItem.fileId;
+      if (relayed) {
+        for (const key of ['type', 'fileName', 'mimeType', 'textPreview', 'sizeBytes', 'sha256', 'uploadedAt']) {
+          assert.deepEqual(item[key], originalItem[key], key);
+        }
+        assert.equal(item.machineId ?? undefined, undefined);
+        continue;
+      }
       for (const [key, value] of Object.entries(originalItem)) {
-        assert.deepEqual(bRow.items[i + 1][key], value);
+        assert.deepEqual(item[key], value, key);
       }
     }
     const prompt = receipt(steered.b);
