@@ -2378,31 +2378,32 @@ export class SessionDispatchWatcher {
     meta: SessionMeta,
     lifecycleGeneration?: number,
     startupBacklog = false
-  ): Promise<SessionHistoryInput | null> {
+  ): Promise<{ turn: SessionHistoryInput | null; arrivedBySync: boolean }> {
     const isActive = () => this.isLifecycleActive(lifecycleGeneration);
     // Phase 1: check immediately with whatever data we have locally
     // (history → queue → RPC stash).
     const turn = await this.checkHistoryAndQueue(sessionDoc, meta, isActive);
     if (!isActive()) {
-      return null;
+      return { turn: null, arrivedBySync: false };
     }
     if (turn) {
-      return turn;
+      return { turn, arrivedBySync: false };
     }
 
     if (startupBacklog && this.hasPendingUserTurnSignal(meta)) {
       await this.sealStaleBacklogMarker(sessionDoc, meta);
     }
     if (this.hasPendingUserTurnSignal(meta)) {
-      return await this.waitForPendingUserTurnHistorySync(
+      const synced = await this.waitForPendingUserTurnHistorySync(
         sessionId,
         sessionDoc,
         meta,
         lifecycleGeneration
       );
+      return { turn: synced, arrivedBySync: synced != null };
     }
 
-    return null;
+    return { turn: null, arrivedBySync: false };
   }
 
   private hasPendingUserTurnSignal(meta: SessionMeta): boolean {
@@ -2755,16 +2756,22 @@ export class SessionDispatchWatcher {
       if (!this.isLifecycleActive(lifecycleGeneration)) {
         return null;
       }
-      const nextUserTurn = await this.findOrAwaitDispatchableTurn(
+      const found = await this.findOrAwaitDispatchableTurn(
         sessionId,
         sessionDoc,
         cursor,
         lifecycleGeneration,
         startupBacklog
       );
+      const nextUserTurn = found.turn;
+      // A slow page clock does not advance the client's flock HLC, so a send
+      // after this process can still carry a pointer clock from before start.
+      // That row is absent on the first local read and syncs in. A row already
+      // stored locally, with a pointer written before start, was already lying there.
       const startupLook =
         startupBacklog ||
         (nextUserTurn != null &&
+          !found.arrivedBySync &&
           pointerWrittenBeforeProcess(
             this.pointerWrittenAtMs(sessionId, nextUserTurn.id),
             this.processStartedAtMs

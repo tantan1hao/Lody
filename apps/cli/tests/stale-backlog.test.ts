@@ -140,6 +140,11 @@ type FixtureOptions = {
    * This is the machine clock of the write, not the phone's message timestamp.
    */
   pointerWrittenAtMs?: number;
+  /**
+   * Insert this row from the history-sync wait, after the first local read
+   * has already missed it. Models a send whose payload arrives after startup.
+   */
+  deliverOnHistorySync?: SessionHistoryInput;
 };
 
 const createFixture = (options: FixtureOptions) => {
@@ -190,7 +195,13 @@ const createFixture = (options: FixtureOptions) => {
     updateHistory,
     setStatus: vi.fn(async () => {}),
     waitForRemoteSync: vi.fn(async () => {}),
-    waitUntilSynced: vi.fn(async () => true),
+    waitUntilSynced: vi.fn(async () => {
+      const late = options.deliverOnHistorySync;
+      if (late && !history.some((entry) => entry.id === late.id)) {
+        history.push(late);
+      }
+      return true;
+    }),
     ensureDocRoomJoined: vi.fn(async () => {}),
     getDocRoomStatus: vi.fn(() => 'joined' as const),
     onDocRoomStatusChange: vi.fn(() => vi.fn()),
@@ -564,6 +575,34 @@ describe('stale backlog on the first look after startup', () => {
       promptDelivery: 'not-sent',
     });
     expect(userRows(history)).toHaveLength(1);
+  });
+
+  it('runs a slow-clock send that syncs in after the scan even when the pointer clock predates this process', async () => {
+    const clock = { now: Date.parse('2026-12-08T12:00:00.000Z') };
+    const turnId = 'turn-sync-after-start';
+    const pending = turn({
+      id: turnId,
+      text: 'slow clock, just sent',
+      timestamp: iso(clock.now - 45 * MINUTE),
+      status: 'pending',
+      read: false,
+    });
+    const fixture = createFixture({
+      clock,
+      history: [],
+      pointerWrittenAtMs: clock.now - 5_000,
+      deliverOnHistorySync: pending,
+    });
+
+    await fixture.watcher.start();
+    await fixture.bootstrap;
+    expect(fixture.dispatchCount()).toBe(0);
+
+    fixture.meta.latestUserMsgId = turnId;
+    await fixture.watcher.enqueueSessionCheck(fixture.sessionId);
+    await vi.waitFor(() => expect(fixture.dispatchCount()).toBe(1), { timeout: 3_000 });
+    expect(failureNotices(fixture.readHistory())).toHaveLength(0);
+    expect(userRows(fixture.readHistory())).toHaveLength(1);
   });
 
   it('runs a slow-clock message checked after the scan when the pointer was written after this process started', async () => {
