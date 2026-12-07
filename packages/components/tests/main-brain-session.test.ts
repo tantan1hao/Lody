@@ -1,6 +1,18 @@
+import { createStore } from 'jotai';
+import { getSessionRoomId } from '@lody/shared';
 import { describe, expect, it } from 'vitest';
-import type { AgentConfigId, AgentConfigMeta, MachineId, SessionId, SessionMeta } from '@lody/shared';
+import type {
+  AgentConfigId,
+  AgentConfigMeta,
+  MachineId,
+  SessionId,
+  SessionMeta,
+} from '@lody/shared';
 
+import { sessionMetaCacheAtom } from '../src/atoms/doc-meta';
+import { mainBrainSessionIdAtom } from '../src/atoms/sidebar-state';
+import { resolvedMainBrainSessionAtom } from '../src/hooks/use-main-brain-session';
+import { LOCAL_FULL_MAIN_BRAIN_ID } from '../src/lib/local-full-board';
 import {
   MAIN_BRAIN_ARCHIVE_PREFIX,
   MAIN_BRAIN_DEFAULT_ROOT_PATH,
@@ -43,6 +55,22 @@ function makeAgentConfig(overrides: Partial<AgentConfigMeta> = {}): AgentConfigM
 }
 
 describe('main-brain-session helpers', () => {
+  it('switches to a real main brain when metadata arrives after the board preview', () => {
+    const store = createStore();
+    const preview = makeSession({
+      id: LOCAL_FULL_MAIN_BRAIN_ID,
+      title: MAIN_BRAIN_TITLE,
+      lastMessageAt: 999,
+    });
+    const real = makeSession({ title: MAIN_BRAIN_TITLE, lastMessageAt: 100 });
+    const previewRoom = getSessionRoomId(preview.id);
+    store.set(sessionMetaCacheAtom, { [previewRoom]: preview });
+    store.set(mainBrainSessionIdAtom, preview.id);
+    expect(store.get(resolvedMainBrainSessionAtom)?.id).toBe(preview.id);
+    store.set(sessionMetaCacheAtom, { [previewRoom]: preview, [getSessionRoomId(real.id)]: real });
+    expect(store.get(resolvedMainBrainSessionAtom)?.id).toBe(real.id);
+  });
+
   it('prefers unarchived root savedSessionId when resolving main brain session', () => {
     const saved = makeSession({
       id: 'saved-id' as SessionId,
@@ -92,17 +120,11 @@ describe('main-brain-session helpers', () => {
 
   it('identifies active root main brain sessions cleanly', () => {
     expect(
-      isMainBrainSession(
-        makeSession({ id: 's-1' as SessionId, title: '随便改的名' }),
-        's-1'
-      )
+      isMainBrainSession(makeSession({ id: 's-1' as SessionId, title: '随便改的名' }), 's-1')
     ).toBe(true);
-    expect(
-      isMainBrainSession(
-        makeSession({ id: 's-2' as SessionId, title: ' 主脑 ' }),
-        null
-      )
-    ).toBe(true);
+    expect(isMainBrainSession(makeSession({ id: 's-2' as SessionId, title: ' 主脑 ' }), null)).toBe(
+      true
+    );
     expect(
       isMainBrainSession(
         makeSession({ id: 's-1' as SessionId, title: MAIN_BRAIN_TITLE, isArchived: true }),
@@ -169,9 +191,9 @@ describe('main-brain-session helpers', () => {
     ).toBe('macpro-codex');
 
     // When running locally on Mac mini itself, still select Mac mini Claude
-    expect(
-      selectMainBrainAgentConfig([miniCodex, miniClaude], miniMachine)?.id
-    ).toBe('mini-claude');
+    expect(selectMainBrainAgentConfig([miniCodex, miniClaude], miniMachine)?.id).toBe(
+      'mini-claude'
+    );
 
     expect(selectMainBrainAgentConfig([], macproMachine)).toBeNull();
   });

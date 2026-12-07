@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -160,6 +161,7 @@ function comesBefore(first: Node, second: Node) {
 for (const view of ['desktop', 'mobile'] as const) {
   it(`puts a four-day-old ledger below every project and reveals it on request (${view})`, async () => {
     await render(view);
+    await openJiangongBrainTab(container);
     const toggle = button('主脑台账 4 天没更新');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     comesBefore(project('心里'), toggle);
@@ -170,6 +172,7 @@ for (const view of ['desktop', 'mobile'] as const) {
 
   it(`shows the fresh ledger first and moves old completed brain cards into the archive (${view})`, async () => {
     await render(view, true);
+    await openJiangongBrainTab(container);
     const lane = container.querySelector('[data-brain-lane]')!;
     expect(lane.textContent).toContain('主脑待定事项');
     comesBefore(lane, project('Lody'));
@@ -180,6 +183,7 @@ for (const view of ['desktop', 'mobile'] as const) {
 
   it(`puts active projects before collapsed paused and archive-only projects (${view})`, async () => {
     await render(view);
+    await openJiangongBrainTab(container);
     const active = project('Lody');
     for (const name of ['Recent history', '心里', '投顾']) {
       const folded = project(name);
@@ -192,6 +196,7 @@ for (const view of ['desktop', 'mobile'] as const) {
 
   it(`counts only unresolved attention when the ledger is stale (${view})`, async () => {
     await render(view);
+    await openJiangongBrainTab(container);
     attentionOverview(1);
     await click(button('主脑台账 4 天没更新'));
     attentionOverview(1);
@@ -199,6 +204,7 @@ for (const view of ['desktop', 'mobile'] as const) {
 
   it(`filters to fresh brain decisions only after archiving, leaving old wf cards in project rows (${view})`, async () => {
     await render(view, true);
+    await openJiangongBrainTab(container);
     await click(button('归档已结束'));
     await click(attentionOverview(1));
     expect(container.textContent).toContain('主脑待定事项');

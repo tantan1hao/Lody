@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -84,6 +85,7 @@ it.each([
       );
     });
     expect(container.innerHTML.match(/项目经理|项目助手|PDRS/g)).toBeNull();
+    if (View === JiangongView) await openJiangongBrainTab(container);
     const headings = [...container.querySelectorAll('[data-jg-project]')];
     for (const project of projects) {
       expect(headings.some((heading) => heading.textContent?.includes(project)), project).toBe(true);

@@ -35,6 +35,7 @@ import { ForceMobileLayoutProvider } from '../src/hooks/use-mobile';
 import { createLodyAuthClient } from '../src/lib/auth';
 import { LocalPlatformAuthProvider } from '../src/providers/local-platform-auth-provider';
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 const NOW_MS = Date.parse('2026-12-07T04:09:00.000Z');
 const NOW = new Date(NOW_MS);
 
@@ -259,7 +260,7 @@ describe('brain lane on the supervisor board', () => {
     await view.render();
     const list = view.host.querySelector('[data-brain-lane-list]')!;
     expect(list.className).toContain('flex-col');
-    expect(list.className).toContain('sm:flex-row');
+    expect(list.className).not.toContain('sm:flex-row');
     expect(view.host.textContent).toContain('每晚汇总');
     expect(view.host.textContent).toContain('期限 12-07 16:00');
     expect(view.host.textContent).toContain('成品在哪：/scratch/report.html');
@@ -348,7 +349,7 @@ describe('supervisor board summary counts', () => {
 });
 
 describe('sidebar brain sections', () => {
-  it('renders every needs-you row and opens jiangong when the task has no session', async () => {
+  it('renders every needs-you row and opens the main brain when the task has no session', async () => {
     const opened: string[] = [];
     const view = mount(
       <SidebarBrainTaskSection
@@ -357,7 +358,7 @@ describe('sidebar brain sections', () => {
         tasks={brainLaneCounts(ledger, NOW_MS)!.needsYou}
         hasSession={() => false}
         onOpenSession={() => {}}
-        onOpenJiangong={() => opened.push('jiangong')}
+        onOpenMainBrain={() => opened.push('main-brain')}
         isMobile
       />
     );
@@ -368,7 +369,7 @@ describe('sidebar brain sections', () => {
     await act(async () => {
       view.host.querySelector<HTMLButtonElement>('[data-sidebar-brain-task="ask-1"]')!.click();
     });
-    expect(opened).toEqual(['jiangong']);
+    expect(opened).toEqual(['main-brain']);
     await view.unmount();
   });
 
@@ -381,7 +382,7 @@ describe('sidebar brain sections', () => {
         tasks={brainLaneCounts(ledger, NOW_MS)!.running}
         hasSession={(id) => id === 'session-run-1'}
         onOpenSession={(id) => opened.push(id)}
-        onOpenJiangong={() => opened.push('jiangong')}
+        onOpenMainBrain={() => opened.push('main-brain')}
         isMobile
       />
     );
@@ -393,7 +394,7 @@ describe('sidebar brain sections', () => {
     await act(async () => {
       view.host.querySelector<HTMLButtonElement>('[data-sidebar-brain-task="run-2"]')!.click();
     });
-    expect(opened).toEqual(['session-run-1', 'jiangong']);
+    expect(opened).toEqual(['session-run-1', 'main-brain']);
     await view.unmount();
   });
 });
@@ -458,6 +459,7 @@ describe('jiangong view end to end', () => {
 
   it.each(['desktop', 'mobile'] as const)('shows brain counts on %s, old cards stay in project rows', async (view) => {
     await renderJiangong(view, true);
+    await openJiangongBrainTab(container!);
     expect(overviewCounts()).toEqual(['3', '2', '0', '0']);
     expect(container!.querySelector('[data-brain-lane]')?.textContent).toContain('每晚汇总');
     // 旧卡还在项目行里。
@@ -466,6 +468,7 @@ describe('jiangong view end to end', () => {
 
   it('falls back to old-card counts without the brain ledger', async () => {
     await renderJiangong('desktop', false);
+    await openJiangongBrainTab(container!);
     expect(overviewCounts()).toEqual(['5', '1', '0', '0']);
     expect(container!.querySelector('[data-brain-lane]')).toBeNull();
   });
