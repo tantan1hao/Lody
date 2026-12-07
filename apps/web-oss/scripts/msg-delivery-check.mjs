@@ -11,7 +11,7 @@
 //
 // Exit code is the verdict; delivery.json lands in PROOF_DIR. The whole run is
 // capped at ten minutes.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -30,6 +30,7 @@ const iso = (ms) => new Date(ms).toISOString();
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(scriptDir, '..', '..', '..');
+const gitCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 const fakeAgentPath = path.join(scriptDir, 'msg-delivery-fake-agent.mjs');
 const leaseShimPath = path.join(scriptDir, 'msg-delivery-lease-port.mjs');
 const faultShimPath = path.join(scriptDir, 'msg-delivery-cli-faults.mjs');
@@ -510,7 +511,7 @@ const cliEnv = (target) => ({
 });
 
 const cliFaultLog = logFile('cli-faults.jsonl');
-const startCli = async (target = currentCli) => {
+const startCli = async (target = currentCli, extraEnv = {}) => {
   const faults = target === currentCli
     ? ['--import', faultShimPath]
     : [];
@@ -519,6 +520,7 @@ const startCli = async (target = currentCli) => {
   ], {
     env: {
       ...cliEnv(target),
+      ...extraEnv,
       LODY_MSG_DELIVERY_FAULTS: JSON.stringify([fakeAgentPath, dirs.control, cliFaultLog]),
     },
     cwd: target.home, stdio: ['ignore', 'pipe', 'pipe'],
@@ -918,6 +920,18 @@ const failureStatus = (group) => group.getByRole('status').filter({ hasText: '�
 const retryButton = (group) => group.getByRole('button', { name: /^(重发|Retry)$/ });
 const deliveredCheck = (group) => group.locator('[title="已送达"]');
 const acceptedStatus = (group) => group.locator('[title="执行端已收下，正在交给 agent。"]');
+const sendingMark = (group) => group.locator('[title="正在发送"]');
+const waitForPageQueueAck = async (group, legacy) => {
+  if (legacy) {
+    await waitUntil(
+      async () => !(await failureStatus(group).isVisible()),
+      8000,
+      'page cleared the offline failure after the queue ACK'
+    );
+    return;
+  }
+  await acceptedStatus(group).waitFor({ state: 'visible', timeout: 8000 });
+};
 const tapResendThreeTimes = async (page, retry, result) => {
   await retry.tap({ trial: true, timeout: 10000 });
   const box = await retry.boundingBox();
@@ -2102,9 +2116,17 @@ const assertReloadedReceipt = async (text, turnId, screenshot) => {
 await scenario('historical-terminal-rows-current-cli', async (result) => {
   if (!isRunning(cliChild)) cliChild = await startCli();
   const sessionId = await seedSession(agentNameRequest, 'historical-terminal');
-  const rows = ['handled', 'failed', 'canceled'].map((status) => ({
-    id: randomUUID(), text: `WF historical ${status} ${runId}`, status,
-  }));
+  const rows = [
+    ...['handled', 'failed', 'canceled'].map((status) => ({
+      id: randomUUID(), text: `WF historical ${status} ${runId}`, status,
+    })),
+    {
+      id: randomUUID(),
+      text: `WF historical deferred handled ${runId}`,
+      status: 'handled',
+      dispatchDeferred: true,
+    },
+  ];
   await withFixtureRoom(sessionId, async (doc, sync) => {
     const { LoroMap, LoroList, LoroText } = requireFromComponents('loro-crdt');
     const history = doc.getList('history');
@@ -2116,6 +2138,7 @@ await scenario('historical-terminal-rows-current-cli', async (result) => {
       turn.set('userId', 'local:owner');
       turn.set('status', row.status);
       turn.set('read', true);
+      if (row.dispatchDeferred) turn.set('dispatchDeferred', true);
       turn.set('fileDiff', []);
       turn.set('finished', true);
       const item = turn.setContainer('items', new LoroList()).insertContainer(0, new LoroMap());
@@ -2128,13 +2151,21 @@ await scenario('historical-terminal-rows-current-cli', async (result) => {
   await openSession(page, sessionId);
   result.details.rows = [];
   for (const row of rows) {
-    await assertReloadedReceipt(row.text, row.id, `100-historical-${row.status}`);
+    const shotName = row.dispatchDeferred
+      ? `100-historical-deferred-${row.status}`
+      : `100-historical-${row.status}`;
+    await assertReloadedReceipt(row.text, row.id, shotName);
     const stored = await waitForStoredTurn(sessionId, row.id, (entry) => entry.status === row.status);
-    if (stored.promptDelivery !== undefined || promptReceipts(row.text).length !== 0) {
+    if (stored.promptDelivery !== undefined || promptReceipts(row.text).length !== 0 ||
+        Boolean(stored.dispatchDeferred) !== Boolean(row.dispatchDeferred)) {
       throw new Error(`historical ${row.status} was rewritten or dispatched`);
     }
+    const group = turnGroup(page, row.id);
+    if (await sendingMark(group).count()) {
+      throw new Error(`historical ${row.text} rendered as still sending`);
+    }
     result.details.rows.push({ ...row, deliveredAfterReload: true });
-    result.evidence.push(`shots/100-historical-${row.status}.png`);
+    result.evidence.push(`shots/${shotName}.png`);
   }
 });
 
@@ -2282,39 +2313,49 @@ const verifyDeferredResend = async (result, { sessionId, marker, name, legacy, r
   const fault = path.join(dirs.control, 'initialize-fault');
   try {
     const { group, turnId } = await prepareDeferredResend(result, sessionId, text, name, releasePage);
+    // Hold agent initialize so the ACK sample sees zero copies. Legacy daemons
+    // publish processing from the assistant entry, which is after initialize.
+    await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
     if (legacy) {
       // Keep the phone's document behind the live RPC path until we prove
       // the old ACK alone cannot paint a check.
       gates.holdSessionDocReads = true;
       cutSessionRoomSockets();
-    } else {
-      await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
     }
     const retry = retryButton(group);
     await retry.waitFor({ state: 'visible', timeout: 10000 });
     await tapResendThreeTimes(page, retry, result);
-    if (!legacy) {
-      result.details.initializationBlocked = await waitForFault('initialize_blocked', initMarker, 'agent');
-    }
+    result.details.initializationBlocked = await waitForFault('initialize_blocked', initMarker, 'agent');
     await waitUntil(() => rpcEvent('rpc_response_append', turnId), 5000, 'resend received a dispatch response');
     const ack = rpcEvent('rpc_response_append', turnId);
     if (parseJsonLine(ack?.snippet ?? '', '"result"')?.result?.accepted !== true) {
       throw new Error('resend did not receive an accepted dispatch ACK');
     }
     result.cliAcceptedAt = ack.ts;
-    if (legacy) {
-      result.details.claimWhilePhoneSyncHeld = await waitForStoredTurn(
-        sessionId, turnId, (entry) => entry.status === 'processing'
-      );
-    } else {
-      result.details.beforeProcessing = await waitForStoredTurn(sessionId, turnId, () => true);
-      const before = result.details.beforeProcessing;
-      if (before.status === 'processing' || before.promptDelivery || promptReceipts(text).length !== 0) {
-        throw new Error('modern pre-processing hold already exposed execution evidence');
-      }
+    await waitForPageQueueAck(group, legacy);
+    result.details.receiptsAtAck = promptReceipts(text).length;
+    if (result.details.receiptsAtAck !== 0) {
+      throw new Error('queue ACK already had an agent copy');
     }
     if (await readDeliveredTime(page) || await deliveredCheck(group).isVisible()) {
       throw new Error('dispatch ACK lit the checkmark before the phone had execution evidence');
+    }
+    if (legacy) {
+      await releaseControl(initMarker);
+      result.details.claimWhilePhoneSyncHeld = await waitForStoredTurn(
+        sessionId, turnId, (entry) => entry.status === 'processing'
+      );
+      if (await readDeliveredTime(page) || await deliveredCheck(group).isVisible()) {
+        throw new Error('legacy processing lit the check while the phone document was held');
+      }
+    } else {
+      result.details.beforeProcessing = await waitForStoredTurn(
+        sessionId, turnId, (entry) => entry.status === 'pending' && entry.read === false
+      );
+      const before = result.details.beforeProcessing;
+      if (before.promptDelivery || promptReceipts(text).length !== 0) {
+        throw new Error('modern pre-processing hold already exposed execution evidence');
+      }
     }
     const ackShot = `${name}-ack-before-processing`;
     await shot(page, ackShot);
@@ -2352,6 +2393,7 @@ const verifyDeferredResend = async (result, { sessionId, marker, name, legacy, r
     const doneShot = `${name}-delivered`;
     await shot(page, doneShot);
     result.evidence.push(`shots/${doneShot}.png`);
+    return { text, turnId };
   } finally {
     gates.holdSessionDocReads = false;
     releaseHeldStreams();
@@ -2446,12 +2488,262 @@ await scenario('legacy-processing-after-interruption', async (result) => {
   });
 });
 
+const withMetaRepo = async (inspect) => {
+  const load = (name) => import(pathToFileURL(requireFromComponents.resolve(name).replace(/\.cjs$/, '.js')).href);
+  const [{ LoroRepo }, { StreamsTransportAdapter }] = await Promise.all([
+    load('loro-repo'),
+    load('loro-repo/transport/streams'),
+  ]);
+  const repo = await LoroRepo.create({});
+  try {
+    await repo.addTransport('streams', new StreamsTransportAdapter({
+      baseUrl: cliOrigin,
+      bucketId: 'lody',
+      metaStreamId: 'lw_local:meta',
+      docStreamId: (id) => id,
+      auth: () => undefined,
+      persistence: { mode: 'ephemeral' },
+    }));
+    return await inspect(repo);
+  } finally {
+    await repo.destroy();
+  }
+};
+
+const waitForPromptDeliveryCapability = async (sessionId) => {
+  await withMetaRepo(async (repo) => {
+    const deadline = Date.now() + 20000;
+    let last = null;
+    for (;;) {
+      const synced = await repo.sync({ scope: 'meta' });
+      if (!synced.ok) throw new Error('machine meta sync failed');
+      const sessionMeta = (await repo.getDocMeta(`session-${sessionId}`))?.meta;
+      const machineId = sessionMeta?.machineId;
+      last = machineId ? (await repo.getDocMeta(`machine-${machineId}`))?.meta ?? null : null;
+      if (last?.protocolCapabilities?.sessionPromptDelivery) return;
+      if (Date.now() > deadline) {
+        throw new Error(`upgraded executor did not advertise sessionPromptDelivery: ${JSON.stringify(last?.protocolCapabilities ?? null)}`);
+      }
+      await sleep(400);
+    }
+  });
+};
+
+let legacyInitRestartCopies = null;
+
+await scenario('legacy-resend-then-upgraded-cli', async (result) => {
+  result.details.cliRevision = LEGACY_CLI_REVISION;
+  result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl'];
+  await withLegacyDaemon(async (legacyChild) => {
+    const sessionId = await seedSession(legacyAgentName, 'legacy-then-upgrade', legacyTarget);
+    const finished = await verifyDeferredResend(result, {
+      sessionId,
+      marker: `${runId}-legacy-then-upgrade`,
+      name: '105-legacy-then-upgrade',
+      legacy: true,
+    });
+    await stopCli(legacyChild);
+    const upgraded = { ...legacyTarget, label: 'upgraded', entry: currentCli.entry };
+    const upgradedChild = await startCli(upgraded);
+    try {
+      await waitForPromptDeliveryCapability(sessionId);
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+      await openSession(page, sessionId);
+      const group = turnGroup(page, finished.turnId);
+      await deliveredCheck(group).waitFor({ state: 'visible', timeout: 15000 });
+      if (await sendingMark(group).count() || await failureStatus(group).isVisible() ||
+          await retryButton(group).isVisible()) {
+        throw new Error('upgraded executor redrew the legacy resend as sending or offered a resend');
+      }
+      if (promptReceipts(finished.text).length !== 1) {
+        throw new Error(`upgrade changed the agent copy count: ${promptReceipts(finished.text).length}`);
+      }
+      const stored = await waitForStoredTurn(sessionId, finished.turnId, () => true);
+      if (stored.promptDelivery !== undefined || stored.status !== 'handled' || !stored.dispatchDeferred) {
+        throw new Error(`upgrade rewrote the legacy row: ${JSON.stringify({
+          status: stored.status ?? null,
+          promptDelivery: stored.promptDelivery ?? null,
+          dispatchDeferred: stored.dispatchDeferred ?? null,
+        })}`);
+      }
+      result.copies = 1;
+      await shot(page, '105-upgraded-still-delivered');
+      result.evidence.push('shots/105-upgraded-still-delivered.png');
+    } finally {
+      if (isRunning(upgradedChild)) await stopCli(upgradedChild);
+    }
+  });
+});
+
+await scenario('deferred-resend-restart-during-init', async (result) => {
+  result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl'];
+  if (!isRunning(cliChild)) cliChild = await startCli();
+  const sessionId = await seedSession(agentNameRequest, 'resend-restart-init');
+  const marker = `${runId}-resend-restart-init`;
+  const text = `WFHOLD ${marker}`;
+  const initMarker = `${marker}-initialize`;
+  const fault = path.join(dirs.control, 'initialize-fault');
+  try {
+    const { group, turnId } = await prepareDeferredResend(result, sessionId, text, '106-resend-restart-init');
+    await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
+    await tapResendThreeTimes(page, retryButton(group), result);
+    await waitForFault('initialize_blocked', initMarker, 'agent');
+    await waitUntil(() => {
+      const ack = rpcEvent('rpc_response_append', turnId);
+      return parseJsonLine(ack?.snippet ?? '', '"result"')?.result?.accepted === true;
+    }, 8000, 'restart scenario queue ACK');
+    await waitForPageQueueAck(group, false);
+    if (promptReceipts(text).length !== 0) throw new Error('init hold already delivered a prompt');
+    const pending = await waitForStoredTurn(
+      sessionId, turnId, (entry) => entry.status === 'pending' && entry.read === false
+    );
+    if (pending.promptDelivery) throw new Error('durable resend claim carried a receipt');
+    await stopCli(cliChild, 'SIGKILL');
+    await fsp.rm(fault, { force: true });
+    cliChild = await startCli();
+    await openSession(page, sessionId);
+    const { records: [receipt] } = await waitForPrompt(text);
+    await waitDeliveredByText(page, text, 30000);
+    await releaseControl(marker);
+    await waitUntil(() => promptResponse(receipt), 15000, 'restarted prompt finished');
+    verifySingleReceipt(result, text);
+    const stored = await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === 'handled');
+    if (stored.promptDelivery !== 'sent') throw new Error('restarted turn did not record the agent receipt');
+    const groupAfter = turnGroup(page, turnId);
+    if (await failureStatus(groupAfter).isVisible() || await retryButton(groupAfter).isVisible() ||
+        await sendingMark(groupAfter).count()) {
+      throw new Error('restarted turn still offered a resend or stayed on sending');
+    }
+    await shot(page, '106-restarted-during-init');
+    result.evidence.push('shots/106-restarted-during-init.png');
+  } finally {
+    await releaseControl(marker);
+    await fsp.rm(fault, { force: true });
+  }
+});
+
+await scenario('deferred-resend-legacy-restart-during-init', async (result) => {
+  result.details.cliRevision = LEGACY_CLI_REVISION;
+  result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl'];
+  await withLegacyDaemon(async (legacyChild) => {
+    const sessionId = await seedSession(legacyAgentName, 'legacy-resend-restart-init', legacyTarget);
+    const marker = `${runId}-legacy-resend-restart-init`;
+    const text = `WFHOLD ${marker}`;
+    const initMarker = `${marker}-initialize`;
+    const fault = path.join(dirs.control, 'initialize-fault');
+    let restarted;
+    try {
+      const { group, turnId } = await prepareDeferredResend(
+        result, sessionId, text, '107-legacy-resend-restart-init'
+      );
+      await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
+      await tapResendThreeTimes(page, retryButton(group), result);
+      await waitForFault('initialize_blocked', initMarker, 'agent');
+      await waitUntil(() => {
+        const ack = rpcEvent('rpc_response_append', turnId);
+        return parseJsonLine(ack?.snippet ?? '', '"result"')?.result?.accepted === true;
+      }, 8000, 'legacy restart scenario queue ACK');
+      await waitForPageQueueAck(group, true);
+      if (promptReceipts(text).length !== 0) throw new Error('legacy init hold already delivered a prompt');
+      await waitForStoredTurn(
+        sessionId, turnId, (entry) => entry.status === 'pending' && entry.read === false
+      );
+      await stopCli(legacyChild, 'SIGKILL');
+      await fsp.rm(fault, { force: true });
+      restarted = await startCli(legacyTarget);
+      await openSession(page, sessionId);
+      await waitForPrompt(text);
+      await releaseControl(marker);
+      await waitDeliveredByText(page, text, 30000);
+      const copies = promptReceipts(text).length;
+      legacyInitRestartCopies = copies;
+      result.copies = copies;
+      result.details.copies = copies;
+      if (copies < 1 || copies > 2) throw new Error(`legacy restart during init produced ${copies} copies`);
+      const groupAfter = turnGroup(page, turnId);
+      if (!await deliveredCheck(groupAfter).isVisible() || await failureStatus(groupAfter).isVisible() ||
+          await retryButton(groupAfter).isVisible()) {
+        throw new Error('legacy restart did not reach a check without a resend');
+      }
+      await shot(page, '107-legacy-restart-during-init');
+      result.evidence.push('shots/107-legacy-restart-during-init.png');
+    } finally {
+      await releaseControl(marker);
+      await fsp.rm(fault, { force: true });
+      if (isRunning(restarted)) await stopCli(restarted);
+    }
+  });
+});
+
+await scenario('deferred-resend-outlives-stash', async (result) => {
+  result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl'];
+  if (isRunning(cliChild)) await stopCli(cliChild);
+  cliChild = await startCli(currentCli, { LODY_RPC_TURN_STASH_TTL_MS: '1500' });
+  const sessionId = await seedSession(agentNameRequest, 'stash-ttl');
+  const blocker = `${runId}-stash-blocker`;
+  const blockerText = `WFHOLD ${blocker}`;
+  const deferredMarker = `${runId}-stash-deferred`;
+  const deferredText = `WFHOLD ${deferredMarker}`;
+  try {
+    await openSession(page, sessionId);
+    await setPhoneOffline(page, true);
+    await sendMessage(page, deferredText);
+    const deferredId = await requireTurnId(page, deferredText);
+    result.details.failureStatus = await requireFailureReason(
+      page, deferredId, /^没发出去\s*[·：:]?\s*连接不可用[。.]?$/
+    );
+    await setPhoneOffline(page, false);
+    const before = await waitForStoredTurn(sessionId, deferredId, () => true);
+    if (before.status !== undefined || before.read !== undefined || !before.dispatchDeferred ||
+        promptReceipts(deferredText).length !== 0) {
+      throw new Error('deferred row was visible to dispatch before resend');
+    }
+    await sendMessage(page, blockerText);
+    const { records: [blockerReceipt] } = await waitForPrompt(blockerText);
+    if (promptResponse(blockerReceipt) || promptReceipts(deferredText).length !== 0) {
+      throw new Error('blocker was not the only running turn');
+    }
+    await armDeliveredTimer(page, deferredText);
+    const group = turnGroup(page, deferredId);
+    await tapResendThreeTimes(page, retryButton(group), result);
+    await waitUntil(() => {
+      const ack = rpcEvent('rpc_response_append', deferredId);
+      return parseJsonLine(ack?.snippet ?? '', '"result"')?.result?.accepted === true;
+    }, 8000, 'stash-window resend ACK');
+    await waitForPageQueueAck(group, false);
+    await waitForStoredTurn(
+      sessionId, deferredId, (entry) => entry.status === 'pending' && entry.read === false
+    );
+    await sleep(2500);
+    if (promptResponse(blockerReceipt) || promptReceipts(deferredText).length !== 0) {
+      throw new Error('deferred resend ran before the blocker ended and the stash expired');
+    }
+    await releaseControl(blocker);
+    await waitUntil(() => promptResponse(blockerReceipt), 15000, 'blocker finished');
+    const { records: [receipt] } = await waitForPrompt(deferredText);
+    await waitDeliveredByText(page, deferredText, 30000);
+    await releaseControl(deferredMarker);
+    await waitUntil(() => promptResponse(receipt), 15000, 'deferred prompt finished');
+    verifySingleReceipt(result, deferredText);
+    if (promptReceipts(blockerText).length !== 1) {
+      throw new Error(`blocker was delivered ${promptReceipts(blockerText).length} times`);
+    }
+    await shot(page, '108-stash-expired-still-ran');
+    result.evidence.push('shots/108-stash-expired-still-ran.png');
+  } finally {
+    await releaseControl(blocker);
+    await releaseControl(deferredMarker);
+    if (isRunning(cliChild)) await stopCli(cliChild);
+  }
+});
+
 // ── Report ───────────────────────────────────────────────────────────────────
 const finishedAt = Date.now();
 const pass = scenarioResults.length > 0 && scenarioResults.every((result) => result.pass);
 const report = {
   pass,
   runId,
+  commit: gitCommit,
   startedAt: iso(runStartedAt),
   finishedAt: iso(finishedAt),
   durationMs: finishedAt - runStartedAt,
@@ -2463,6 +2755,11 @@ const report = {
     'The fake agent observes its own stdin, ACP replies and notifications. The legacy fixture builds archived 5439d263 source with existing dependencies, so it tests that revision rather than the exact packages installed on the two machines.',
     'New handoff and recovery semantics require the updated CLI bundled with Lody OSS on both the Mac mini and the Mac Pro. This check installs nothing on either machine.',
     'The public entry, iPhone Safari, real Claude and Codex adapters, and a crash at an ambiguous in-flight pipe write are outside these controlled cases.',
+    'A turn whose prompt was written and whose executor died before the agent receipt (promptDelivery unconfirmed) has no resend button. The user retypes the message. This round does not change that.',
+    'The first start of the new executor dispatches again the turn an old executor was still running. That turn is delivered twice. This round does not change that.',
+    ...(legacyInitRestartCopies == null ? [] : [
+      `Old executor plus current web, resend ACK, kill during agent initialize, then restart: the fake agent recorded ${legacyInitRestartCopies} copies. The old executor has no prompt journal.`,
+    ]),
   ],
 };
 await fsp.writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');
@@ -2475,7 +2772,7 @@ exitCode = pass ? 0 : 1;
 } catch (error) {
   console.error(error);
   await fsp.writeFile(reportPath, JSON.stringify({
-    pass: false, runId, setupError: String(error?.stack ?? error), scenarios: scenarioResults,
+    pass: false, runId, commit: gitCommit, setupError: String(error?.stack ?? error), scenarios: scenarioResults,
   }, null, 2) + '\n');
 } finally {
   // Close only fixture resources, including on setup failure.

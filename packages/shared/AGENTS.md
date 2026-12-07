@@ -23,4 +23,15 @@
   turn via RPC and sets the same marker for other retryable failures. Resends
   require the agent receipt on receipt-capable daemons, or durable processing
   or a terminal status on legacy daemons. Unmarked legacy terminal history
-  remains delivered when the ACP receipt field is absent.
+  remains delivered when the ACP receipt field is absent. Judge that legacy claim
+  from the row, not from the machine's current capability advertisement.
+- A deferred resend's dispatch-turn acceptance writes `status: 'pending'` and
+  `read: false` on that row when it still has no `promptDelivery` and no lifecycle
+  `status`. The executor writes those fields before it returns the acceptance. A
+  client whose machine does not advertise `sessionPromptDelivery` writes the same
+  fields after the acceptance, so an older executor still has a history row to
+  scan. Later scans, including after a restart or after the in-memory RPC stash
+  expires, use that status. The stash TTL is 10 minutes.
+  `LODY_RPC_TURN_STASH_TTL_MS` overrides it. Journal states `writing`, `written`,
+  and `received` are not dispatched again. Before that acceptance the row still
+  has neither `status` nor `read`.

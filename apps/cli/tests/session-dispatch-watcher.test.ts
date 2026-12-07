@@ -576,6 +576,144 @@ describe('SessionDispatchWatcher', () => {
     watcher.stop();
   });
 
+  it('writes pending on an unclaimed history row before the dispatch ACK', async () => {
+    const sessionId = 'session-rpc-durable-resend' as SessionId;
+    const sessionMeta = {
+      id: sessionId,
+      machineId: 'machine-1',
+      userId: 'user-1',
+      createdAt: new Date().toISOString(),
+      cliType: 'builtin',
+      agentType: 'codex',
+      status: { type: 'idle' as const },
+    };
+    let history: SessionHistoryInput[] = [
+      {
+        id: 'deferred-turn',
+        role: 'user',
+        items: [{ type: 'text', text: 'offline then resend' }],
+        timestamp: new Date().toISOString(),
+        userId: 'user-1',
+        dispatchDeferred: true,
+      },
+      {
+        id: 'already-processing',
+        role: 'user',
+        items: [{ type: 'text', text: 'running' }],
+        timestamp: new Date().toISOString(),
+        userId: 'user-1',
+        status: 'processing',
+        read: true,
+      },
+    ];
+    const sessionDoc = {
+      getMetaState: vi.fn(async () => sessionMeta),
+      getHistory: vi.fn(async () => history),
+      updateHistory: vi.fn(async (updater: (rows: SessionHistoryInput[]) => SessionHistoryInput[]) => {
+        history = updater(history);
+      }),
+      setStatus: vi.fn(async () => {}),
+    };
+    const watcher = createWatcher({
+      logger: createSilentLogger(),
+      machineId: 'machine-1',
+      workspaceId: 'workspace-1' as WorkspaceId,
+      workspaceDocument: {
+        repo: { getDocMeta: vi.fn(async () => ({ meta: sessionMeta })) },
+        getOrCreateSessionDoc: vi.fn(async () => sessionDoc),
+      } as unknown as LoroDocumentManager,
+      executionService: {
+        getExecutionSnapshot: vi.fn(() => ({
+          hasActiveTurn: true,
+          hasBlockingPendingCreate: false,
+          hasReusableSession: false,
+        })),
+      } as unknown as SessionExecutionService,
+      canUseMachine: createAllowMachineAccess(),
+    });
+
+    await expect(
+      watcher.offerRpcTurn({
+        sessionId,
+        userTurnId: 'deferred-turn',
+        userId: 'user-1',
+        timestamp: new Date().toISOString(),
+        inputConfig: { prompt: 'offline then resend' },
+      })
+    ).resolves.toBe('accepted');
+    expect(history.find((entry) => entry.id === 'deferred-turn')).toMatchObject({
+      status: 'pending',
+      read: false,
+      dispatchDeferred: true,
+    });
+
+    await expect(
+      watcher.offerRpcTurn({
+        sessionId,
+        userTurnId: 'already-processing',
+        userId: 'user-1',
+        timestamp: new Date().toISOString(),
+        inputConfig: { prompt: 'running' },
+      })
+    ).resolves.toBe('accepted');
+    expect(history.find((entry) => entry.id === 'already-processing')?.status).toBe('processing');
+
+    await expect(
+      watcher.offerRpcTurn({
+        sessionId,
+        userTurnId: 'not-in-history',
+        userId: 'user-1',
+        timestamp: new Date().toISOString(),
+        inputConfig: { prompt: 'stash only' },
+      })
+    ).resolves.toBe('accepted');
+    expect(history.some((entry) => entry.id === 'not-in-history')).toBe(false);
+  });
+
+  it('uses LODY_RPC_TURN_STASH_TTL_MS when it is a bounded integer', async () => {
+    const previous = process.env.LODY_RPC_TURN_STASH_TTL_MS;
+    process.env.LODY_RPC_TURN_STASH_TTL_MS = '1500';
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(0);
+    const sessionId = 'session-rpc-short-ttl' as SessionId;
+    try {
+      const watcher = createWatcher({
+        logger: createSilentLogger(),
+        machineId: 'machine-1',
+        workspaceId: 'workspace-1' as WorkspaceId,
+        workspaceDocument: {
+          repo: { getDocMeta: vi.fn(async () => undefined) },
+          getOrCreateSessionDoc: vi.fn(async () => ({
+            updateHistory: vi.fn(async () => {}),
+          })),
+        } as unknown as LoroDocumentManager,
+        executionService: {
+          getExecutionSnapshot: vi.fn(() => ({
+            hasActiveTurn: true,
+            hasBlockingPendingCreate: false,
+            hasReusableSession: false,
+          })),
+        } as unknown as SessionExecutionService,
+        canUseMachine: createAllowMachineAccess(),
+      });
+      await expect(
+        watcher.offerRpcTurn({
+          sessionId,
+          userTurnId: 'rpc-turn-short',
+          userId: 'user-1',
+          timestamp: new Date().toISOString(),
+          inputConfig: { prompt: 'short stash' },
+        })
+      ).resolves.toBe('accepted');
+      expect(watcher.hasPendingDispatch(sessionId)).toBe(true);
+      nowSpy.mockReturnValue(1501);
+      expect(watcher.hasPendingDispatch(sessionId)).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+      if (previous === undefined) delete process.env.LODY_RPC_TURN_STASH_TTL_MS;
+      else process.env.LODY_RPC_TURN_STASH_TTL_MS = previous;
+    }
+  });
+
   it('drops expired RPC stashes without touching session presence', async () => {
     const sessionId = 'session-rpc-expired' as SessionId;
     const otherSessionId = 'session-rpc-other' as SessionId;
@@ -3157,7 +3295,7 @@ describe('SessionDispatchWatcher', () => {
     }
   });
 
-  it('returns the dispatch-turn ACK immediately, without waiting for the agent handoff', async () => {
+  it('returns the dispatch-turn ACK after the durable marker, without waiting for the agent handoff', async () => {
     const sessionId = 'session-ack-immediate' as SessionId;
     const sessionMeta = {
       id: sessionId,
@@ -3168,9 +3306,12 @@ describe('SessionDispatchWatcher', () => {
       agentType: 'codex',
       status: { type: 'idle' as const },
     };
-    let releaseSessionDoc!: () => void;
-    const sessionDocGate = new Promise<void>((resolve) => {
-      releaseSessionDoc = resolve;
+    let releaseHandoff!: () => void;
+    const handoffGate = new Promise<void>((resolve) => {
+      releaseHandoff = resolve;
+    });
+    const startSession = vi.fn(async () => {
+      await handoffGate;
     });
     const workspaceDocument = {
       repo: {
@@ -3178,18 +3319,13 @@ describe('SessionDispatchWatcher', () => {
         upsertDocMeta: vi.fn(async () => {}),
         watch: vi.fn(() => ({ unsubscribe: vi.fn() })),
       },
-      // The dispatch check chain hangs opening the session doc until the test
-      // releases it, proving the ACK is not held behind dispatch or handoff.
-      getOrCreateSessionDoc: vi.fn(async () => {
-        await sessionDocGate;
-        return {
-          mirror: { subscribe: vi.fn(() => vi.fn()) },
-          getMetaState: vi.fn(async () => sessionMeta),
-          getHistory: vi.fn(async () => []),
-          updateHistory: vi.fn(async () => {}),
-          waitForRemoteSync: vi.fn(async () => {}),
-        };
-      }),
+      getOrCreateSessionDoc: vi.fn(async () => ({
+        mirror: { subscribe: vi.fn(() => vi.fn()) },
+        getMetaState: vi.fn(async () => sessionMeta),
+        getHistory: vi.fn(async () => []),
+        updateHistory: vi.fn(async () => {}),
+        waitForRemoteSync: vi.fn(async () => {}),
+      })),
       onMetaRoomSynced: vi.fn(() => vi.fn()),
     } as unknown as LoroDocumentManager;
 
@@ -3207,7 +3343,7 @@ describe('SessionDispatchWatcher', () => {
         getActiveUserTurnId: vi.fn(() => undefined),
         getTerminalUserTurnStatusWithoutEntry: vi.fn(() => undefined),
         continueSession: vi.fn(async () => {}),
-        startSession: vi.fn(async () => {}),
+        startSession,
         cancelSession: vi.fn(async () => ({ success: true })),
       } as unknown as SessionExecutionService,
       canUseMachine: createAllowMachineAccess(),
@@ -3220,13 +3356,19 @@ describe('SessionDispatchWatcher', () => {
       timestamp: new Date().toISOString(),
       inputConfig: { prompt: 'acked before dispatch' },
     });
-    await flushMicrotasks();
-    // The ACK means exactly "this executor stashed the turn": it settles while
-    // the dispatch chain is still hanging, holds no control-channel slot, and
-    // never waits for the prompt to reach the agent.
+    // The acceptance waits for the history marker, then returns while the
+    // agent handoff is still blocked.
     await expect(offer).resolves.toBe('accepted');
     expect(workspaceDocument.getOrCreateSessionDoc).toHaveBeenCalled();
-    releaseSessionDoc();
+    let handoffFinished = false;
+    for (const result of startSession.mock.results) {
+      void Promise.resolve(result.value).then(() => {
+        handoffFinished = true;
+      });
+    }
+    await flushMicrotasks();
+    expect(handoffFinished).toBe(false);
+    releaseHandoff();
   });
 
   it('ACKs a duplicate offer of an active turn immediately as duplicate', async () => {

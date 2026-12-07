@@ -35,6 +35,7 @@ import {
   isConvexUnauthenticatedError,
   isLoroRepoDocDeleted,
   isSessionHistoryDelivered,
+  machineSupportsSessionPromptDelivery,
   normalizeSessionTurnInputConfig,
   readMachineFlockRowsFromFlock,
   sanitizeMessageTextSpans,
@@ -49,6 +50,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { activeWorkspaceRuntimeAtom, type WorkspaceRuntime } from '@/atoms/runtime';
 import { browserOnlineAtom, lodyControlConnectionStateAtom } from '@/atoms/control-connection';
 import {
+  machineMetaCacheAtom,
   setDocMetaByRoomIdAtom,
   sessionMetaCacheAtom,
   sessionMetaCountAtom,
@@ -591,6 +593,27 @@ function fireSessionDispatchTurnRpc(
     });
 }
 
+/** Old executors do not persist a resend. Write the scan marker after their ACK. */
+async function persistLegacyDeferredResend(
+  runtime: WorkspaceRuntime,
+  store: ReturnType<typeof useStore>,
+  sessionId: SessionId,
+  userTurnId: string,
+  machineId: MachineId | null | undefined
+): Promise<void> {
+  if (!machineId) return;
+  const machine = store.get(machineMetaCacheAtom)[getMachineRoomId(machineId)];
+  if (!machine || machineSupportsSessionPromptDelivery(machine)) return;
+  await runtime.withSessionStore(sessionId, (sessionStore) => {
+    sessionStore.setState((draft: SessionDocMeta) => {
+      const turn = draft.history.find((item) => item.id === userTurnId && item.role === 'user');
+      if (!turn || turn.promptDelivery !== undefined || typeof turn.status === 'string') return;
+      turn.status = 'pending';
+      turn.read = false;
+    });
+  });
+}
+
 export function useSessionActions(): SessionActions {
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
   const { sync } = usePlatform();
@@ -949,7 +972,16 @@ export function useSessionActions(): SessionActions {
         // The machine deduplicates the original turn ID across RPC and CRDT.
         // Retrying an older bubble must not move the latest-user-turn pointer.
         if (!rpcAcceptedPromise) updateDelivery('rejected');
-        await rpcAcceptedPromise;
+        const accepted = await rpcAcceptedPromise;
+        if (accepted) {
+          await persistLegacyDeferredResend(
+            runtime,
+            store,
+            sessionId,
+            userTurnId,
+            options.machineId
+          );
+        }
         return;
       }
       const roomId = getSessionRoomId(sessionId);

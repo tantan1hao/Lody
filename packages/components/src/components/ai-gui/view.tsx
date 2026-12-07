@@ -2963,14 +2963,15 @@ const UserMessageRowView = ({
     message
   );
   const isUnconfirmed = message.promptDelivery === 'unconfirmed';
-  // Without ACP receipts, a deferred resend uses the daemon's durable claim.
-  // A dispatch RPC ACK alone can precede that claim.
+  // Which executor accepted this row is on the row. No ACP receipt plus a
+  // processing or terminal status is a legacy claim, including after the
+  // machine starts advertising receipts or its meta cannot be read. A dispatch
+  // RPC ACK alone is not that claim.
   const legacyDeferredReceipt =
-    !usesHandoffReceipt &&
-    (message.status === 'processing' ||
-      message.status === 'handled' ||
-      message.status === 'failed' ||
-      message.status === 'canceled');
+    message.status === 'processing' ||
+    message.status === 'handled' ||
+    message.status === 'failed' ||
+    message.status === 'canceled';
   const legacyReceipt =
     !usesHandoffReceipt && (rpcAccepted || (message.status === 'seen' && !storedFailure));
   const isDelivered =

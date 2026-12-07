@@ -404,6 +404,18 @@ export class SessionDispatchWatcher {
 
   private static readonly RPC_TURN_STASH_TTL_MS = 10 * 60_000;
 
+  /** Tests set `LODY_RPC_TURN_STASH_TTL_MS`. Production keeps the 10 minute default. */
+  private readonly rpcTurnStashTtlMs = SessionDispatchWatcher.readRpcTurnStashTtlMs();
+
+  private static readRpcTurnStashTtlMs(): number {
+    const raw = process.env.LODY_RPC_TURN_STASH_TTL_MS;
+    const fallback = SessionDispatchWatcher.RPC_TURN_STASH_TTL_MS;
+    if (raw == null || raw === '' || !/^\d+$/.test(raw)) return fallback;
+    const parsed = Number(raw);
+    if (parsed < 50 || parsed > 24 * 60 * 60 * 1000) return fallback;
+    return parsed;
+  }
+
   /**
    * Per-session verify-with-retry fibers for transient access-verification
    * failures. Present only while a turn is being re-verified in the background;
@@ -726,9 +738,19 @@ export class SessionDispatchWatcher {
       }
       stash.set(userTurnId, {
         entry: { ...pendingEntry, id: userTurnId },
-        expiresAtMs: Date.now() + SessionDispatchWatcher.RPC_TURN_STASH_TTL_MS,
+        expiresAtMs: Date.now() + this.rpcTurnStashTtlMs,
         retryHandoffToken: offer.retryHandoffToken,
       });
+
+      try {
+        // The ACK is durable only when a later scan can see the row. The stash
+        // expires and does not survive a restart.
+        await this.persistAcceptedTurnWithoutLifecycle(sessionId, userTurnId);
+      } catch (error) {
+        stash.delete(userTurnId);
+        if (stash.size === 0) this.rpcTurnStash.delete(sessionId);
+        throw error;
+      }
 
       this.deps.logger.debug(
         `[${sessionId}] RPC turn ${userTurnId} stashed for dispatch (duplicate=${wasStashed})`
@@ -821,6 +843,27 @@ export class SessionDispatchWatcher {
       this.rpcTurnStash.delete(sessionId);
     }
     return null;
+  }
+
+  /**
+   * A resend ACK has to leave a history status. The in-memory stash expires
+   * and is gone after a restart. Skip rows that already have a receipt or a
+   * lifecycle status, and skip the write when the history row is not here yet.
+   */
+  private async persistAcceptedTurnWithoutLifecycle(
+    sessionId: SessionId,
+    userTurnId: string
+  ): Promise<void> {
+    const sessionDoc = await this.deps.workspaceDocument.getOrCreateSessionDoc(sessionId);
+    if (typeof sessionDoc.updateHistory !== 'function') return;
+    await sessionDoc.updateHistory((history) =>
+      history.map((entry) => {
+        if (entry.id !== userTurnId || entry.role !== 'user') return entry;
+        if (entry.promptDelivery !== undefined) return entry;
+        if (typeof entry.status === 'string') return entry;
+        return { ...entry, status: 'pending' as const, read: false };
+      })
+    );
   }
 
   private consumeStashedRpcTurn(sessionId: SessionId, userTurnId: string): void {

@@ -262,10 +262,63 @@ it('uses a legacy claim or a modern agent receipt for a resend, never an ACK alo
   try {
     expect(await render(false, undefined)).toBeNull();
     expect(await render(false, 'seen')).toBeNull();
+    expect(await render(false, 'pending')).toBeNull();
     expect(await render(false, 'processing')).not.toBeNull();
     expect(await render(true, undefined)).toBeNull();
-    expect(await render(true, 'processing')).toBeNull();
+    expect(await render(true, 'pending')).toBeNull();
+    expect(await render(true, 'processing')).not.toBeNull();
+    expect(await render(true, 'handled')).not.toBeNull();
+    expect(await render(true, 'failed')).not.toBeNull();
+    expect(await render(true, 'canceled')).not.toBeNull();
     expect(await render(true, 'processing', 'sent')).not.toBeNull();
+    expect(await render(true, 'processing', 'not-sent')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('keeps a legacy execution claim delivered when machine info is null', async () => {
+  await initI18n('en');
+  const sessionId = 'deferred-resend-null-machine' as SessionId;
+  const machineId = 'missing-machine' as MachineId;
+  const message: SessionHistoryParsed = {
+    id: 'deferred-turn',
+    role: 'user',
+    items: [{ type: 'text', text: 'Deferred turn' }],
+    timestamp: '2026-12-07T08:00:00.000Z',
+    read: true,
+    dispatchDeferred: true,
+  };
+  const store = createStore();
+  store.set(sessionMetaCacheAtom, {
+    [getSessionRoomId(sessionId)]: {
+      id: sessionId, machineId, userId: 'fixture-owner', createdAt: message.timestamp,
+      cliType: 'builtin', agentType: 'codex',
+    },
+  });
+  store.set(rpcAcceptedTurnsAtom, new Set([`${sessionId}:${message.id}`]));
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const render = async (status: SessionHistoryParsed['status']) => {
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <MessageRowView sessionId={sessionId} message={{ ...message, status }} />
+        </Provider>
+      );
+    });
+  };
+  try {
+    for (const status of ['processing', 'handled', 'failed', 'canceled'] as const) {
+      await render(status);
+      expect(container.querySelector('[title="Delivered"]')).not.toBeNull();
+      expect(container.querySelector('[title="Sending"]')).toBeNull();
+      expect(container.textContent).not.toContain('Not sent');
+      expect(container.textContent).not.toContain('Retry');
+    }
+    await render(undefined);
+    expect(container.querySelector('[title="Delivered"]')).toBeNull();
+    expect(container.textContent).toContain('Accepted by the executor, handing it to the agent.');
   } finally {
     await act(async () => root.unmount());
   }
