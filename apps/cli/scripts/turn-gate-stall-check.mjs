@@ -1,24 +1,26 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { LoroRepo } from 'loro-repo';
 import { StreamsTransportAdapter } from 'loro-repo/transport/streams';
 import { Mirror } from 'loro-mirror';
+import { LoroDoc } from 'loro-crdt';
 import { createDevBuildOptions } from './dev-build.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const scratch = await realpath(process.env.FLOW_SCRATCH);
-const proof = resolve(process.argv[2]);
+const baselineOnly = existsSync(join(scratch, 'run-steer-baseline'));
+const proof = baselineOnly ? join(scratch, 'proof-steer-baseline') : resolve(process.argv[2]);
 assert.ok(proof.startsWith(scratch + '/'), 'proof directory must be inside FLOW_SCRATCH');
 await mkdir(proof, { recursive: true });
 assert.equal(await realpath(proof), proof);
@@ -68,7 +70,58 @@ const agentName = 'Synthetic Turn Gate';
 const webScripts = join(root, 'apps/web-oss/scripts');
 const shim = join(webScripts, 'msg-delivery-lease-port.mjs');
 const fakeAgent = join(webScripts, 'msg-delivery-fake-agent.mjs');
-const cli = join(root, 'apps/cli/dist-dev/index.js');
+const steerBaselineRef = 'f3de856779ae685c358a252c7fbb7dfa5b5162b1';
+let cli = join(root, 'apps/cli/dist-dev/index.js');
+
+async function buildSteerBaseline() {
+  const outdir = join(runtime, 'baseline-dist');
+  await mkdir(outdir);
+  await writeFile(join(outdir, 'package.json'), '{"type":"module"}');
+  // Compile the release versions of every changed runtime source. Resolution
+  // still uses this checkout's unchanged dependency graph and dev build options.
+  assert.equal(
+    execFileSync(
+      'git',
+      ['diff', '--name-only', steerBaselineRef, '--', '*package.json', 'pnpm-lock.yaml'],
+      { cwd: root, encoding: 'utf8' }
+    ),
+    ''
+  );
+  const files = execFileSync(
+    'git',
+    ['diff', '--name-only', '--diff-filter=MRD', steerBaselineRef, '--', '*.ts', '*.tsx'],
+    { cwd: root, encoding: 'utf8' }
+  )
+    .trim()
+    .split('\n');
+  const releaseSources = new Map(
+    files.map((file) => [
+      file,
+      execFileSync('git', ['show', steerBaselineRef + ':' + file], { cwd: root, encoding: 'utf8' }),
+    ])
+  );
+  const options = createDevBuildOptions();
+  await build({
+    ...options,
+    outdir,
+    sourcemap: false,
+    plugins: [
+      ...options.plugins,
+      {
+        name: 'release-source',
+        setup(plugin) {
+          plugin.onLoad({ filter: /\.tsx?$/ }, ({ path }) => {
+            const contents = releaseSources.get(relative(root, path));
+            return contents === undefined
+              ? undefined
+              : { contents, loader: path.endsWith('.tsx') ? 'tsx' : 'ts' };
+          });
+        },
+      },
+    ],
+  });
+  return join(outdir, 'index.js');
+}
 
 function live(child) {
   return child?.pid && child.exitCode === null && child.signalCode === null && child.kill(0);
@@ -293,7 +346,7 @@ function receipts(turn) {
     .split('\n')
     .filter(Boolean)
     .map(JSON.parse)
-    .filter((event) => event.event === 'session/prompt' && event.text === turn.text);
+    .filter((event) => event.event === 'session/prompt' && event.text === turn.promptText);
 }
 
 const receipt = (turn) => receipts(turn)[0];
@@ -336,6 +389,7 @@ async function cleanup() {
 
 const report = { ref };
 async function run() {
+  if (baselineOnly) cli = await buildSteerBaseline();
   await Promise.all([home, tmp, data].map((dir) => mkdir(dir, { mode: 0o700 })));
   // The actual data stays under proof. The short spelling is only for macOS sun_path.
   await symlink(data, dataAlias);
@@ -346,6 +400,7 @@ async function run() {
     ...env,
     LODY_DATA_DIR: dataAlias,
     LODY_PLATFORM: 'self-hosted',
+    WF_GATE_ATTACHMENT_PROOF: '1',
     LODY_OSS_CONTROL_URL: origin,
     LODY_OSS_UPDATE_URL: origin,
     LODY_RUNTIME_BASE_URL: origin + '/test-runtime-artifacts',
@@ -356,44 +411,49 @@ async function run() {
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   const socketPath = join(cliEnv.LODY_DATA_DIR, 'run/lody-oss-control.sock');
   assert.ok(Buffer.byteLength(join(dataAlias, 'run/lody-oss-loro-data-plane.sock')) <= 103);
-  let ready = false;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const leasePort = await freePort();
-    assert.ok(
-      leasePort >= 49152 && leasePort !== Number(new URL(origin).port) && leasePort !== streams.port
-    );
-    cliEnv.LODY_MSG_DELIVERY_LEASE_PORT = String(leasePort);
-    executorLog = '';
-    daemon = launch(
-      process.execPath,
-      ['--import', shim, cli, 'start', '--machine-name', machineName],
-      cliEnv,
-      (chunk) => {
-        executorLog += chunk;
+  async function startDaemon() {
+    let ready = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const leasePort = await freePort();
+      assert.ok(
+        leasePort >= 49152 &&
+          leasePort !== Number(new URL(origin).port) &&
+          leasePort !== streams.port
+      );
+      cliEnv.LODY_MSG_DELIVERY_LEASE_PORT = String(leasePort);
+      executorLog = '';
+      daemon = launch(
+        process.execPath,
+        ['--import', shim, cli, 'start', '--machine-name', machineName],
+        cliEnv,
+        (chunk) => {
+          executorLog += chunk;
+        }
+      );
+      const startup = await until('execution-side Doctor', 45_000, async () => {
+        if (!live(daemon)) return 'exited';
+        if (
+          executorLog.includes('workspace=lw_local') &&
+          executorLog.includes('Self-hosted agent service is ready at ' + origin) &&
+          (await stat(socketPath).catch(() => null))?.isSocket()
+        )
+          return 'ready';
+      });
+      if (startup === 'ready') {
+        ready = true;
+        break;
       }
-    );
-    const startup = await until('execution-side Doctor', 45_000, async () => {
-      if (!live(daemon)) return 'exited';
-      if (
-        executorLog.includes('workspace=lw_local') &&
-        executorLog.includes('Self-hosted agent service is ready at ' + origin) &&
-        (await stat(socketPath).catch(() => null))?.isSocket()
-      )
-        return 'ready';
-    });
-    if (startup === 'ready') {
-      ready = true;
-      break;
+      assert.match(executorLog, /already owns the local agent runtime/);
     }
-    assert.match(executorLog, /already owns the local agent runtime/);
+    assert.ok(ready, 'executor could not acquire a fresh loopback lease');
+    assert.equal(await realpath(socketPath), join(data, 'run/lody-oss-control.sock'));
+    assert.ok(executionFileLog().includes('control socket listening at ' + socketPath));
+    const status = await fetch(origin + '/session/status', { signal: AbortSignal.timeout(2000) });
+    assert.equal(status.status, 200);
+    assert.equal(await status.text(), 'ok');
+    console.log('Doctor OK', { pid: daemon.pid, workspaceId, origin });
   }
-  assert.ok(ready, 'executor could not acquire a fresh loopback lease');
-  assert.equal(await realpath(socketPath), join(data, 'run/lody-oss-control.sock'));
-  assert.ok(executionFileLog().includes('control socket listening at ' + socketPath));
-  const status = await fetch(origin + '/session/status', { signal: AbortSignal.timeout(2000) });
-  assert.equal(status.status, 200);
-  assert.equal(await status.text(), 'ok');
-  console.log('Doctor OK', { pid: daemon.pid, workspaceId, origin });
+  await startDaemon();
   async function command(args) {
     let out = '';
     const child = launch(process.execPath, ['--import', shim, cli, ...args], cliEnv, (chunk) => {
@@ -425,7 +485,7 @@ async function run() {
     '--arg',
     fakeAgent,
     '--arg',
-    'request',
+    'prompt',
     '--arg',
     receiptPath,
     '--arg',
@@ -437,7 +497,7 @@ async function run() {
     ...createDevBuildOptions(),
     stdin: {
       contents:
-        "export * from '@lody/loro-streams-rpc'; export { sessionDocSchema, buildPendingUserHistoryEntry, buildSessionTurnInputConfig, readSessionHistory } from '@lody/shared';",
+        "export * from '@lody/loro-streams-rpc'; export { sessionDocSchema, buildPendingUserHistoryEntry, buildSessionTurnInputConfig, isSessionHistoryDelivered } from '@lody/shared';",
       resolveDir: join(root, 'apps/cli'),
       sourcefile: 'turn-gate-client.ts',
     },
@@ -453,7 +513,7 @@ async function run() {
     sessionDocSchema,
     buildPendingUserHistoryEntry,
     buildSessionTurnInputConfig,
-    readSessionHistory,
+    isSessionHistoryDelivered,
   } = await import(pathToFileURL(helper).href);
   async function seed(label) {
     return await command([
@@ -488,15 +548,16 @@ async function run() {
   const producer = await openRepo(streams.origin);
   const reader = await openRepo(streams.origin);
 
-  function turn(sessionId, label) {
-    const text = '合成问题 ' + label + '\n  原文保持一致。';
-    const inputBlocks = [{ type: 'text', text }];
+  function turn(sessionId, label, text = '合成问题 ' + label + '\n  原文保持一致。', options = {}) {
+    const inputBlocks = [{ type: 'text', text }, ...(options.attachments ?? [])];
+    const { status, clientNonce, replyToId } = options;
     const inputConfig = buildSessionTurnInputConfig({
       inputBlocks,
-      prompt: text,
-      cliType: 'other',
+      cliType: 'custom',
       agentType: 'wf-turn-gate',
     });
+    inputConfig.inputBlocks = inputBlocks;
+    if (status === 'pending_apply') inputConfig._lodyDeliveryKind = 'steer';
     const timestamp = new Date().toISOString();
     const userTurnId = randomUUID();
     return {
@@ -504,10 +565,20 @@ async function run() {
       userTurnId,
       userId,
       timestamp,
-      inputConfig,
+      inputConfig: { ...inputConfig, _lodyHistory: { status, clientNonce, replyToId } },
       text,
+      promptText: text.trim(),
       entry: {
-        ...buildPendingUserHistoryEntry({ userId, inputBlocks, timestamp, inputConfig }),
+        ...buildPendingUserHistoryEntry({
+          userId,
+          inputBlocks,
+          timestamp,
+          inputConfig,
+          status,
+          clientNonce,
+          replyToId,
+          preserveText: true,
+        }),
         id: userTurnId,
       },
     };
@@ -575,12 +646,12 @@ async function run() {
 
   async function read(sessionId) {
     await sync(reader, sessionId);
-    return await withHistory(
-      reader,
-      sessionId,
-      sessionDocSchema,
-      (mirror) => mirror.getState().history
-    );
+    const lease = await reader.acquireDoc(docId(sessionId));
+    try {
+      return lease.doc.getList('history').toJSON();
+    } finally {
+      await lease.release();
+    }
   }
 
   const order = ['user:A', 'assistant:A', 'user:B', 'assistant:B'];
@@ -619,12 +690,204 @@ async function run() {
         );
       }
     );
-    const projected = observation(readSessionHistory(raw), a, b);
+    const projected = observation(raw, a, b);
     assert.deepEqual(projected.reader_order, order, JSON.stringify(observation(raw, a, b)));
     for (const turn of [a, b]) assert.equal(receipts(turn).length, 1);
     assert.equal(projected.user_A_rows, 1);
     assert.equal(projected.user_A_same_text, true);
     return projected;
+  }
+
+  async function startHeldSteer(sessionId, attachments = [], baseline = false) {
+    await sync(producer, sessionId);
+    const a = turn(sessionId, 'steer A', 'WFHOLD turn-gate-a');
+    const { ack } = await send(a);
+    await publish(a);
+    assert.equal((await ack)?.disposition, 'accepted');
+    await until(
+      'A is running and emitted a tool step',
+      15_000,
+      async () =>
+        receipt(a) &&
+        (await read(sessionId)).some(
+          (row) =>
+            row.id === 'assistant:' + a.userTurnId &&
+            row.items?.some((item) => item.toolCallId === 'hold-turn-gate-a')
+        )
+    );
+    const text = baseline ? 'WFSTEER turn-gate-b' : '  WFSTEER turn-gate-b  \n';
+    const b = turn(sessionId, 'steer B', text, {
+      status: 'pending_apply',
+      clientNonce: randomUUID(),
+      replyToId: a.userTurnId,
+      attachments,
+    });
+    const steerResponse = rpc.requestSessionSteer({
+      ...b,
+      expectedTurnId: 'assistant:' + a.userTurnId,
+      timeoutMs: 15_000,
+    });
+    const steered = await until('B entered prompt-channel steer', 10_000, () => receipt(b));
+    assert.ok(steered.steerId && steered.prevPending);
+    await writeFile(join(runtime, 'release-turn-gate-b'), '');
+    assert.equal((await steerResponse)?.applied, true);
+    await writeFile(join(runtime, 'release-turn-gate-a'), '');
+    return { a, b };
+  }
+
+  async function runAppliedSteer() {
+    const steer = await seed('steer without user history');
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS9sAAAAASUVORK5CYII=',
+      'base64'
+    );
+    const file = Buffer.from('Synthetic file attachment\n');
+    const image = {
+      type: 'image',
+      imageId: randomUUID(),
+      fileName: 'pixel.png',
+      mimeType: 'image/png',
+      sizeBytes: png.length,
+    };
+    const attachment = {
+      type: 'file',
+      fileId: 'file-' + randomUUID(),
+      fileName: 'fixture.txt',
+      mimeType: 'text/plain',
+      textPreview: true,
+      sizeBytes: file.length,
+      sha256: createHash('sha256').update(file).digest('hex'),
+      transport: 'local',
+      machineId: seeded.machineId,
+      uploadedAt: Date.now(),
+    };
+    const imageDir = join(data, 'session-images', workspaceId, steer.sessionId);
+    const fileDir = join(data, 'session-files', workspaceId, steer.sessionId);
+    await mkdir(imageDir, { recursive: true });
+    await mkdir(fileDir, { recursive: true });
+    await writeFile(join(imageDir, image.imageId), png);
+    await writeFile(join(imageDir, image.imageId + '.meta.json'), JSON.stringify(image));
+    await writeFile(join(fileDir, attachment.fileId), file);
+    const steered = await startHeldSteer(steer.sessionId, [image, attachment]);
+    const c = turn(steer.sessionId, 'steer C');
+    const d = turn(steer.sessionId, 'steer D');
+    for (const next of [c, d]) {
+      await send(next);
+      await publish(next);
+    }
+    const all = [steered.a, steered.b, c, d];
+    const history = await until(
+      'A through D finished in the raw steer history',
+      75_000,
+      async () => {
+        const rows = await read(steer.sessionId);
+        return (
+          all.every((turn) =>
+            rows.some(
+              (row) =>
+                row.id === 'assistant:' + turn.userTurnId &&
+                row.finished &&
+                row.items?.some((item) => item.text?.includes('Completed ' + turn.promptText))
+            )
+          ) && rows
+        );
+      }
+    );
+    const ids = all.flatMap(({ userTurnId }) => [userTurnId, 'assistant:' + userTurnId]);
+    assert.deepEqual(
+      history.filter((row) => ids.includes(row.id)).map((row) => row.id),
+      ids
+    );
+    const bRow = history.find((row) => row.id === steered.b.userTurnId);
+    assert.equal(bRow.status, 'handled');
+    assert.ok(isSessionHistoryDelivered(bRow));
+    assert.equal(bRow.inputConfig._lodyDeliveryKind, 'steer');
+    assert.equal(bRow.clientNonce, steered.b.entry.clientNonce);
+    assert.equal(bRow.replyToId, steered.b.entry.replyToId);
+    assert.equal(bRow.items[0].text, steered.b.text);
+    for (const field of ['id', 'role', 'userId', 'timestamp', 'finished', 'fileDiff']) {
+      assert.deepEqual(bRow[field], steered.b.entry[field]);
+    }
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(bRow.inputConfig)),
+      JSON.parse(JSON.stringify(steered.b.entry.inputConfig))
+    );
+    for (const [i, originalItem] of [image, attachment].entries()) {
+      for (const [key, value] of Object.entries(originalItem)) {
+        assert.deepEqual(bRow.items[i + 1][key], value);
+      }
+    }
+    const prompt = receipt(steered.b);
+    assert.equal(prompt.images?.[0], png.toString('base64'));
+    const fileLink = prompt.resources?.find((uri) => uri.endsWith('fixture.txt'));
+    assert.ok(fileLink, JSON.stringify(prompt.resources));
+    const agentFile = fileURLToPath(fileLink);
+    assert.ok((await realpath(agentFile)).startsWith(runtime + '/'));
+    assert.deepEqual(readFileSync(agentFile), file);
+    assert.ok(gateLine(steered.b).includes('(user-turn-recovered)'));
+    assert.ok(
+      executionFileLog()
+        .split('\n')
+        .some(
+          (line) =>
+            line.includes('[WARN]') && line.includes('Recovered user turn ' + steered.b.userTurnId)
+        )
+    );
+    for (const turn of all) assert.equal(receipts(turn).length, 1);
+    report.steer = {
+      reader_order: [
+        'user:A',
+        'assistant:A',
+        'user:B',
+        'assistant:B',
+        'user:C',
+        'assistant:C',
+        'user:D',
+        'assistant:D',
+      ],
+      status: bRow.status,
+      delivered_in_reader: true,
+      delivery_kind: bRow.inputConfig._lodyDeliveryKind,
+      steer_id: prompt.steerId,
+      exact_text: true,
+      client_nonce: true,
+      reply_to: true,
+      real_image_and_file: true,
+    };
+  }
+
+  if (baselineOnly) {
+    const { a, b } = await startHeldSteer(seeded.sessionId, [], true);
+    const c = turn(a.sessionId, 'steer baseline C');
+    const d = turn(a.sessionId, 'steer baseline D');
+    for (const next of [c, d]) {
+      await send(next);
+      await publish(next);
+    }
+    const lastGateLog = await until('old steer gate stall warning', 30_000, () =>
+      executionFileLog()
+        .split('\n')
+        .find((line) => line.includes(b.userTurnId) && line.includes('did not sync within'))
+    );
+    const start = performance.now();
+    await delay(121_000, undefined, { signal });
+    const waited_s = Math.floor((performance.now() - start) / 1000);
+    assert.ok(live(daemon));
+    assert.equal(receipts(c).length, 0);
+    assert.equal(receipts(d).length, 0);
+    assert.ok(!(await read(a.sessionId)).some((entry) => entry.id === b.userTurnId));
+    Object.assign(report, {
+      ref: steerBaselineRef,
+      steer: {
+        later_turn_ran: false,
+        later_c_executions: receipts(c).length,
+        later_d_executions: receipts(d).length,
+        waited_s,
+        last_gate_log: lastGateLog,
+        steer_id: receipt(b).steerId,
+      },
+    });
+    return;
   }
 
   const sessionId = seeded.sessionId;
@@ -641,7 +904,7 @@ async function run() {
   const originalLease = await original.acquireDoc(docId(sessionId));
   try {
     originalLease.doc.import(producerLease.doc.export({ mode: 'snapshot' }));
-    await writeTurn(original, a);
+    await writeTurn(original, { ...a, entry: { ...a.entry, replyToId: 'late-source-marker' } });
   } finally {
     await originalLease.release();
     await producerLease.release();
@@ -671,6 +934,12 @@ async function run() {
   await publish(local);
   const later_turn_start_s = (Date.parse(bReceipt.ts) - bSentAt) / 1000;
   assert.ok(later_turn_start_s >= 0 && later_turn_start_s <= 60);
+  const gateWait = Number(/after (\d+)ms/.exec(gateLine(a))?.[1]);
+  assert.ok(
+    gateWait >= 60_000,
+    `B's document import must extend A's idle deadline: ${gateLine(a)}`
+  );
+  report.sync_progress = { import_extended_deadline: true, gate_wait_ms: gateWait };
   report.stalled = { later_turn_ran: true, later_turn_start_s, ...(await waitForReplies(a, b)) };
 
   const localReceipt = await until('local control C entered the fake agent', 60_000, () =>
@@ -682,13 +951,18 @@ async function run() {
 
   await connectRepo(original, streams.origin);
   await sync(original, sessionId);
-  const late = await until('original A imported by independent reader', 20_000, async () => {
+  let lateRows;
+  const late = await until('original A imported by independent reader', 40_000, async () => {
     const history = await read(sessionId);
-    return history.filter((entry) => entry.id === a.userTurnId).length === 2 && history;
+    lateRows = history.filter((entry) => entry.id === a.userTurnId);
+    return lateRows.length === 1 && lateRows[0].replyToId === 'late-source-marker' && history;
+  }).catch((error) => {
+    throw new Error(`${error.message}; last A rows: ${JSON.stringify(lateRows)}`);
   });
-  report.late_copy = observation(readSessionHistory(late), a, b);
+  report.late_copy = observation(late, a, b);
   assert.deepEqual(report.late_copy.reader_order, order);
   assert.equal(report.late_copy.user_A_rows, 1);
+  assert.equal(late.find((row) => row.id === a.userTurnId).status, 'handled');
   for (const turn of [a, b, local]) assert.equal(receipts(turn).length, 1);
 
   async function finishPair(label, first) {
@@ -697,6 +971,7 @@ async function run() {
         (entry) => entry.id === 'assistant:' + first.userTurnId && entry.finished
       )
     );
+    await sync(producer, first.sessionId);
     const second = turn(first.sessionId, label + ' B');
     const { ack } = await send(second);
     await publish(second);
@@ -772,6 +1047,98 @@ async function run() {
     reader_had_a_first: true,
     ...(await finishPair('mobile first', mobileA)),
   };
+  async function earlyOriginal(label, peer) {
+    const { sessionId } = await seed(label);
+    await sync(producer, sessionId);
+    const source = await LoroRepo.create({});
+    repos.add(source);
+    const tag = 'gate-restart-' + label;
+    const a = turn(sessionId, label, 'WFHOLD ' + tag);
+    const theOriginal = { ...a, entry: { ...a.entry, replyToId: 'arrived-during-a' } };
+    const upstream = await producer.acquireDoc(docId(sessionId));
+    const privateDoc = await source.acquireDoc(docId(sessionId));
+    try {
+      privateDoc.doc.setPeerId(peer);
+      privateDoc.doc.import(upstream.doc.export({ mode: 'snapshot' }));
+      await writeTurn(source, theOriginal);
+      await send(a);
+      await until('held turn backfilled before finish', 70_000, async () => {
+        const rows = await read(sessionId);
+        return (
+          rows.some((row) => row.id === a.userTurnId && row.rpcTurnHistory) &&
+          rows.some((row) => row.id === 'assistant:' + a.userTurnId && row.finished !== true)
+        );
+      });
+      const readerDoc = await reader.acquireDoc(docId(sessionId));
+      const merged = new LoroDoc();
+      try {
+        merged.import(readerDoc.doc.export({ mode: 'snapshot' }));
+        merged.import(privateDoc.doc.export({ mode: 'update' }));
+      } finally {
+        await readerDoc.release();
+      }
+      const candidates = merged
+        .getList('history')
+        .toJSON()
+        .filter((row) => row.id === a.userTurnId);
+      assert.equal(candidates.length, 2);
+      const originalFirst = candidates[0].rpcTurnHistory !== true;
+
+      await connectRepo(source, streams.origin);
+      await sync(source, sessionId);
+      await until('original merged while A still running', 20_000, async () => {
+        const rows = await read(sessionId);
+        const userRows = rows.filter((row) => row.id === a.userTurnId);
+        return (
+          userRows.length === 1 &&
+          userRows[0].replyToId === 'arrived-during-a' &&
+          rows.some((row) => row.id === 'assistant:' + a.userTurnId && row.finished !== true)
+        );
+      });
+      await writeFile(join(runtime, 'release-' + tag), '');
+      await until('A handled in the unique raw row', 20_000, async () => {
+        const rows = await read(sessionId);
+        return (
+          rows.filter((row) => row.id === a.userTurnId).length === 1 &&
+          rows.some((row) => row.id === a.userTurnId && row.status === 'handled') &&
+          rows.some((row) => row.id === 'assistant:' + a.userTurnId && row.finished)
+        );
+      });
+      return { a, originalFirst };
+    } finally {
+      await privateDoc.release();
+      await upstream.release();
+    }
+  }
+
+  const early = [
+    await earlyOriginal('small-peer', '1'),
+    await earlyOriginal('large-peer', '18446744073709551614'),
+  ];
+  assert.notEqual(
+    early[0].originalFirst,
+    early[1].originalFirst,
+    'exercise both merged list orders'
+  );
+  const oldPid = daemon.pid;
+  const stopped = once(daemon, 'close', { signal: AbortSignal.timeout(15_000) });
+  daemon.kill('SIGTERM');
+  await stopped;
+  await startDaemon();
+  assert.notEqual(oldPid, daemon.pid);
+  report.early_copies = [];
+  for (const { a, originalFirst } of early) {
+    report.early_copies.push({
+      original_first: originalFirst,
+      ...(await finishPair(
+        originalFirst ? 'original first after restart' : 'recovered first after restart',
+        a
+      )),
+      original_executions: receipts(a).length,
+    });
+  }
+
+  await runAppliedSteer();
   report.executor_alive = Boolean(live(daemon) && live(streams.child));
   assert.equal(report.executor_alive, true);
 }
@@ -789,5 +1156,8 @@ try {
     process.removeListener('SIGINT', abort);
   }
 }
-await writeFile(join(proof, 'gate.json'), JSON.stringify(report, null, 2) + '\n');
+await writeFile(
+  baselineOnly ? join(scratch, 'baseline-steer.json') : join(proof, 'gate.json'),
+  JSON.stringify(report, null, 2) + '\n'
+);
 console.log(JSON.stringify(report, null, 2));

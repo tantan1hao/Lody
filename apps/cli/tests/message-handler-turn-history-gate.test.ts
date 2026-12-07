@@ -227,13 +227,32 @@ describe('MessageHandler turn history gate (RPC fast path ordering)', () => {
     }
   });
 
-  it('does not gate turns dispatched from local history (crdt source)', async () => {
+  it('persists buffered output if the RPC history payload is unavailable', async () => {
+    const sessionId = 's-gate-missing' as SessionId;
+    const userTurnId = 'user-without-payload';
+    const { repo, doc, handler } = await createHandlerHarness(sessionId);
+    try {
+      const turnId = handler.beginConversationTurn(sessionId, userTurnId, {
+        dispatchSource: 'rpc',
+        sessionDoc: doc,
+      });
+      handler.enqueueACPUpdate(sessionId, agentChunk(sessionId, 'keep this reply'));
+      await vi.advanceTimersByTimeAsync(DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
+      expect(await doc.getHistory()).toMatchObject([
+        { id: turnId, role: 'assistant', items: [{ type: 'text', text: 'keep this reply' }] },
+      ]);
+    } finally {
+      await destroyRepoOnRealTimers(repo);
+    }
+  });
+
+  it('places a CRDT reply before an already queued follow-up without waiting at the gate', async () => {
     const sessionId = 's-gate-3' as SessionId;
     const userTurnId = 'user-turn-3';
     const { repo, doc, handler } = await createHandlerHarness(sessionId);
 
     try {
-      await doc.updateHistory((history) => [...history, userEntry(userTurnId)]);
+      await doc.updateHistory((history) => [...history, userEntry(userTurnId), userEntry('queued')]);
       const turnId = handler.beginConversationTurn(sessionId, userTurnId, {
         dispatchSource: 'crdt',
         sessionDoc: doc,
@@ -246,6 +265,7 @@ describe('MessageHandler turn history gate (RPC fast path ordering)', () => {
       expect(history.map((entry) => [entry.role, entry.id])).toEqual([
         ['user', userTurnId],
         ['assistant', turnId],
+        ['user', 'queued'],
       ]);
     } finally {
       await destroyRepoOnRealTimers(repo);

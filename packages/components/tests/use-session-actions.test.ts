@@ -811,6 +811,8 @@ describe('useSessionActions', () => {
         userId: 'user-1',
         timestamp: '2026-07-05T00:00:00.000Z',
         status: 'pending',
+        clientNonce: 'source-nonce',
+        replyToId: 'previous-message',
         read: false,
         inputConfig: {
           prompt: 'hello',
@@ -859,7 +861,15 @@ describe('useSessionActions', () => {
 
     // The facade routes local machines over the local socket RPC and remote
     // machines over the cloud stream; the durable pointer remains recovery truth.
-    expect(requestSessionDispatchTurn).toHaveBeenCalledTimes(1);
+    expect(requestSessionDispatchTurn).toHaveBeenCalledExactlyOnceWith(
+      machineId,
+      expect.objectContaining({
+        sessionId, userTurnId,
+        inputConfig: expect.objectContaining({
+          _lodyHistory: { clientNonce: 'source-nonce', replyToId: 'previous-message', status: 'pending' },
+        }),
+      })
+    );
     expect(writerUpsertDocMeta).toHaveBeenCalledWith(
       getSessionRoomId(sessionId),
       expect.objectContaining({ latestUserMsgId: userTurnId })
@@ -930,6 +940,15 @@ describe('useSessionActions', () => {
       actions.requestSessionSteer(sessionId, 'assistant:user-1', userTurnId, { machineId })
     ).resolves.toBe(false);
 
+    expect(requestSessionSteer).toHaveBeenCalledWith(
+      machineId,
+      expect.objectContaining({
+        inputConfig: expect.objectContaining({
+          _lodyHistory: expect.objectContaining({ status: 'pending_apply' }),
+        }),
+      }),
+      expect.anything()
+    );
     expect(history[0]).toMatchObject({ status: 'pending', read: false });
     expect(requestSessionDispatchTurn).toHaveBeenCalledWith(
       machineId,
