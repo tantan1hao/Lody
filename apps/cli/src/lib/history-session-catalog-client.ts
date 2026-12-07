@@ -24,11 +24,60 @@ import {
   type ACPSessionId,
   getLocalProjectHistoryProviderKey,
   type LocalProjectHistoryProvider,
+  type LocalProjectId,
 } from '@lody/shared';
 import { LODY_EXTENSION_METHODS } from 'acp-extension-core';
 
 const ACP_OPERATION_TIMEOUT_MS = 120_000;
 const ACP_PROCESS_EXIT_TIMEOUT_MS = 3_000;
+const HISTORY_START_WARNING_INTERVAL_MS = 10 * 60_000;
+const historyStartWarnings = new Map<string, number>();
+
+export class HistoryAdapterStartError extends Error {}
+
+type HistoryProject = {
+  localProjectId: LocalProjectId;
+  workdir: string;
+  provider: LocalProjectHistoryProvider;
+  logger: Logger;
+};
+
+function historyStartFailure(project: HistoryProject, reason: string, cause?: unknown) {
+  const { localProjectId, workdir, provider, logger } = project;
+  const message =
+    `History sync skipped for project ${localProjectId} (${workdir}), ` +
+    `${getProviderLabel(provider)}: ${reason}`;
+  const key = JSON.stringify([localProjectId, reason]);
+  const now = performance.now();
+  if ((historyStartWarnings.get(key) ?? -Infinity) <= now) {
+    for (const [entry, expiresAt] of historyStartWarnings) {
+      if (expiresAt <= now) historyStartWarnings.delete(entry);
+    }
+    historyStartWarnings.set(key, now + HISTORY_START_WARNING_INTERVAL_MS);
+    logger.warn(message);
+  }
+  return new HistoryAdapterStartError(message, { cause });
+}
+
+function isMissingDirectory(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+  );
+}
+
+async function getProjectDirectoryFailure(workdir: string): Promise<string | undefined> {
+  try {
+    if ((await fs.stat(workdir)).isDirectory()) return;
+  } catch (error) {
+    if (!isMissingDirectory(error)) {
+      return `Could not access project directory: ${formatErrorMessage(error)}`;
+    }
+  }
+  return 'Project directory does not exist';
+}
+
 /**
  * Upper bound on how many sessions one project's history catalog keeps.
  *
@@ -46,14 +95,14 @@ const ACP_PROCESS_EXIT_TIMEOUT_MS = 3_000;
 export const MAX_LOCAL_PROJECT_HISTORY_CATALOG_SESSIONS = 2000;
 
 function waitForChildProcessExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null) {
+  if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve(true);
   }
 
   return new Promise((resolve) => {
     const timeout = setTimeout(() => {
       child.off('exit', onExit);
-      resolve(child.exitCode !== null);
+      resolve(child.exitCode !== null || child.signalCode !== null);
     }, timeoutMs);
     const onExit = () => {
       clearTimeout(timeout);
@@ -72,7 +121,7 @@ function signalChildProcess(child: ChildProcess, signal: NodeJS.Signals): void {
 }
 
 async function terminateChildProcess(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) {
+  if (child.exitCode !== null || child.signalCode !== null) {
     return;
   }
 
@@ -151,12 +200,19 @@ export async function resolveHistoryACPProcessLaunch(args: {
   };
 }
 
-async function createHistoryAcpConnection(args: {
-  provider: LocalProjectHistoryProvider;
-  workdir: string;
-  logger: Logger;
-}): Promise<HistoryAcpConnection> {
-  const launch = await resolveHistoryACPProcessLaunch({ provider: args.provider });
+async function createHistoryAcpConnection(args: HistoryProject): Promise<HistoryAcpConnection> {
+  const directoryFailure = await getProjectDirectoryFailure(args.workdir);
+  if (directoryFailure) throw historyStartFailure(args, directoryFailure);
+
+  const launch = await resolveHistoryACPProcessLaunch({ provider: args.provider }).catch(
+    (error: unknown) => {
+      throw historyStartFailure(
+        args,
+        `Could not resolve history adapter: ${formatErrorMessage(error)}`,
+        error
+      );
+    }
+  );
   // Same ENOENT trap as startLocalAcpAgent: a GUI/daemon launch inherits a
   // minimal PATH, so overlay the login-shell env (+ default fallback dirs) before
   // spawning the history-sync agent binary.
@@ -171,13 +227,30 @@ async function createHistoryAcpConnection(args: {
       logger: args.logger,
     },
     async () => {
-      const agentProcess = spawnAcpProcess({
-        cliType: args.provider.cliType,
-        agentType: args.provider.agentType,
-        workdir: args.workdir,
-        env,
-        command: launch.command,
-        args: launch.args,
+      const agentProcess = await new Promise<ChildProcess>((resolve, reject) => {
+        const child = spawnAcpProcess({
+          cliType: args.provider.cliType,
+          agentType: args.provider.agentType,
+          workdir: args.workdir,
+          env,
+          command: launch.command,
+          args: launch.args,
+        });
+        // A failed spawn emits 'error' asynchronously. Attach before touching
+        // ACP stdio, and keep the listener through child teardown.
+        child.on('error', reject);
+        child.once('spawn', () => resolve(child));
+      }).catch(async (error: unknown) => {
+        // The directory can disappear after the preflight and before spawn.
+        const missing = isMissingDirectory(error)
+          ? await getProjectDirectoryFailure(args.workdir)
+          : undefined;
+        throw historyStartFailure(
+          args,
+          missing ??
+            `Could not start history adapter ${launch.command}: ${formatErrorMessage(error)}`,
+          error
+        );
       });
 
       agentProcess.stderr?.setEncoding('utf8');
@@ -190,9 +263,7 @@ async function createHistoryAcpConnection(args: {
 
       if (!agentProcess.stdout || !agentProcess.stdin) {
         await terminateChildProcess(agentProcess);
-        throw new Error(
-          `${getProviderLabel(args.provider)} ACP process did not expose stdio streams`
-        );
+        throw historyStartFailure(args, 'History adapter did not expose ACP stdio streams');
       }
 
       const output = createStdoutReadableStream(agentProcess.stdout);
@@ -218,7 +289,11 @@ async function createHistoryAcpConnection(args: {
         return { agentProcess, connection, collector, initResponse };
       } catch (error) {
         await terminateChildProcess(agentProcess);
-        throw error;
+        throw historyStartFailure(
+          args,
+          `Could not initialize history adapter ${launch.command}: ${formatErrorMessage(error)}`,
+          error
+        );
       }
     }
   );
@@ -342,6 +417,7 @@ export function dedupeHistorySessionsById(sessions: SessionInfo[]): SessionInfo[
 
 export async function listHistorySessionsForLocalProject(args: {
   provider: LocalProjectHistoryProvider;
+  localProjectId: LocalProjectId;
   rootPath: string;
   logger: Logger;
   requiredSessionIds?: readonly string[];
@@ -356,9 +432,8 @@ export async function listHistorySessionsForLocalProject(args: {
 
   for (const cwd of queryPaths) {
     const { agentProcess, connection, initResponse } = await createHistoryAcpConnection({
-      provider: args.provider,
+      ...args,
       workdir: cwd,
-      logger: args.logger,
     });
     try {
       if (!initResponse.agentCapabilities?.sessionCapabilities?.list) {
@@ -391,15 +466,15 @@ export async function listHistorySessionsForLocalProject(args: {
 
 export async function loadHistorySessionReplay(args: {
   provider: LocalProjectHistoryProvider;
+  localProjectId: LocalProjectId;
   rootPath: string;
   acpSessionId: ACPSessionId;
   logger: Logger;
 }): Promise<AcpSessionNotification[]> {
   const cwd = path.resolve(args.rootPath);
   const { agentProcess, connection, collector, initResponse } = await createHistoryAcpConnection({
-    provider: args.provider,
+    ...args,
     workdir: cwd,
-    logger: args.logger,
   });
 
   try {
