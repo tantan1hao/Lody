@@ -35,11 +35,11 @@ export const loadMobileChatList = deferred(
 );
 export const loadMachineRpc = deferred(
   'workspace-machine-rpc',
-  () => import('@/providers/workspace-machine-rpc')
+  () => import('../providers/workspace-machine-rpc')
 );
 export const loadDocumentMirrors = deferred(
   'workspace-document-mirrors',
-  () => import('@/providers/workspace-document-mirrors')
+  () => import('../providers/workspace-document-mirrors')
 );
 export const loadSessionDetail = deferred(
   'session-detail',

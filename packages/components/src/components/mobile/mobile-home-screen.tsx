@@ -1513,7 +1513,7 @@ export function MobileHomeScreen({
      overlap: search exits first (fast top→bottom fade), then the pill
      mounts; on restore the pill unmounts immediately and search fades
      back in. */
-  const linkHint = mobileLinkHint(connectionUiState);
+  const linkHint = mobileLinkHint(connectionUiState, labels.connectionBanner);
   const wantStatusSlot = pullDistance > 0 || isPullingRefresh;
   /* Keep search mounted for the exit transition; opacity/transform are
      driven by `searchOpaque`. Pill only mounts once `statusRevealed`. */
