@@ -24,6 +24,7 @@ collapse and age folding only affect presentation.
 Resolve a task's ledger `sessionId` against visible session rows by exact ID.
 Carry the task provenance on the navigation history entry so the session can
 show its task strip and return to the source. Normal session navigation uses
-the same composer and does not inherit the task provenance. A missing match
-opens task details, where the existing steering capability still governs
-whether the task can receive a message.
+the same composer and does not inherit the task provenance. On the supervisor
+board, a missing match opens task details and uses the existing steering
+capability. In the sidebar, questions, coordinator-owned tasks and missing
+matches open the resolved main brain with a focused draft for the task.

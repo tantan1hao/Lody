@@ -9,6 +9,7 @@ import { sessionMetaCacheAtom } from '@/atoms/doc-meta';
 import { localMachineIdAtom } from '@/atoms/local-probe';
 import { mainBrainSessionIdAtom } from '@/atoms/sidebar-state';
 import { useSessionActions } from '@/hooks/use-session-actions';
+import { LOCAL_FULL_MAIN_BRAIN_ID } from '@/lib/local-full-board';
 import { prepareAndWriteLocalProject } from '@/lib/local-project-import';
 import {
   MAIN_BRAIN_PREFERRED_MACHINE_ID,
@@ -28,12 +29,23 @@ export const pendingMainBrainMessageAtom = atom<{ sessionId: SessionId; text: st
   null
 );
 
+export const pendingMainBrainDraftAtom = atom<{ sessionId: SessionId; text: string } | null>(null);
+
 export const resolvedMainBrainSessionAtom = atom((get) => {
   const cache = get(sessionMetaCacheAtom);
   const savedSessionId = get(mainBrainSessionIdAtom);
   const saved = savedSessionId ? cache[getSessionRoomId(savedSessionId as SessionId)] : undefined;
-  if (saved && !saved.isArchived && !saved.parentSessionId) return saved;
-  return resolveMainBrainSession(Object.values(cache), savedSessionId);
+  if (saved && saved.id !== LOCAL_FULL_MAIN_BRAIN_ID && !saved.isArchived && !saved.parentSessionId)
+    return saved;
+  const sessions = Object.values(cache);
+  const preview = cache[getSessionRoomId(LOCAL_FULL_MAIN_BRAIN_ID)];
+  if (!preview) return resolveMainBrainSession(sessions, savedSessionId);
+  return (
+    resolveMainBrainSession(
+      sessions.filter((session) => session.id !== LOCAL_FULL_MAIN_BRAIN_ID),
+      savedSessionId
+    ) ?? resolveMainBrainSession([preview], savedSessionId)
+  );
 });
 
 export function useMainBrainSession() {
@@ -111,8 +123,7 @@ export function useMainBrainSession() {
     });
 
     const isClaudeOnMini =
-      agentConfig.machineId === MAIN_BRAIN_PREFERRED_MACHINE_ID &&
-      isClaudeAgentConfig(agentConfig);
+      agentConfig.machineId === MAIN_BRAIN_PREFERRED_MACHINE_ID && isClaudeAgentConfig(agentConfig);
     if (!isClaudeOnMini) {
       toast.info(`未检测到 Mac mini Claude Code，主脑暂用 ${agentConfig.name}`);
     }
