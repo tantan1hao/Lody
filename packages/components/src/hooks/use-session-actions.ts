@@ -363,7 +363,8 @@ export type SessionActions = {
   createSession: (payload: SessionToCreate) => Promise<CreateSessionResult>;
   startSession: (
     payload: SessionToCreate,
-    history: Omit<SessionHistoryInput, 'id'>
+    history: Omit<SessionHistoryInput, 'id'>,
+    options?: { fromComposer: true }
   ) => Promise<StartSessionResult>;
   addSessionHistory: (
     sessionId: SessionId,
@@ -397,6 +398,7 @@ export type SessionActions = {
     outcome: 'queue' | 'cancel'
   ) => Promise<void>;
   touchSessionActivity: (sessionId: SessionId) => Promise<void>;
+  recordComposerSend: (sessionId: SessionId, sentAt: number) => Promise<void>;
   updateSessionStatus: (sessionId: SessionId, status: SessionStatus) => Promise<void>;
   updateSessionTitle: (sessionId: SessionId, title: string) => Promise<void>;
   /** Reassign `SessionMeta.userId` to another workspace member. */
@@ -436,6 +438,7 @@ const extractSessionStatus = (value: unknown): Session['status'] | undefined => 
 type SessionActivityProposal = {
   lastMessageAt?: number;
   lastReadAt?: number;
+  lastComposerSendAt?: number;
 };
 
 function getFiniteTimestamp(value: unknown): number | null {
@@ -457,6 +460,12 @@ function buildSessionActivityPatch(
     const current = getFiniteTimestamp(meta?.lastReadAt);
     if (current === null || proposal.lastReadAt > current) {
       patch.lastReadAt = proposal.lastReadAt;
+    }
+  }
+  if (proposal.lastComposerSendAt !== undefined) {
+    const current = getFiniteTimestamp(meta?.lastComposerSendAt);
+    if (current === null || proposal.lastComposerSendAt > current) {
+      patch.lastComposerSendAt = proposal.lastComposerSendAt;
     }
   }
   return patch;
@@ -679,7 +688,8 @@ export function useSessionActions(): SessionActions {
   const startSession = useCallback(
     async (
       payload: SessionToCreate,
-      history: Omit<SessionHistoryInput, 'id'>
+      history: Omit<SessionHistoryInput, 'id'>,
+      options?: { fromComposer: true }
     ): Promise<StartSessionResult> => {
       if (!runtime) {
         throw new Error('Runtime not ready');
@@ -691,6 +701,10 @@ export function useSessionActions(): SessionActions {
       // never make the session look empty (empty tabs are deleted, not
       // archived).
       sessionMeta.lastMessageAt = getServerNow();
+      if (options?.fromComposer) {
+        sessionMeta.lastComposerSendAt = sessionMeta.lastMessageAt;
+        sessionMeta.lastReadAt = sessionMeta.lastMessageAt;
+      }
       const sessionRoomId = getSessionRoomId(sessionId);
       const historyEntry = { ...history, id: uuidv4() } as SessionHistory;
       const inputConfig = normalizeSessionTurnInputConfig(historyEntry.inputConfig);
@@ -1179,6 +1193,14 @@ export function useSessionActions(): SessionActions {
     [runtime]
   );
 
+  const recordComposerSend = useCallback(
+    async (sessionId: SessionId, sentAt: number) => {
+      if (!runtime) throw new Error('Runtime not ready');
+      await upsertSessionActivityPatch(runtime, sessionId, { lastComposerSendAt: sentAt });
+    },
+    [runtime]
+  );
+
   const markSessionRead = useCallback(
     async (sessionId: SessionId, lastMessageAt?: number | null) => {
       if (!runtime) {
@@ -1566,6 +1588,7 @@ export function useSessionActions(): SessionActions {
     requestSessionSteer,
     resolvePendingSessionSteer,
     touchSessionActivity,
+    recordComposerSend,
     updateSessionStatus,
     updateSessionTitle,
     transferSessionOwner,

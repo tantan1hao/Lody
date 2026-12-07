@@ -1,6 +1,14 @@
 import { Duration, Effect, Fiber, TestClock, TestContext } from 'effect';
-import { describe, expect, it } from 'vitest';
-import { deriveLodyConnectionUiState } from '../src/atoms/control-connection';
+import { createStore } from 'jotai';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  browserOnlineAtom,
+  dataSaverAtom,
+  deriveLodyConnectionUiState,
+  lodyConnectionProbeEffectAtom,
+  lodyConnectionProbeUrlAtom,
+  lodyControlConnectionStateAtom,
+} from '../src/atoms/control-connection';
 import {
   computeLocalReconnectDelayMs,
   waitForLocalReconnectDelayEffect,
@@ -88,6 +96,127 @@ describe('deriveLodyConnectionUiState', () => {
     ).toBe('offline');
   });
 });
+
+it('classifies probes from live timing when the shared buffer has no entries', async () => {
+  vi.useFakeTimers();
+  const endpoint = 'https://fixture.invalid/probe';
+  const queueMs = 2_000;
+  let wireMs: number | undefined = 100;
+  let report:
+    | ((entry: { name: string; requestStart: number; responseEnd: number }) => void)
+    | undefined;
+
+  class ProbeObserver {
+    static supportedEntryTypes = ['resource'];
+
+    constructor(callback: (list: { getEntries: () => unknown[] }) => void) {
+      report = (entry) => callback({ getEntries: () => [entry] });
+    }
+
+    observe() {}
+
+    disconnect() {
+      report = undefined;
+    }
+  }
+
+  vi.stubGlobal('PerformanceObserver', ProbeObserver);
+  vi.stubGlobal('performance', {
+    now: () => Date.now(),
+    getEntriesByName: () => [],
+  });
+  vi.stubGlobal('fetch', async (url: string) => {
+    const wire = wireMs;
+    const queue = wire === undefined ? 0 : queueMs;
+    const requestStart = Date.now() + queue;
+    await new Promise((resolve) => setTimeout(resolve, queue + (wire ?? 100)));
+    if (wire !== undefined) report?.({ name: url, requestStart, responseEnd: Date.now() });
+    return new Response('ok');
+  });
+
+  const store = createStore();
+  store.set(browserOnlineAtom, true);
+  store.set(lodyControlConnectionStateAtom, 'online');
+  store.set(lodyConnectionProbeUrlAtom, endpoint);
+  const dispose = store.sub(lodyConnectionProbeEffectAtom, () => {});
+  try {
+    await vi.advanceTimersByTimeAsync(10_300);
+    expect(store.get(dataSaverAtom)).toBe(false);
+
+    wireMs = 1_700;
+    await vi.advanceTimersByTimeAsync(11_400);
+    expect(store.get(dataSaverAtom)).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_700);
+    expect(store.get(dataSaverAtom)).toBe(true);
+
+    wireMs = 100;
+    await vi.advanceTimersByTimeAsync(8_200);
+    expect(store.get(dataSaverAtom)).toBe(true);
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(store.get(dataSaverAtom)).toBe(false);
+
+    wireMs = undefined;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.get(dataSaverAtom)).toBe(false);
+  } finally {
+    dispose();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['redacted', 'missing'])(
+  'classifies completed probes by total time when timing is %s',
+  async (timing) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('performance', { now: () => Date.now() });
+    let report: ((name: string) => void) | undefined;
+    let duration = 1_475;
+    class ProbeObserver {
+      static supportedEntryTypes = ['resource'];
+
+      constructor(callback: (list: { getEntries: () => unknown[] }) => void) {
+        report = (name) =>
+          callback({
+            getEntries: () => [{ name, requestStart: 0, responseEnd: Date.now() }],
+          });
+      }
+
+      observe() {}
+
+      disconnect() {
+        report = undefined;
+      }
+    }
+
+    vi.stubGlobal('PerformanceObserver', ProbeObserver);
+    vi.stubGlobal('fetch', async (url: string) => {
+      await new Promise((resolve) => setTimeout(resolve, duration));
+      if (timing === 'redacted') report?.(url);
+      return new Response('ok');
+    });
+
+    const store = createStore();
+    store.set(browserOnlineAtom, true);
+    store.set(lodyControlConnectionStateAtom, 'online');
+    store.set(lodyConnectionProbeUrlAtom, 'https://fixture.invalid/probe');
+    const dispose = store.sub(lodyConnectionProbeEffectAtom, () => {});
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(store.get(dataSaverAtom)).toBe(false);
+
+      duration = 1_700;
+      await vi.advanceTimersByTimeAsync(5_900);
+      expect(store.get(dataSaverAtom)).toBe(false);
+      await vi.advanceTimersByTimeAsync(3_700);
+      expect(store.get(dataSaverAtom)).toBe(true);
+    } finally {
+      dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  }
+);
 
 describe('computeLocalReconnectDelayMs', () => {
   it('uses exponential backoff with jitter', () => {

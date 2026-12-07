@@ -124,10 +124,12 @@ function SessionRowIndicator({
   isWaitingPermission,
   isWorking,
   hasUnreadMessages,
+  showUnreadWithStatus,
 }: {
   isWaitingPermission?: boolean;
   isWorking?: boolean;
   hasUnreadMessages?: boolean;
+  showUnreadWithStatus?: boolean;
 }) {
   let icon: ReactNode = null;
 
@@ -140,16 +142,23 @@ function SessionRowIndicator({
         className="h-3 w-3 shrink-0 animate-spin text-primary will-change-transform"
       />
     );
-  } else if (hasUnreadMessages) {
-    icon = <span className="h-2 w-2 rounded-full bg-primary" />;
   }
 
   return (
     <div
       data-session-row-indicator=""
-      className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+      className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center"
     >
       {icon}
+      {hasUnreadMessages && (!icon || showUnreadWithStatus) ? (
+        <span
+          data-sidebar-unread-dot=""
+          className={cn(
+            'rounded-full bg-primary',
+            icon ? 'absolute -right-0.5 -top-0.5 size-1.5 ring-1 ring-sidebar' : 'size-2'
+          )}
+        />
+      ) : null}
     </div>
   );
 }
@@ -430,6 +439,7 @@ export function SessionRowLeadingSlot({
   isWaitingPermission,
   isWorking,
   hasUnreadMessages,
+  showUnreadWithStatus,
   showMenuButton,
   menuLabel,
   openedByTree,
@@ -443,6 +453,7 @@ export function SessionRowLeadingSlot({
   isWaitingPermission?: boolean;
   isWorking?: boolean;
   hasUnreadMessages?: boolean;
+  showUnreadWithStatus?: boolean;
   showMenuButton?: boolean;
   menuLabel: string;
   openedByTree?: SessionRowOpenedByTreeSlot;
@@ -533,6 +544,7 @@ export function SessionRowLeadingSlot({
             isWaitingPermission={isWaitingPermission}
             isWorking={isWorking}
             hasUnreadMessages={hasUnreadMessages}
+            showUnreadWithStatus={showUnreadWithStatus}
           />
         </div>
       )}

@@ -2287,6 +2287,7 @@ export const SessionChatInterface = memo(
       requestSessionSteer,
       resolvePendingSessionSteer,
       touchSessionActivity,
+      recordComposerSend,
       transferSessionOwner,
     } = useSessionActions();
     const [renameDialogTarget, setRenameDialogTarget] = useState<RenameSessionDialogTarget | null>(
@@ -4310,6 +4311,20 @@ export const SessionChatInterface = memo(
         return await dispatchInputBlocks(inputBlocks);
       },
       [dispatchInputBlocks]
+    );
+
+    const handleComposerSend = useCallback(
+      async (inputBlocks: SessionInputBlock[]): Promise<boolean> => {
+        const sentAt = getServerNow();
+        const accepted = await handleSendMessage(inputBlocks);
+        if (accepted) {
+          await recordComposerSend(session.id, sentAt).catch((error: unknown) => {
+            console.warn('Failed to record composer send', error);
+          });
+        }
+        return accepted;
+      },
+      [handleSendMessage, recordComposerSend, session.id]
     );
 
     const [mainBrainMessage, setMainBrainMessage] = useAtom(pendingMainBrainMessageAtom);
@@ -6513,7 +6528,7 @@ export const SessionChatInterface = memo(
                       onModeChange={handleModeChange}
                       onModelChange={handleModelChange}
                       onConfigOptionChange={handleConfigOptionChange}
-                      onSendMessage={handleSendMessage}
+                      onSendMessage={handleComposerSend}
                       onStop={() => {
                         void handleStop();
                       }}

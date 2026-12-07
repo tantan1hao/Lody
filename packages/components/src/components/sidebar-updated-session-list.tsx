@@ -175,6 +175,7 @@ export type SidebarUpdatedItem = {
   externalHistoryProvider?: LocalProjectHistoryProvider | null;
   sharing?: SessionSharingState;
   workflowStatus?: string;
+  workflowAttentionAt?: number;
   workflowReport?: { sessionId: string; label: string };
   workflowOwnerSessionId?: string | null;
 };
@@ -260,6 +261,8 @@ function parseGitHubPrNumber(url: string): number | null {
     return null;
   }
 }
+
+const MOBILE_WORKFLOW_ROW_PITCH = 101;
 
 function toDate(value: SidebarUpdatedItem['latestMessageAt']): Date | null {
   const date = value instanceof Date ? value : new Date(value);
@@ -698,7 +701,11 @@ export const SidebarUpdatedSessionList = memo(function SidebarUpdatedSessionList
                 <div className="flex flex-col gap-px">
                   <SidebarSessionWindow
                     nodes={visibleNodes}
-                    rowPitch={35}
+                    rowPitch={
+                      isMobile && bucket.items.some((item) => item.workflowReport)
+                        ? MOBILE_WORKFLOW_ROW_PITCH
+                        : 35
+                    }
                     selectedId={isMobile ? null : selectedItemId}
                   >
                     {(node, reorderRootIds) => {
@@ -844,6 +851,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
   const { t } = useTranslation();
   const { item } = node;
   const workflowReport = item.workflowReport;
+  const stackWorkflowActions = isMobile && Boolean(workflowReport);
   const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () =>
     onToggleOpenedBySessions(node.id)
   );
@@ -956,12 +964,13 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
   const titleNode = (
     <span
       className={cn(
-        'min-w-0 flex-1 truncate',
+        stackWorkflowActions ? 'min-w-0 flex-1 line-clamp-2 whitespace-normal break-words' : 'min-w-0 flex-1 truncate',
         titleFontClassName,
         showSelectedState
           ? 'font-bold text-amber-950 dark:text-amber-100'
           : 'text-sidebar-foreground dark:text-sidebar-foreground/75 group-hover/row:text-sidebar-hover-foreground'
       )}
+      data-sidebar-session-title=""
     >
       {item.title}
     </span>
@@ -973,6 +982,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
       tabIndex={!useAnchor && onSelect ? 0 : undefined}
       data-sidebar-updated-id={item.id}
       data-sidebar-updated-kind={item.kind}
+      style={stackWorkflowActions ? { height: MOBILE_WORKFLOW_ROW_PITCH - 1 } : undefined}
       draggable={html5MentionDrag}
       onDragStart={
         html5MentionDrag
@@ -1034,11 +1044,17 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
         />
       ) : null}
 
-      <div className="flex w-full min-w-0 items-center gap-1.5 text-sm">
+      <div
+        className={cn(
+          'flex w-full min-w-0 items-center gap-1.5 text-sm',
+          stackWorkflowActions && 'flex-wrap gap-y-0'
+        )}
+      >
         <SessionRowLeadingSlot
           isWaitingPermission={item.isWaitingPermission}
           isWorking={item.isWorking}
           hasUnreadMessages={item.hasUnreadMessages}
+          showUnreadWithStatus
           showMenuButton={hasMenuActions}
           menuLabel={contextMenuLabels.moreActions}
           openedByTree={openedByTree}
@@ -1073,13 +1089,17 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
             </span>
           ) : null}
         </div>
+        {stackWorkflowActions ? <span aria-hidden="true" className="basis-full" /> : null}
         {workflowReport ? (
           <a
             href={reportHref}
             role={reportHref ? undefined : 'button'}
             tabIndex={reportHref ? undefined : 0}
             draggable={false}
-            className="relative z-20 shrink-0 rounded px-1 py-1 text-[11px] text-primary underline-offset-2 hover:underline focus-visible:underline"
+            className={cn(
+              'relative z-20 shrink-0 rounded px-1 py-1 text-[11px] text-primary underline-offset-2 hover:underline focus-visible:underline',
+              stackWorkflowActions && 'ml-5 inline-flex min-h-11 min-w-11 items-center justify-center'
+            )}
             onKeyDown={(event) => {
               event.stopPropagation();
               if (!reportHref && (event.key === 'Enter' || event.key === ' ')) {
@@ -1101,7 +1121,7 @@ const UpdatedItemRow = memo(function UpdatedItemRow({
           <TalkToOwnerButton
             sessionId={item.workflowOwnerSessionId}
             onOpen={onSelect}
-            className={cn('relative z-20', !isMobile && 'min-h-7 px-1.5')}
+            className={cn('relative z-20', isMobile ? 'min-w-11' : 'min-h-7 px-1.5')}
           />
         ) : null}
         {/* Keep PR at the right edge, with All Changes totals immediately before it. */}

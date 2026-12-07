@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { SessionId } from '@lody/shared';
@@ -8,6 +8,7 @@ import { Drawer, DrawerContent, DrawerTitle } from '@/ui/drawer';
 import { VaulDrawerBody } from '@/components/mobile/vaul-drawer-edge-back-zone';
 import { mobileWorkspaceBaseContextAtom, type MobileWorkspaceBaseContext } from '@/atoms';
 import { isNativeAppShell } from '@/lib/native-platform';
+import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
 
 const CHAT_ROUTE_ID = '/$workspaceName/_auth/chat';
@@ -82,6 +83,8 @@ function getMobileBaseChatSearch(base: MobileWorkspaceBaseContext): MobileChatSe
 export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string }) {
   const { t } = useTranslation();
   const router = useRouter();
+  const nativeShell = isNativeAppShell();
+  const [drawerContainer, setDrawerContainer] = useState<HTMLDivElement | null>(null);
   const rememberedBase = useAtomValue(mobileWorkspaceBaseContextAtom);
 
   // Live chat search when on `/chat`; undefined on a session route.
@@ -136,6 +139,14 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
         preSelectedProject={base.project}
         preSelectedRepo={base.repo}
       />
+      {/* On web the drawer shares the content area below the network bar.
+          Native keeps the viewport portal because its composer owns the keyboard offset. */}
+      {!nativeShell && (
+        <div
+          ref={setDrawerContainer}
+          className="pointer-events-none absolute inset-0 [&>[data-slot=drawer-overlay]]:absolute"
+        />
+      )}
       {/* repositionInputs is platform-scoped, not unconditionally off. On mobile
          web (`interactive-widget=resizes-content`) the keyboard shrinks the layout
          viewport, so vaul's visualViewport handler captures the shrunk height as
@@ -147,18 +158,22 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
          See context/mobile-keyboard.md. */}
       <Drawer
         direction="right"
-        repositionInputs={isNativeAppShell()}
-        open={open}
+        repositionInputs={nativeShell}
+        container={drawerContainer}
+        open={open && (nativeShell || drawerContainer !== null)}
         onOpenChange={(next) => {
           if (!next) handleClose();
         }}
       >
         {/* Do not apply root-level keyboard padding here. The session composer
            already lifts itself with `mb-[var(--native-keyboard-height)]`; adding
-           the same offset on this portal'd drawer would stack both offsets and
+           the same offset on this drawer would stack both offsets and
            push the composer up by roughly two keyboard heights. */}
         <DrawerContent
-          className="safe-areas w-full! max-w-none! inset-0 border-0 border-l-0! rounded-none"
+          className={cn(
+            'safe-areas w-full! max-w-none! inset-0 border-0 border-l-0! rounded-none',
+            !nativeShell && 'absolute'
+          )}
           data-sidebar-swipe-open-disabled
         >
           <DrawerTitle className="sr-only">

@@ -22,6 +22,8 @@ it('shows data saver after three slow HTTP round trips, recovers, and yields to 
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing local HTTP port');
 
+  // Node’s observer reports real HTTP timing, outside this test’s fake clock.
+  vi.stubGlobal('PerformanceObserver', undefined);
   vi.useFakeTimers({ toFake: ['performance'] });
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -75,6 +77,7 @@ it('shows data saver after three slow HTTP round trips, recovers, and yields to 
     await act(() => root.unmount());
     Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', previousActEnvironment);
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
