@@ -37,6 +37,7 @@ import {
 import type { LoroDocumentManager, SessionDocument } from '@/lib/loro/doc';
 import { readMachineLocalProjects, upsertMachineLocalProject } from '@/lib/local-project-meta';
 import {
+  HistoryAdapterStartError,
   listHistorySessionsForLocalProject,
   loadHistorySessionReplay,
   MAX_LOCAL_PROJECT_HISTORY_CATALOG_SESSIONS,
@@ -678,6 +679,7 @@ export class LocalProjectHistorySyncService {
         if (!existing) {
           const replayNotifications = await loadHistorySessionReplay({
             provider: this.provider,
+            localProjectId: args.localProjectId,
             rootPath: args.rootPath,
             acpSessionId,
             logger: this.logger,
@@ -704,10 +706,12 @@ export class LocalProjectHistorySyncService {
           existing,
           info,
           acpSessionId,
+          localProjectId: args.localProjectId,
           rootPath: args.rootPath,
         });
         summary[status] += 1;
       } catch (error) {
+        if (error instanceof HistoryAdapterStartError) throw error;
         summary.failed += 1;
         summary.failures.push({
           acpSessionId,
@@ -818,6 +822,7 @@ export class LocalProjectHistorySyncService {
     const acpSessionId = args.acpSessionId as unknown as ACPSessionId;
     const replayNotifications = await loadHistorySessionReplay({
       provider: this.provider,
+      localProjectId: args.localProjectId,
       rootPath: args.rootPath,
       acpSessionId,
       logger: this.logger,
@@ -918,10 +923,9 @@ export class LocalProjectHistorySyncService {
     requiredSessionIds?: readonly string[];
   }): Promise<HistoryCatalogSnapshot> {
     const catalog = await listHistorySessionsForLocalProject({
+      ...args,
       provider: this.provider,
-      rootPath: args.rootPath,
       logger: this.logger,
-      requiredSessionIds: args.requiredSessionIds,
     });
 
     const sessionMetas = await listWorkspaceSessionMetas(this.manager);
@@ -1136,6 +1140,7 @@ export class LocalProjectHistorySyncService {
     existing: ExistingHistorySession;
     info: SessionInfo;
     acpSessionId: ACPSessionId;
+    localProjectId: LocalProjectId;
     rootPath: string;
   }): Promise<'refreshed' | 'skipped' | 'conflicted'> {
     const externalHistory = args.existing.meta.externalHistory;
@@ -1151,6 +1156,7 @@ export class LocalProjectHistorySyncService {
 
     const replayNotifications = await loadHistorySessionReplay({
       provider: this.provider,
+      localProjectId: args.localProjectId,
       rootPath: args.rootPath,
       acpSessionId: args.acpSessionId,
       logger: this.logger,

@@ -10109,7 +10109,7 @@ export class MessageHandler {
         this.machineId
       );
       if (!config?.customAcp) {
-        this.logger.warn(
+        this.logger.debug(
           `[history] no launch spec for custom provider ${provider.cliType}:${provider.agentType} ` +
             `on machine ${this.machineId} (config found: ${config ? 'yes' : 'no'})`
         );
