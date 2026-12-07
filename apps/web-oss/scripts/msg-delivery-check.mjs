@@ -18,8 +18,9 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { buildLegacyCli, LEGACY_CLI_REVISION } from './msg-delivery-legacy-cli.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { buildLegacyCli, buildReleaseWeb, LEGACY_CLI_REVISION } from './msg-delivery-legacy-cli.mjs';
 
 const TOTAL_TIMEOUT_MS = 10 * 60 * 1000;
 const runStartedAt = Date.now();
@@ -119,11 +120,11 @@ const pickBasePort = async () => {
       probe.listen(0, '127.0.0.1', () => resolve(probe.address().port));
     });
     probe.close();
-    const needed = [port, port + 1, port + 2, port + 3, port + 4, port + 5, port + 6, port + 7];
+    const needed = [port, port + 1, port + 2, port + 3, port + 4, port + 5, port + 6, port + 7, port + 8];
     if (needed.includes(17789) || needed.at(-1) > 65535) continue;
     if ((await Promise.all(needed.map(portIsFree))).every(Boolean)) return port;
   }
-  await failFast('could not reserve seven loopback ports');
+  await failFast('could not reserve the fixture loopback ports');
 };
 const basePort = await pickBasePort();
 const ports = {
@@ -134,8 +135,11 @@ const ports = {
   browserSession: basePort + 5,
   browserOther: basePort + 6,
   cli: basePort + 7,
+  releaseWeb: basePort + 8,
 };
 const webOrigin = `http://127.0.0.1:${ports.web}`;
+const releaseWebOrigin = `http://127.0.0.1:${ports.releaseWeb}`;
+let releaseWebDist;
 const cliOrigin = `http://127.0.0.1:${ports.cli}`;
 console.log(`[ports] base=${basePort} web=${ports.web} cli=${ports.cli} streams=${ports.streams} lease=${ports.lease} splits=${ports.browserRpcRes},${ports.browserSession},${ports.browserOther}`);
 
@@ -378,8 +382,13 @@ const webHandler = async (req, res) => {
     res.writeHead(404, corsHeaders);
     return res.end('not found');
   }
-  let file = path.resolve(dist, '.' + pathname);
-  if (file !== dist && !file.startsWith(dist + path.sep)) {
+  const assets = req.socket.localPort === ports.releaseWeb ? releaseWebDist : dist;
+  if (!assets) {
+    res.writeHead(503);
+    return res.end();
+  }
+  let file = path.resolve(assets, '.' + pathname);
+  if (file !== assets && !file.startsWith(assets + path.sep)) {
     res.writeHead(403);
     return res.end('forbidden');
   }
@@ -387,7 +396,7 @@ const webHandler = async (req, res) => {
     const stat = await fsp.stat(file);
     if (!stat.isFile()) throw new Error('not a file');
   } catch {
-    file = path.join(dist, 'index.html');
+    file = path.join(assets, 'index.html');
   }
   try {
     const body = await fsp.readFile(file);
@@ -444,7 +453,7 @@ const stopCli = async (child, action = 'SIGTERM', marker = runId) => {
 
 let exitCode = 1;
 try {
-for (const port of [ports.web, ports.browserRpcRes, ports.browserSession, ports.browserOther, ports.cli]) {
+for (const port of [ports.web, ports.browserRpcRes, ports.browserSession, ports.browserOther, ports.cli, ports.releaseWeb]) {
   const server = http.createServer((req, res) => { void webHandler(req, res); });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -664,11 +673,11 @@ let browserOffline = false;
 // and route writes through Playwright's own fetch so they never wait on a
 // browser socket at all.
 const streamIdOf = (pathname) => pathname.split('/')[3] ?? '';
-const attachRouting = (page) =>
+const attachRouting = (page, origin) =>
   page.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (browserOffline || url.origin !== webOrigin) return route.abort();
+    if ((origin === webOrigin && browserOffline) || url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith('/ds/')) return route.continue();
     const decoded = decodeURIComponent(url.pathname);
     if (request.method() === 'GET' || request.method() === 'HEAD') {
@@ -678,9 +687,9 @@ const attachRouting = (page) =>
         : streamId.startsWith('lw_local:s:')
           ? ports.browserSession
           : streamId === 'lw_local:meta'
-            ? ports.web
+            ? Number(new URL(origin).port)
             : ports.browserOther;
-      if (port === ports.web) return route.continue();
+      if (String(port) === url.port) return route.continue();
       url.port = String(port);
       return route.continue({ url: url.toString() });
     }
@@ -692,7 +701,7 @@ const attachRouting = (page) =>
     }
   });
 
-const newPhonePage = async () => {
+const newPhonePage = async (origin = webOrigin) => {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
@@ -744,7 +753,7 @@ const newPhonePage = async () => {
       consoleLog.write(`[response] ${response.status()} ${response.request().method()} ${url.pathname.slice(0, 90)} ${response.headers()['content-type'] ?? ''}\n`);
     }
   });
-  await attachRouting(page);
+  await attachRouting(page, origin);
   return page;
 };
 
@@ -761,8 +770,8 @@ const composerOf = (page) =>
   page.getByRole('combobox', { name: 'Message' }).or(page.locator('textarea:visible, [contenteditable="true"]:visible').last());
 const sendButtonOf = (page) => page.getByRole('button', { name: /^(发送|Send)$/ });
 
-const openSession = async (page, sessionId, { timeoutMs = 45000 } = {}) => {
-  await page.goto(`${webOrigin}/local/sessions/${sessionId}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+const openSession = async (page, sessionId, { timeoutMs = 45000, origin = webOrigin } = {}) => {
+  await page.goto(`${origin}/local/sessions/${sessionId}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await composerOf(page).waitFor({ state: 'visible', timeout: timeoutMs });
 };
 const sendMessage = async (page, text) => {
@@ -1941,16 +1950,18 @@ await scenario('cold-start-intermediate-state', async (result) => {
   }
 });
 
+let legacyTarget;
+const legacyAgentName = 'WF Legacy Msg Request';
 await scenario('legacy-cli-compatibility', async (result) => {
   result.details.revision = LEGACY_CLI_REVISION;
   result.details.sends = [];
   result.evidence = ['agent/request.jsonl', 'logs/cli.log', 'logs/legacy-build.log', 'logs/proxy-events.jsonl'];
   const entry = await buildLegacyCli(root, dirs.runtime, logFile('legacy-build.log'));
   const legacy = await makeCliTarget('legacy', entry, 'WF legacy delivery check');
+  legacyTarget = legacy;
   await stopCli(cliChild);
   const legacyChild = await startCli(legacy);
   try {
-    const legacyAgentName = 'WF Legacy Msg Request';
     await registerAgent(legacyAgentName, 'request', legacy);
     const sessionId = await seedSession(legacyAgentName, 'legacy', legacy);
     for (let index = 1; index <= 3; index++) {
@@ -2028,6 +2039,273 @@ await scenario('legacy-cli-compatibility', async (result) => {
   }
 });
 
+
+const withFixtureRoom = async (sessionId, inspect) => {
+  const load = (name) => import(pathToFileURL(requireFromComponents.resolve(name).replace(/\.cjs$/, '.js')).href);
+  const [{ LoroRepo }, { StreamsTransportAdapter }, { streamsSnapshotCodec }] = await Promise.all([
+    load('loro-repo'),
+    load('loro-repo/transport/streams'),
+    import('../../../packages/shared/src/streams-snapshot-codec.ts'),
+  ]);
+  const repo = await LoroRepo.create({});
+  const docId = `session-${sessionId}`;
+  try {
+    await repo.addTransport('streams', new StreamsTransportAdapter({
+      baseUrl: cliOrigin,
+      bucketId: 'lody',
+      metaStreamId: 'lw_local:meta',
+      docStreamId: (id) => id === docId ? `lw_local:s:${sessionId}` : id,
+      auth: () => undefined,
+      snapshotCodec: streamsSnapshotCodec,
+      persistence: { mode: 'ephemeral' },
+    }));
+    const sync = async () => {
+      const synced = await repo.sync({ scope: 'doc', docIds: [docId] });
+      if (!synced.ok) throw new Error(`fixture room sync failed for ${sessionId}`);
+    };
+    await sync();
+    const lease = await repo.acquireDoc(docId);
+    try {
+      return await inspect(lease.doc, sync);
+    } finally {
+      await lease.release();
+    }
+  } finally {
+    await repo.destroy();
+  }
+};
+
+const waitForStoredTurn = (sessionId, turnId, matches) =>
+  withFixtureRoom(sessionId, async (doc, sync) => {
+    let row;
+    await waitUntil(async () => {
+      await sync();
+      row = doc.getList('history').toJSON().find((entry) => entry.id === turnId);
+      return row && matches(row);
+    }, 12000, `server history for ${turnId} (match expected state)`);
+    return row;
+  });
+
+const assertReloadedReceipt = async (text, turnId, screenshot) => {
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+  await composerOf(page).waitFor({ state: 'visible', timeout: 30000 });
+  const group = turnGroup(page, turnId);
+  await deliveredCheck(group).waitFor({ state: 'visible', timeout: 10000 });
+  if (await failureStatus(group).isVisible() || await retryButton(group).isVisible() ||
+      await requireTurnId(page, text) !== turnId) {
+    throw new Error(`reloaded history offered a resend or changed the turn for ${text}`);
+  }
+  await shot(page, screenshot);
+};
+
+await scenario('historical-terminal-rows-current-cli', async (result) => {
+  if (!isRunning(cliChild)) cliChild = await startCli();
+  const sessionId = await seedSession(agentNameRequest, 'historical-terminal');
+  const rows = ['handled', 'failed', 'canceled'].map((status) => ({
+    id: randomUUID(), text: `WF historical ${status} ${runId}`, status,
+  }));
+  await withFixtureRoom(sessionId, async (doc, sync) => {
+    const { LoroMap, LoroList, LoroText } = requireFromComponents('loro-crdt');
+    const history = doc.getList('history');
+    for (const row of rows) {
+      const turn = history.insertContainer(history.length, new LoroMap());
+      turn.set('id', row.id);
+      turn.set('role', 'user');
+      turn.set('timestamp', iso(Date.now()));
+      turn.set('userId', 'local:owner');
+      turn.set('status', row.status);
+      turn.set('read', true);
+      turn.set('fileDiff', []);
+      turn.set('finished', true);
+      const item = turn.setContainer('items', new LoroList()).insertContainer(0, new LoroMap());
+      item.set('type', 'text');
+      item.setContainer('text', new LoroText()).insert(0, row.text);
+    }
+    doc.commit();
+    await sync();
+  });
+  await openSession(page, sessionId);
+  result.details.rows = [];
+  for (const row of rows) {
+    await assertReloadedReceipt(row.text, row.id, `100-historical-${row.status}`);
+    const stored = await waitForStoredTurn(sessionId, row.id, (entry) => entry.status === row.status);
+    if (stored.promptDelivery !== undefined || promptReceipts(row.text).length !== 0) {
+      throw new Error(`historical ${row.status} was rewritten or dispatched`);
+    }
+    result.details.rows.push({ ...row, deliveredAfterReload: true });
+    result.evidence.push(`shots/100-historical-${row.status}.png`);
+  }
+});
+
+const withLegacyDaemon = async (callback) => {
+  if (!legacyTarget) throw new Error('previous legacy CLI build did not complete');
+  if (isRunning(cliChild)) await stopCli(cliChild);
+  const legacyChild = await startCli(legacyTarget);
+  try {
+    return await callback(legacyChild);
+  } finally {
+    if (isRunning(legacyChild)) await stopCli(legacyChild);
+  }
+};
+
+await scenario('legacy-terminal-receipt-after-reload', async (result) => {
+  result.details.revision = LEGACY_CLI_REVISION;
+  result.details.cases = [];
+  result.evidence = ['agent/request.jsonl', 'logs/cli.log', 'logs/proxy-events.jsonl'];
+  await withLegacyDaemon(async () => {
+    const sessionId = await seedSession(legacyAgentName, 'legacy-terminal', legacyTarget);
+    for (const mode of ['cancel', 'agent-error', 'timeout-finish-cancel']) {
+      const marker = `${runId}-legacy-${mode}`;
+      const text = `${mode === 'agent-error' ? 'WFPOSTFAIL' : 'WFHOLD'} ${marker}`;
+      const outcome = { mode, sentText: text, pass: false };
+      result.details.cases.push(outcome);
+      try {
+        await openSession(page, sessionId);
+        if (mode === 'timeout-finish-cancel') {
+          gates.swallowRpcResponses = true;
+          gates.holdSessionDocReads = true;
+          cutSessionRoomSockets();
+        }
+        const startedAt = await sendMessage(page, text);
+        const turnId = await requireTurnId(page, text);
+        const { records: [receipt] } = await waitForPrompt(text);
+        outcome.turnId = turnId;
+        if (promptResponse(receipt)) throw new Error('agent returned before the test released its prompt');
+        const expected = mode === 'cancel' ? 'canceled' : mode === 'agent-error' ? 'failed' : 'handled';
+        let timeoutSnapshot;
+        if (mode === 'cancel') {
+          await page.getByRole('button', { name: /^(停止|Stop)$/ }).click({ timeout: 15000 });
+          await waitUntil(() => readProxyEvents().some((event) =>
+            event.event === 'cancel_request' && event.snippet?.includes(sessionId) &&
+            Date.parse(event.ts) >= startedAt), 5000, 'phone stop while the legacy prompt is outstanding');
+        } else if (mode === 'timeout-finish-cancel') {
+          outcome.failureStatus = await requireFailureReason(
+            page, turnId, /^没发出去\s*[·：:]?\s*等待送达确认超时[。.]?$/
+          );
+          timeoutSnapshot = await page.evaluate(() => localStorage.getItem('lody-session-send-failures'));
+          if (!timeoutSnapshot?.includes(turnId)) throw new Error('observed timeout was not stored');
+          if (!rpcEvent('rpc_response_swallowed', turnId)) throw new Error('missing swallowed legacy ACK');
+          await shot(page, '101-legacy-timeout-before-prompt-return');
+        }
+        if (mode !== 'cancel') {
+          await releaseControl(marker);
+          await waitUntil(() => promptResponse(receipt), 12000, `legacy prompt response ${mode}`);
+          outcome.promptResponse = promptResponse(receipt);
+        }
+        outcome.server = await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === expected);
+        if (outcome.server.promptDelivery !== undefined) throw new Error('legacy CLI unexpectedly wrote a new receipt');
+        if (mode === 'timeout-finish-cancel') {
+          const canceled = await runCli(['session', 'cancel', sessionId, '--json'], { target: legacyTarget, timeoutMs: 12000 });
+          outcome.cancelAfterFinish = parseJsonLine(canceled.stdout);
+          if (outcome.cancelAfterFinish?.alreadyStopped !== true) throw new Error('completed legacy turn was still active');
+        }
+        gates.swallowRpcResponses = false;
+        gates.holdSessionDocReads = false;
+        releaseHeldStreams();
+        if (timeoutSnapshot) {
+          // Replay the exact saved timeout so the reload also covers stale client storage.
+          await page.evaluate((snapshot) => localStorage.setItem('lody-session-send-failures', snapshot), timeoutSnapshot);
+        }
+        const screenshot = `101-legacy-${mode}-reloaded`;
+        await assertReloadedReceipt(text, turnId, screenshot);
+        verifySingleReceipt(outcome, text);
+        result.evidence.push(`shots/${screenshot}.png`);
+        outcome.pass = true;
+      } catch (error) {
+        outcome.error = String(error?.stack ?? error);
+        await shot(page, `101-legacy-${mode}-failure`);
+      } finally {
+        await releaseControl(marker);
+        gates.swallowRpcResponses = false;
+        gates.holdSessionDocReads = false;
+        releaseHeldStreams();
+      }
+    }
+    if (!result.details.cases.every((entry) => entry.pass)) {
+      throw new Error('legacy terminal reload failed: ' + JSON.stringify(result.details.cases.filter((entry) => !entry.pass)));
+    }
+  });
+});
+
+await scenario('deferred-send-release-web-and-legacy-cli', async (result) => {
+  const release = await buildReleaseWeb(root, dirs.runtime, logFile('release-web-build.log'));
+  releaseWebDist = release.dist;
+  result.details.webRevision = release.revision;
+  result.details.cliRevision = LEGACY_CLI_REVISION;
+  result.evidence = ['logs/release-web-build.log', 'agent/request.jsonl', 'logs/proxy-events.jsonl'];
+  await withLegacyDaemon(async (legacyChild) => {
+    const sessionId = await seedSession(legacyAgentName, 'legacy-offline-retry', legacyTarget);
+    // Restore the session in a fresh CLI so startup can be held during retry.
+    // This gives the test a window with a real ACK and zero agent receipts.
+    await stopCli(legacyChild);
+    const restarted = await startCli(legacyTarget);
+    const releasePage = await newPhonePage(releaseWebOrigin);
+    const marker = `${runId}-legacy-offline`;
+    const text = `WF legacy offline ${marker}`;
+    const fault = path.join(dirs.control, 'initialize-fault');
+    result.sentText = text;
+    try {
+      await openSession(page, sessionId);
+      await openSession(releasePage, sessionId, { origin: releaseWebOrigin });
+      await setPhoneOffline(page, true);
+      await armDeliveredTimer(page, text);
+      await sendMessage(page, text);
+      const turnId = await requireTurnId(page, text);
+      const group = turnGroup(page, turnId);
+      result.details.failureStatus = await requireFailureReason(page, turnId, /^没发出去\s*[·：:]?\s*连接不可用[。.]?$/);
+      if (promptReceipts(text).length !== 0 || await deliveredCheck(group).isVisible()) {
+        throw new Error('offline phone dispatched or acknowledged before reconnect');
+      }
+      await shot(page, '102-new-web-offline-failure');
+      // The offline browser can publish the failed row only after reconnect.
+      // Keep both tabs open and inspect the old build before clicking resend.
+      await setPhoneOffline(page, false);
+      if (await requireTurnId(releasePage, text) !== turnId) throw new Error('release web saw a different turn');
+      const oldGroup = turnGroup(releasePage, turnId);
+      await oldGroup.waitFor({ state: 'visible', timeout: 10000 });
+      await shot(releasePage, '102-release-web-before-retry');
+      result.details.beforeRetry = await waitForStoredTurn(sessionId, turnId, () => true);
+      const { status, read, dispatchDeferred } = result.details.beforeRetry;
+      if (status !== undefined || read !== undefined || !dispatchDeferred) {
+        throw new Error('deferred send exposed a legacy lifecycle state before explicit retry');
+      }
+      if (await deliveredCheck(oldGroup).isVisible() || promptReceipts(text).length !== 0 ||
+          rpcEvent('dispatch_turn_request', turnId)) {
+        throw new Error('release web showed a check or the legacy CLI dispatched before explicit retry');
+      }
+      await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker }));
+      const retry = retryButton(group);
+      await retry.waitFor({ state: 'visible', timeout: 10000 });
+      await tapResendThreeTimes(page, retry, result);
+      await waitForFault('initialize_blocked', marker, 'agent');
+      await waitUntil(() => rpcEvent('rpc_response_append', turnId), 5000, 'legacy resend received an ACK');
+      if (await readDeliveredTime(page) || promptReceipts(text).length !== 0) {
+        throw new Error('legacy ACK lit the new phone checkmark before the agent received the prompt');
+      }
+      await shot(page, '102-legacy-retry-before-agent-receipt');
+      await releaseControl(marker);
+      const { records: [receipt] } = await waitForPrompt(text);
+      await waitUntil(() => readDeliveredTime(page), 25000, 'legacy retry delivered icon');
+      const deliveredAt = await readDeliveredTime(page);
+      result.uiDeliveredAt = iso(deliveredAt);
+      if (deliveredAt < Date.parse(receipt.ts)) throw new Error('legacy retry checkmark preceded agent receipt');
+      await waitForStoredTurn(sessionId, turnId, (entry) => entry.status === 'handled');
+      result.details.serverTurn = await readBackUserTurn(sessionId, turnId, text);
+      if (await failureStatus(group).isVisible() || await retryButton(group).isVisible()) {
+        throw new Error('legacy retry still offered resend after delivery');
+      }
+      verifySingleReceipt(result, text);
+      await shot(page, '102-new-web-legacy-retry-delivered');
+      result.evidence.push('shots/102-new-web-offline-failure.png', 'shots/102-release-web-before-retry.png',
+        'shots/102-legacy-retry-before-agent-receipt.png', 'shots/102-new-web-legacy-retry-delivered.png');
+    } finally {
+      await releaseControl(marker);
+      await fsp.rm(fault, { force: true });
+      await releasePage.context().close();
+      if (isRunning(restarted)) await stopCli(restarted);
+    }
+  });
+});
 
 // ── Report ───────────────────────────────────────────────────────────────────
 const finishedAt = Date.now();

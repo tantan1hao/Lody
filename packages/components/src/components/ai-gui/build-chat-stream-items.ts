@@ -58,6 +58,7 @@ function canReuseCachedMessageItem(
     cached.item.message.id === entry.id &&
     cached.item.message.role === entry.role &&
     cached.rawStatus === entry.status &&
+    cached.item.message.dispatchDeferred === entry.dispatchDeferred &&
     cached.item.message.promptDelivery === entry.promptDelivery &&
     cached.item.message.promptDeliveryRetryToken === entry.promptDeliveryRetryToken &&
     cached.item.message.read === (entry.read ?? false) &&
@@ -198,6 +199,7 @@ export function buildChatStreamItems(
       items: parseHistoryItemsForRender(entry.items),
       role: entry.role,
       status: entry.status,
+      dispatchDeferred: entry.dispatchDeferred,
       promptDelivery: entry.promptDelivery,
       promptDeliveryRetryToken: entry.promptDeliveryRetryToken,
       read: entry.read ?? false,

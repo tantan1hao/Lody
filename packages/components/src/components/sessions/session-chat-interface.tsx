@@ -3830,7 +3830,6 @@ export const SessionChatInterface = memo(
           const dispatchBlocked =
             options?.requestDispatch &&
             (!browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline');
-          const sendStatus = dispatchBlocked ? 'pending_retry' : 'pending';
           let userTurnId = options?.existingUserTurnId?.trim() || null;
           if (!userTurnId && options?.createHistory) {
             const pendingHistoryEntry = buildPendingUserHistoryEntry({
@@ -3838,7 +3837,8 @@ export const SessionChatInterface = memo(
               inputBlocks,
               timestamp: new Date().toISOString(),
               inputConfig,
-              status: options?.guide ? 'pending_apply' : sendStatus,
+              status: options?.guide ? 'pending_apply' : 'pending',
+              dispatchDeferred: dispatchBlocked && !options?.guide,
               ...(session.sessionKind === 'room' ? { clientNonce: crypto.randomUUID() } : {}),
             });
             if (!pendingHistoryEntry) {
@@ -3857,9 +3857,10 @@ export const SessionChatInterface = memo(
           } else if (userTurnId) {
             await updateHistoryEntry(userTurnId, (entry) => ({
               ...entry,
-              status: sendStatus,
+              status: dispatchBlocked ? undefined : 'pending',
               inputConfig,
-              read: false,
+              read: dispatchBlocked ? undefined : false,
+              dispatchDeferred: dispatchBlocked || undefined,
             }));
           }
 

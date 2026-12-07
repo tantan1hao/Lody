@@ -2963,18 +2963,25 @@ const UserMessageRowView = ({
     message
   );
   const isUnconfirmed = message.promptDelivery === 'unconfirmed';
+  // For a deferred resend, old daemons can mark processing before writing ACP.
+  // Wait for the terminal history update unless the daemon provides a receipt.
+  const deferredTerminal =
+    message.status === 'handled' || message.status === 'failed' || message.status === 'canceled';
   const legacyReceipt =
     !usesHandoffReceipt && (rpcAccepted || (message.status === 'seen' && !storedFailure));
   const isDelivered =
     !isPendingApply &&
     (message.promptDelivery !== undefined
       ? message.promptDelivery === 'sent'
-      : (message.status !== 'seen' && isSessionHistoryDelivered(message)) ||
-        (message.status === 'pending_apply' && rpcAccepted) ||
-        legacyReceipt);
+      : message.dispatchDeferred
+        ? deferredTerminal
+        : (message.status !== 'seen' && isSessionHistoryDelivered(message)) ||
+          (message.status === 'pending_apply' && rpcAccepted) ||
+          legacyReceipt);
   const handoffFailure = message.promptDelivery === 'not-sent' && message.promptDeliveryRetryToken;
   const failureReason =
-    storedFailure ?? (message.status === 'pending_retry' && !rpcAccepted ? 'offline' : undefined);
+    storedFailure ??
+    (message.dispatchDeferred && !rpcAccepted && !message.status ? 'offline' : undefined);
   const sendFailure =
     !isDelivered && !isUndelivered && !isPendingApply && !isUnconfirmed
       ? handoffFailure

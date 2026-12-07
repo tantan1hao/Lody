@@ -429,7 +429,6 @@ export type SessionHistorySendStatus = 'timeout';
 export type SessionHistoryStatus =
   | 'pending'
   | 'pending_apply'
-  | 'pending_retry'
   | 'seen'
   | 'processing'
   | 'handled'
@@ -513,7 +512,7 @@ export const getLegacyReadForSessionHistoryStatus = (
   if (!status) {
     return undefined;
   }
-  return status !== 'pending' && status !== 'pending_apply' && status !== 'pending_retry';
+  return status !== 'pending' && status !== 'pending_apply';
 };
 
 export const isSessionHistoryDelivered = (
@@ -524,7 +523,7 @@ export const isSessionHistoryDelivered = (
   }
   const status = resolveSessionHistoryStatus(entry);
   if (status) {
-    return status === 'seen' || status === 'processing' || status === 'handled';
+    return status !== 'pending' && status !== 'pending_apply';
   }
   return entry?.read === true;
 };
@@ -553,6 +552,7 @@ export const sessionHistorySchema = schema.LoroMap({
   permissionWaitMs: schema.Number({ required: false }),
   role: schema.String<Role>(),
   status: schema.String<SessionHistoryStatus>({ required: false }),
+  dispatchDeferred: schema.Boolean({ required: false }),
   promptDelivery: schema.String<SessionPromptDelivery>({ required: false }),
   promptDeliveryRetryToken: schema.String({ required: false }),
   inputConfig: acpSessionConfigSchema,
@@ -1269,6 +1269,7 @@ export type SessionHistoryInput = Omit<
   | 'userId'
   | 'clientNonce'
   | 'replyToId'
+  | 'dispatchDeferred'
   | 'promptDelivery'
   | 'promptDeliveryRetryToken'
 > & {
@@ -1284,6 +1285,7 @@ export type SessionHistoryInput = Omit<
   status?: SessionHistoryStatus;
   promptDelivery?: SessionPromptDelivery;
   promptDeliveryRetryToken?: string;
+  dispatchDeferred?: boolean;
   inputConfig?: SessionTurnInputConfig | undefined;
   /**
    * @deprecated Use `timestamp` for the start time of this turn.

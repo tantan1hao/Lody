@@ -174,3 +174,36 @@ it('keeps a failed turn retryable only when the executor proves it never reached
     await act(async () => root.unmount());
   }
 });
+
+it('restores terminal delivery from history even when a stale timeout is present', async () => {
+  await initI18n('en');
+  const sessionId = 'legacy-terminal-reloaded' as SessionId;
+  const message = {
+    id: 'legacy-terminal-turn',
+    role: 'user',
+    items: [{ type: 'text', text: 'Legacy terminal history' }],
+    timestamp: '2026-12-07T08:00:00.000Z',
+    read: true,
+  } satisfies SessionHistoryParsed;
+  const storageKey = 'lody-session-send-failures';
+  localStorage.setItem(storageKey, JSON.stringify({ [`${sessionId}:${message.id}`]: 'timeout' }));
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    for (const status of ['handled', 'failed', 'canceled'] as const) {
+      await act(async () => {
+        root.render(
+          <Provider>
+            <MessageRowView sessionId={sessionId} message={{ ...message, status }} />
+          </Provider>
+        );
+      });
+      expect(container.querySelector('[title="Delivered"]')).not.toBeNull();
+      expect(container.textContent).not.toContain('Not sent');
+      expect(container.textContent).not.toContain('Retry');
+    }
+  } finally {
+    await act(async () => root.unmount());
+    localStorage.removeItem(storageKey);
+  }
+});

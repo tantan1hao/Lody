@@ -44,12 +44,12 @@ async function linkDependency(installed, mirrored, root, archive) {
   await fs.symlink(target, mirrored);
 }
 
-export async function buildLegacyCli(root, runtime, logPath) {
-  const archive = path.join(runtime, 'legacy-source');
-  const tarball = path.join(runtime, 'legacy-source.tar');
+async function archiveSource(root, runtime, name, revision, app) {
+  const archive = path.join(runtime, name);
+  const tarball = path.join(runtime, name + '.tar');
   await fs.mkdir(archive);
   try {
-    await exec('git', ['archive', '--output', tarball, LEGACY_CLI_REVISION], { cwd: root, timeout: 35000 });
+    await exec('git', ['archive', '--output', tarball, revision], { cwd: root, timeout: 35000 });
     await exec('tar', ['-xf', tarball, '-C', archive], { timeout: 35000 });
     const gitlinks = async (revision) => {
       const { stdout } = await exec('git', ['ls-tree', revision, 'packages/'], { cwd: root });
@@ -59,7 +59,7 @@ export async function buildLegacyCli(root, runtime, logPath) {
       }));
     };
     const currentGitlinks = await gitlinks('HEAD');
-    const legacyGitlinks = await gitlinks(LEGACY_CLI_REVISION);
+    const legacyGitlinks = await gitlinks(revision);
     for (const [relative, revision] of legacyGitlinks) {
       const installed = path.join(root, relative);
       if (!(await exists(path.join(installed, 'package.json')))) continue;
@@ -81,19 +81,44 @@ export async function buildLegacyCli(root, runtime, logPath) {
       }
     }
     await mirrorModules(root, archive, '');
-    await mirrorModules(root, archive, 'apps/cli');
-    const log = (output) => fs.writeFile(logPath, `revision=${LEGACY_CLI_REVISION}\n${output.stdout ?? ''}${output.stderr ?? ''}`);
-    const cliDir = path.join(archive, 'apps', 'cli');
-    try {
-      await log(await exec(process.execPath, ['scripts/dev-build.mjs'], { cwd: cliDir, timeout: 90000 }));
-    } catch (error) {
-      await log(error);
-      throw error;
-    }
-    const entry = path.join(cliDir, 'dist-dev', 'index.js');
-    await fs.access(entry);
-    return entry;
+    await mirrorModules(root, archive, app);
+    return archive;
   } finally {
     await fs.rm(tarball, { force: true });
+  }
+}
+
+async function logBuild(options, logPath, revision) {
+  const write = (output) =>
+    fs.writeFile(logPath, `revision=${revision}\n${output.stdout ?? ''}${output.stderr ?? ''}`);
+  try {
+    await write(await exec(...options));
+  } catch (error) {
+    await write(error);
+    throw error;
+  }
+}
+
+export async function buildLegacyCli(root, runtime, logPath) {
+  const archive = await archiveSource(root, runtime, 'legacy-source', LEGACY_CLI_REVISION, 'apps/cli');
+  const cliDir = path.join(archive, 'apps', 'cli');
+  await logBuild([process.execPath, ['scripts/dev-build.mjs'], { cwd: cliDir, timeout: 90000 }], logPath, LEGACY_CLI_REVISION);
+  const entry = path.join(cliDir, 'dist-dev', 'index.js');
+  await fs.access(entry);
+  return entry;
+}
+
+export async function buildReleaseWeb(root, runtime, logPath) {
+  const { stdout } = await exec('git', ['rev-parse', 'origin/release'], { cwd: root, timeout: 5000 });
+  const revision = stdout.trim();
+  const archive = await archiveSource(root, runtime, 'release-web-source', revision, 'apps/web-oss');
+  const cwd = path.join(archive, 'apps', 'web-oss');
+  const dist = path.join(runtime, 'release-web-dist');
+  try {
+    await logBuild(['pnpm', ['run', 'build', '--outDir', dist], { cwd, timeout: 120000 }], logPath, revision);
+    await fs.access(path.join(dist, 'index.html'));
+    return { dist, revision };
+  } finally {
+    await fs.rm(archive, { recursive: true, force: true });
   }
 }
