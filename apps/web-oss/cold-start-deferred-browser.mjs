@@ -135,7 +135,7 @@ export async function assertDeferredDownloadRecovery({ dist, log }) {
       : [];
   try {
     await withColdStartFixture({ dist, files: true }, async (upstream) => {
-      const browser = await chromium.launch({ headless: true, args });
+      let browser = await chromium.launch({ headless: true, args });
       try {
         for (const scenario of cases) {
           const events = [];
@@ -227,8 +227,30 @@ export async function assertDeferredDownloadRecovery({ dist, log }) {
             await cdp.send('Network.enable');
             await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
             await cdp.send('Network.setBlockedURLs', {
-              urlPatterns: [{ urlPattern: origin + '/*', block: false }],
+              urlPatterns: [origin, upstream].map((local) => ({
+                urlPattern: local + '/*',
+                block: false,
+              })),
               urls: ['http://*', 'https://*', 'ws://*', 'wss://*'],
+            });
+            // The loopback fixture uses HTTP/1.1. Keep event streams from
+            // occupying every socket while the Files drawer bootstraps.
+            await page.route(origin + '/ds/**', (route) => {
+              const req = route.request();
+              const url = new URL(req.url());
+              if (req.method() === 'GET' && url.searchParams.get('live') === 'sse') {
+                return route.continue({ url: upstream + url.pathname + url.search });
+              }
+              return route.continue();
+            });
+            page.on('response', (response) => {
+              if (decodeURIComponent(new URL(response.url()).pathname).includes(':fi:')) {
+                events.push({
+                  event: 'file-index-response',
+                  url: response.url(),
+                  status: response.status(),
+                });
+              }
             });
             page.on('requestfailed', (failure) => {
               if (new URL(failure.url()).pathname === scenario.path) {
@@ -304,6 +326,12 @@ export async function assertDeferredDownloadRecovery({ dist, log }) {
             await context.close();
             relay.closeAllConnections();
             await new Promise((resolve) => relay.close(resolve));
+          }
+          // The sandbox's single-process Chromium cannot reopen a context
+          // after the only previous context has closed.
+          if (args.length) {
+            await browser.close();
+            browser = await chromium.launch({ headless: true, args });
           }
         }
         await assertPrefetchAfterLeavingDashboard(browser, upstream, results);

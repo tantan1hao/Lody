@@ -170,10 +170,20 @@ async function seedStreams(origin, running, files) {
     const report = await repo.sync({ scope: 'full', docIds });
     assert.ok(report.ok, 'synthetic metadata and history must be published to Streams');
     if (files) {
-      const index = await repo.openFlockDoc(`${workspaceId}:fi:${sessions[0].id}`);
+      const indexId = `${workspaceId}:fi:${sessions[0].id}`;
+      const index = await repo.openFlockDoc(indexId);
       index.flock.set(['cold-start-proof.txt'], true, lastMessageAt);
       index.flock.commit();
-      await index.syncOnce();
+      await repo.flush();
+      const reply = await index.syncOnce();
+      assert.ok(reply.ok, 'synthetic file tree must be published to Streams');
+      const persisted = await fetch(origin + '/ds/lody/' + encodeURIComponent(indexId), {
+        signal: AbortSignal.timeout(5_000),
+      });
+      assert.ok(
+        persisted.ok && (await persisted.arrayBuffer()).byteLength > 0,
+        'synthetic file tree stream must contain the published data'
+      );
     }
   } finally {
     await repo.destroy();
