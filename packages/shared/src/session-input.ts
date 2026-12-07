@@ -48,7 +48,7 @@ export type PendingUserHistoryEntry = {
   role: 'user';
   items: NonNullable<SessionHistoryInput['items']>;
   timestamp: string;
-  status: 'pending' | 'pending_apply';
+  status: 'pending' | 'pending_apply' | 'pending_retry';
   inputConfig?: SessionTurnInputConfig;
   read: false;
   fileDiff: [];

@@ -429,6 +429,7 @@ export type SessionHistorySendStatus = 'timeout';
 export type SessionHistoryStatus =
   | 'pending'
   | 'pending_apply'
+  | 'pending_retry'
   | 'seen'
   | 'processing'
   | 'handled'
@@ -512,7 +513,7 @@ export const getLegacyReadForSessionHistoryStatus = (
   if (!status) {
     return undefined;
   }
-  return status !== 'pending' && status !== 'pending_apply';
+  return status !== 'pending' && status !== 'pending_apply' && status !== 'pending_retry';
 };
 
 export const isSessionHistoryDelivered = (

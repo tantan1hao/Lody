@@ -17,3 +17,5 @@
   `promptDeliveryRetryToken`. Retry consumes that token under per-session dispatch
   serialization and keeps the original user-turn id. A prompt write interrupted
   without an ACP receipt has an unknown outcome and must not be replayed blindly.
+- A composer send blocked before dispatch is stored as `pending_retry`. Ordinary
+  history scans skip that entry. An explicit resend offers the same turn via RPC.

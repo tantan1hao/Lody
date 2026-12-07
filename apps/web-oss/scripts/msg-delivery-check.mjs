@@ -1807,6 +1807,11 @@ for (const [index, action] of ['SIGTERM', 'SIGKILL', 'uncaught'].entries()) {
       if (action === 'uncaught') {
         const fault = await waitForFault('uncaught_exception_injected', marker);
         result.details.exception = fault;
+        const monitor = await waitForFault('uncaught_exception_observed', marker);
+        if (monitor.pid !== oldCli.pid || monitor.origin !== 'uncaughtException') {
+          throw new Error('Node did not observe an uncaught exception in the targeted daemon');
+        }
+        result.details.exceptionMonitor = monitor;
         const log = await fsp.readFile(logFile('cli.log'), 'utf8');
         if (fault.pid !== oldCli.pid || stopped.code !== 1 ||
             !log.includes(`Uncaught exception in CLI: Error: Fixture uncaught exception: ${marker}`)) {

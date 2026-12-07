@@ -33,6 +33,19 @@ setInterval(() => {
   if (!existsSync(crashFile)) return;
   const marker = readFileSync(crashFile, 'utf8').trim();
   unlinkSync(crashFile);
-  record('uncaught_exception_injected', { marker });
-  throw new Error(`Fixture uncaught exception: ${marker}`);
+  process.nextTick(() => {
+    record('uncaught_exception_injected', {
+      marker,
+      exceptionHandlers: process.listenerCount('uncaughtException'),
+      hasCaptureCallback: process.hasUncaughtExceptionCaptureCallback(),
+    });
+    throw new Error(`Fixture uncaught exception: ${marker}`);
+  });
 }, 50).unref();
+
+process.on('uncaughtExceptionMonitor', (error, origin) => {
+  const prefix = 'Fixture uncaught exception: ';
+  if (error.message.startsWith(prefix)) {
+    record('uncaught_exception_observed', { marker: error.message.slice(prefix.length), origin });
+  }
+});

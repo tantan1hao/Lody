@@ -3827,6 +3827,10 @@ export const SessionChatInterface = memo(
             resume: session.acpSessionId ?? undefined,
           });
 
+          const dispatchBlocked =
+            options?.requestDispatch &&
+            (!browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline');
+          const sendStatus = dispatchBlocked ? 'pending_retry' : 'pending';
           let userTurnId = options?.existingUserTurnId?.trim() || null;
           if (!userTurnId && options?.createHistory) {
             const pendingHistoryEntry = buildPendingUserHistoryEntry({
@@ -3834,7 +3838,7 @@ export const SessionChatInterface = memo(
               inputBlocks,
               timestamp: new Date().toISOString(),
               inputConfig,
-              status: options?.guide ? 'pending_apply' : 'pending',
+              status: options?.guide ? 'pending_apply' : sendStatus,
               ...(session.sessionKind === 'room' ? { clientNonce: crypto.randomUUID() } : {}),
             });
             if (!pendingHistoryEntry) {
@@ -3853,7 +3857,7 @@ export const SessionChatInterface = memo(
           } else if (userTurnId) {
             await updateHistoryEntry(userTurnId, (entry) => ({
               ...entry,
-              status: 'pending',
+              status: sendStatus,
               inputConfig,
               read: false,
             }));
@@ -3863,11 +3867,7 @@ export const SessionChatInterface = memo(
           if (userTurnId) {
             trackMessageSend(userTurnId);
           }
-          if (
-            options?.requestDispatch &&
-            userTurnId &&
-            (!browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline')
-          ) {
+          if (dispatchBlocked && userTurnId) {
             const key = getRpcAcceptedTurnKey(session.id, userTurnId);
             setFailedSessionSends((previous) => ({ ...previous, [key]: 'offline' }));
             directDispatchInFlightRef.current = false;

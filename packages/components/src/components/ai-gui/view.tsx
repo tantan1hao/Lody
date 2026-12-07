@@ -2973,11 +2973,13 @@ const UserMessageRowView = ({
         (message.status === 'pending_apply' && rpcAccepted) ||
         legacyReceipt);
   const handoffFailure = message.promptDelivery === 'not-sent' && message.promptDeliveryRetryToken;
+  const failureReason =
+    storedFailure ?? (message.status === 'pending_retry' && !rpcAccepted ? 'offline' : undefined);
   const sendFailure =
     !isDelivered && !isUndelivered && !isPendingApply && !isUnconfirmed
       ? handoffFailure
         ? 'handoff'
-        : storedFailure
+        : failureReason
       : undefined;
   const isAcceptedPendingHandoff =
     usesHandoffReceipt &&
