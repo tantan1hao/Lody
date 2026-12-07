@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -117,9 +118,12 @@ afterEach(async () => {
 });
 
 it.each(['desktop', 'mobile'] as const)(
-  'summarizes projects before showing details on %s',
+  'opens the project flow and keeps the summary in the brain tab on %s',
   async (view) => {
     await render(view);
+    expect(container.querySelector('[data-jg-flow]')).not.toBeNull();
+    expect(container.querySelector('[data-jg-overview]')).toBeNull();
+    await openJiangongBrainTab(container);
     const metrics = container.querySelector('[data-jg-overview]')!;
     expect([...metrics.children].map((item) => item.textContent)).toEqual([
       '要你处理1',

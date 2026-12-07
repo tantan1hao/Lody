@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -165,6 +166,7 @@ function row(id: string, within: ParentNode = container) {
 
 it('automatically archives a 48-hour-old failed review and honors restore and single-card archive', async () => {
   await render([staleReview]);
+  await openJiangongBrainTab(container);
   expect(row('stale-review')).toBeNull();
   await click(button('已归档 1'));
   const archived = container.querySelector('[data-archive-drawer]')!;
@@ -178,6 +180,7 @@ it('automatically archives a 48-hour-old failed review and honors restore and si
 
 it('shows a two-hour-old failed review and excludes a shelved card from attention and home counts', async () => {
   await render([freshReview, staleInput, staleReview]);
+  await openJiangongBrainTab(container);
   expect(row('stale-input')).toBeNull();
   await click(button('要你处理1'));
   expect(row('fresh-review')).not.toBeNull();
@@ -192,6 +195,7 @@ it('removes the task line when its last visible card is archived', async () => {
     { ...staleReview, card: 'line-review', of: 'line-root', kind: '验收' },
     freshReview,
   ]);
+  await openJiangongBrainTab(container);
   expect(button('已归档 2')).toBeDefined();
   await click(container.querySelector<HTMLButtonElement>('button[data-jg-project="Lody"]')!);
   expect(container.textContent).not.toContain('任务 2');
@@ -204,6 +208,7 @@ it('removes the task line when its last visible card is archived', async () => {
 
 it('shows a 47-hour-idle running card as shelved and counts only recent output as running', async () => {
   await render([staleRunning, activeRunning]);
+  await openJiangongBrainTab(container);
   expect(button('要你处理0')).toBeDefined();
   expect(container.querySelector('[data-jg-overview]')?.textContent).toContain('在跑1');
   await click(container.querySelector<HTMLButtonElement>('button[data-jg-project="Lody"]')!);

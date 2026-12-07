@@ -108,7 +108,7 @@ import { selectAndWriteLocalProject } from '@/lib/local-project-import';
 import { importSidebarLocalProject } from '@/components/sidebar-local-project-import';
 import { useLatestRef } from '@/hooks/use-latest-ref';
 import { useLiveSessionStatuses } from '@/hooks/use-live-session-statuses';
-import { useMainBrainSession } from '@/hooks/use-main-brain-session';
+import { pendingMainBrainDraftAtom, useMainBrainSession } from '@/hooks/use-main-brain-session';
 import { openJiangongPanoramaWindow } from '@/lib/jiangong-window';
 import {
   pendingMainBrainCardDropAtom,
@@ -3349,21 +3349,22 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   // ownerUserId 对得上的机器，会把 local-full 这类不带归属的机器挡在外面）。
   const brainMachines = useAtomValue(machineMetaCacheAtom);
   const hasSidebarSession = useCallback(
-    (sessionId: string) => allSidebarItems.some((item) => item.id === sessionId),
-    [allSidebarItems]
+    (sessionId: string) => sidebarSessionsById.has(sessionId),
+    [sidebarSessionsById]
   );
-  const openBrainJiangong = useCallback(
-    (task: BrainTask) => {
-      if (!workspaceSlug) return;
-      closeMobileDrawer();
-      void router.navigate({
-        to: '/$workspaceName/jiangong',
-        params: { workspaceName: workspaceSlug },
-        state: { brainTaskDetailFromSidebar: task.id },
-      });
-    },
-    [closeMobileDrawer, router, workspaceSlug]
-  );
+  const setMainBrainDraft = useSetAtom(pendingMainBrainDraftAtom);
+  const openBrainTaskInMainBrain = async (task: BrainTask) => {
+    if (!workspaceSlug) return;
+    const text = t('sidebar.workflow.mainBrainDraft', '关于「{{title}}」：', { title: task.title });
+    if (mainBrainSession) {
+      setMainBrainDraft({ sessionId: mainBrainSession.id, text });
+      handleNavigateToSession(mainBrainSession.id);
+      return;
+    }
+    closeMobileDrawer();
+    const sessionId = await openMainBrain();
+    if (sessionId) setMainBrainDraft({ sessionId, text });
+  };
   /**
    * 侧栏「要你处理 / 在跑」的来源。主脑泳道有 fresh 台账时，这两组只放主脑的
    * 等长官 / 进行中（kind=digest 不算），和首页、监工页顶上的数字是同一批；
@@ -3656,7 +3657,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
                 }
                 handleNavigateToSession(id, undefined, task.id);
               }}
-              onOpenJiangong={openBrainJiangong}
+              onOpenMainBrain={openBrainTaskInMainBrain}
               isMobile={isMobile}
             />
           ) : (

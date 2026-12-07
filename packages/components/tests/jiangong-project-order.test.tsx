@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -164,6 +165,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
   'folds paused and inactive projects in the %s view and shows their cards when opened',
   async (view) => {
     await render(view);
+    if (view !== 'sidebar') await openJiangongBrainTab(container);
     for (const [project, title] of [
       ['心里', 'held-recent'],
       ['Held', 'held-history'],
@@ -210,7 +212,7 @@ it.each(['sidebar', 'desktop', 'mobile'] as const)(
         view === 'sidebar'
           ? container.querySelector<HTMLButtonElement>(`button[data-jg-project="${project}"]`)!
           : [...container.querySelectorAll('button')].find(
-              (button) => button.textContent === '全部'
+              (button) => button.textContent === '主脑'
             )!;
       await act(async () => openRow.click());
       expect(

@@ -29,6 +29,7 @@ import { createLodyAuthClient } from '../src/lib/auth';
 import { LocalPlatformAuthProvider } from '../src/providers/local-platform-auth-provider';
 import { createRoomSyncTracker } from '../src/providers/room-sync-tracker';
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let MobileAboutSettings: typeof import('../src/components/mobile/mobile-about-settings').MobileAboutSettings;
@@ -187,6 +188,7 @@ it('shows the supervisor project without the legacy 项目经理 wording', async
       </PlatformContext.Provider>
     </Provider>
   );
+  await openJiangongBrainTab(container);
   expect(container.querySelector('[data-jg-project="心里"]')?.textContent).toContain('心里');
   expect(container.textContent).not.toContain('项目经理');
 });

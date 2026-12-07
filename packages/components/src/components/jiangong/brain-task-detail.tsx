@@ -35,14 +35,11 @@ type OwnerSessionAccess = {
   currentSessionId?: string;
 };
 
-type RequestedDetail = { taskId: string; close: () => void };
-
 export function useBrainTaskDetails(
   board: BrainTasksBoard | null,
   machine: unknown,
   now: Date,
-  sessionAccess?: OwnerSessionAccess,
-  requested?: RequestedDetail
+  sessionAccess?: OwnerSessionAccess
 ) {
   const meta = machine as Record<string, unknown> | undefined;
   const live = useMemo(() => parseBrainLive(meta?.brainLive), [meta?.brainLive]);
@@ -50,7 +47,7 @@ export function useBrainTaskDetails(
   const [selectedId, setSelectedId] = useState<string | undefined>(() => returned.current?.taskId);
   const returnFocus = useRef<HTMLElement | null>(null);
   const historyEntry = useRef<string | null>(returned.current?.entry ?? null);
-  const selected = board?.tasks.find((task) => task.id === (selectedId ?? requested?.taskId));
+  const selected = board?.tasks.find((task) => task.id === selectedId);
 
   useEffect(() => {
     const onBack = () => {
@@ -72,19 +69,17 @@ export function useBrainTaskDetails(
       window.history.state?.[DETAIL_HISTORY_KEY] === historyEntry.current
     ) {
       window.history.back();
-    } else if (requested) {
-      requested.close();
     }
     historyEntry.current = null;
     setSelectedId(undefined);
-  }, [requested]);
+  }, []);
 
   useEffect(() => {
     if (board && selectedId && !selected) close();
   }, [board, close, selectedId, selected]);
 
   const open = (task: BrainTask) => {
-    if (!historyEntry.current && !requested) {
+    if (!historyEntry.current) {
       returnFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const entry = `${Date.now()}-${Math.random()}`;

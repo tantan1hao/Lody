@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { openJiangongBrainTab } from './jiangong-test-navigation';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -154,6 +155,7 @@ it.each(['mobile', 'desktop'] as const)(
   'archives and restores finished cards on %s',
   async (view) => {
     await render(view);
+    await openJiangongBrainTab(container);
     const home = container.querySelector('[data-home]')!;
     const counts = home.textContent;
     expect(counts).toMatch(/要你定 1/);

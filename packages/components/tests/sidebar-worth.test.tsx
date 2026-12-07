@@ -80,7 +80,7 @@ describe('sidebar unread', () => {
         hasSession={(id) => id === 'session'}
         hasUnread={() => true}
         onOpenSession={() => {}}
-        onOpenJiangong={() => {}}
+        onOpenMainBrain={() => {}}
         isMobile
       />
     );
