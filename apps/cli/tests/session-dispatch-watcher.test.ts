@@ -3313,6 +3313,20 @@ describe('SessionDispatchWatcher', () => {
     const startSession = vi.fn(async () => {
       await handoffGate;
     });
+    const history = [
+      {
+        id: 'turn-ack-immediate-1',
+        role: 'user' as const,
+        items: [{ type: 'text' as const, text: 'acked before dispatch' }],
+        timestamp: new Date().toISOString(),
+        userId: 'user-1',
+        dispatchDeferred: true,
+      },
+    ];
+    const updateHistory = vi.fn(async (updater: (rows: typeof history) => typeof history) => {
+      const next = updater(history);
+      history.splice(0, history.length, ...next);
+    });
     const workspaceDocument = {
       repo: {
         getDocMeta: vi.fn(async () => ({ meta: sessionMeta })),
@@ -3322,8 +3336,8 @@ describe('SessionDispatchWatcher', () => {
       getOrCreateSessionDoc: vi.fn(async () => ({
         mirror: { subscribe: vi.fn(() => vi.fn()) },
         getMetaState: vi.fn(async () => sessionMeta),
-        getHistory: vi.fn(async () => []),
-        updateHistory: vi.fn(async () => {}),
+        getHistory: vi.fn(async () => history),
+        updateHistory,
         waitForRemoteSync: vi.fn(async () => {}),
       })),
       onMetaRoomSynced: vi.fn(() => vi.fn()),
@@ -3360,6 +3374,8 @@ describe('SessionDispatchWatcher', () => {
     // agent handoff is still blocked.
     await expect(offer).resolves.toBe('accepted');
     expect(workspaceDocument.getOrCreateSessionDoc).toHaveBeenCalled();
+    expect(updateHistory).toHaveBeenCalled();
+    expect(history[0]).toMatchObject({ status: 'pending', read: false });
     let handoffFinished = false;
     for (const result of startSession.mock.results) {
       void Promise.resolve(result.value).then(() => {

@@ -2169,6 +2169,11 @@ await scenario('historical-terminal-rows-current-cli', async (result) => {
   }
 });
 
+const replaceCli = async (child, target, extraEnv = {}) => {
+  if (isRunning(child)) await stopCli(child);
+  return startCli(target, extraEnv);
+};
+
 const withLegacyDaemon = async (callback) => {
   if (!legacyTarget) throw new Error('previous legacy CLI build did not complete');
   if (isRunning(cliChild)) await stopCli(cliChild);
@@ -2307,15 +2312,24 @@ const prepareDeferredResend = async (result, sessionId, text, name, releasePage)
   return { group, turnId };
 };
 
-const verifyDeferredResend = async (result, { sessionId, marker, name, legacy, releasePage }) => {
+const verifyDeferredResend = async (result, { sessionId, marker, name, legacy, releasePage, restartDaemon }) => {
   const text = `WFHOLD ${marker}`;
   const initMarker = `${marker}-initialize`;
   const fault = path.join(dirs.control, 'initialize-fault');
   try {
-    const { group, turnId } = await prepareDeferredResend(result, sessionId, text, name, releasePage);
-    // Hold agent initialize so the ACK sample sees zero copies. Legacy daemons
-    // publish processing from the assistant entry, which is after initialize.
-    await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
+    let { group, turnId } = await prepareDeferredResend(result, sessionId, text, name, releasePage);
+    // A warm agent has already finished initialize, so a resend is only a
+    // prompt and the hold never fires. Restart after the parked-row checks
+    // when the caller asks, then hold that fresh process.
+    if (restartDaemon) {
+      await restartDaemon();
+      await openSession(page, sessionId);
+      group = turnGroup(page, turnId);
+    }
+    const holdInitialize = !legacy || Boolean(restartDaemon);
+    if (holdInitialize) {
+      await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
+    }
     if (legacy) {
       // Keep the phone's document behind the live RPC path until we prove
       // the old ACK alone cannot paint a check.
@@ -2325,8 +2339,10 @@ const verifyDeferredResend = async (result, { sessionId, marker, name, legacy, r
     const retry = retryButton(group);
     await retry.waitFor({ state: 'visible', timeout: 10000 });
     await tapResendThreeTimes(page, retry, result);
-    result.details.initializationBlocked = await waitForFault('initialize_blocked', initMarker, 'agent');
-    await waitUntil(() => rpcEvent('rpc_response_append', turnId), 5000, 'resend received a dispatch response');
+    if (holdInitialize) {
+      result.details.initializationBlocked = await waitForFault('initialize_blocked', initMarker, 'agent');
+    }
+    await waitUntil(() => rpcEvent('rpc_response_append', turnId), 8000, 'resend received a dispatch response');
     const ack = rpcEvent('rpc_response_append', turnId);
     if (parseJsonLine(ack?.snippet ?? '', '"result"')?.result?.accepted !== true) {
       throw new Error('resend did not receive an accepted dispatch ACK');
@@ -2409,15 +2425,20 @@ await scenario('deferred-send-release-web-and-legacy-cli', async (result) => {
   result.details.webRevision = release.revision;
   result.details.cliRevision = LEGACY_CLI_REVISION;
   result.evidence = ['logs/release-web-build.log', 'agent/request.jsonl', 'logs/proxy-events.jsonl'];
-  await withLegacyDaemon(async () => {
+  await withLegacyDaemon(async (legacyChild) => {
     const sessionId = await seedSession(legacyAgentName, 'legacy-offline-retry', legacyTarget);
     const releasePage = await newPhonePage(releaseWebOrigin);
+    let active = legacyChild;
     try {
       await verifyDeferredResend(result, {
         sessionId, marker: `${runId}-legacy-offline`, name: '102-legacy-retry', legacy: true, releasePage,
+        restartDaemon: async () => {
+          active = await replaceCli(active, legacyTarget);
+        },
       });
     } finally {
       await releasePage.context().close();
+      if (active !== legacyChild && isRunning(active)) await stopCli(active);
     }
   });
 });
@@ -2536,13 +2557,17 @@ await scenario('legacy-resend-then-upgraded-cli', async (result) => {
   result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl'];
   await withLegacyDaemon(async (legacyChild) => {
     const sessionId = await seedSession(legacyAgentName, 'legacy-then-upgrade', legacyTarget);
+    let active = legacyChild;
     const finished = await verifyDeferredResend(result, {
       sessionId,
       marker: `${runId}-legacy-then-upgrade`,
       name: '105-legacy-then-upgrade',
       legacy: true,
+      restartDaemon: async () => {
+        active = await replaceCli(active, legacyTarget);
+      },
     });
-    await stopCli(legacyChild);
+    if (isRunning(active)) await stopCli(active);
     const upgraded = { ...legacyTarget, label: 'upgraded', entry: currentCli.entry };
     const upgradedChild = await startCli(upgraded);
     try {
@@ -2584,8 +2609,13 @@ await scenario('deferred-resend-restart-during-init', async (result) => {
   const initMarker = `${marker}-initialize`;
   const fault = path.join(dirs.control, 'initialize-fault');
   try {
-    const { group, turnId } = await prepareDeferredResend(result, sessionId, text, '106-resend-restart-init');
+    const prepared = await prepareDeferredResend(result, sessionId, text, '106-resend-restart-init');
+    const turnId = prepared.turnId;
+    if (isRunning(cliChild)) await stopCli(cliChild);
     await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
+    cliChild = await startCli();
+    await openSession(page, sessionId);
+    const group = turnGroup(page, turnId);
     await tapResendThreeTimes(page, retryButton(group), result);
     await waitForFault('initialize_blocked', initMarker, 'agent');
     await waitUntil(() => {
@@ -2633,10 +2663,15 @@ await scenario('deferred-resend-legacy-restart-during-init', async (result) => {
     const fault = path.join(dirs.control, 'initialize-fault');
     let restarted;
     try {
-      const { group, turnId } = await prepareDeferredResend(
+      const prepared = await prepareDeferredResend(
         result, sessionId, text, '107-legacy-resend-restart-init'
       );
+      const turnId = prepared.turnId;
+      if (isRunning(legacyChild)) await stopCli(legacyChild);
       await fsp.writeFile(fault, JSON.stringify({ kind: 'hold', marker: initMarker }));
+      restarted = await startCli(legacyTarget);
+      await openSession(page, sessionId);
+      const group = turnGroup(page, turnId);
       await tapResendThreeTimes(page, retryButton(group), result);
       await waitForFault('initialize_blocked', initMarker, 'agent');
       await waitUntil(() => {
@@ -2648,7 +2683,7 @@ await scenario('deferred-resend-legacy-restart-during-init', async (result) => {
       await waitForStoredTurn(
         sessionId, turnId, (entry) => entry.status === 'pending' && entry.read === false
       );
-      await stopCli(legacyChild, 'SIGKILL');
+      await stopCli(restarted, 'SIGKILL');
       await fsp.rm(fault, { force: true });
       restarted = await startCli(legacyTarget);
       await openSession(page, sessionId);

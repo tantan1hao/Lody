@@ -847,8 +847,11 @@ export class SessionDispatchWatcher {
 
   /**
    * A resend ACK has to leave a history status. The in-memory stash expires
-   * and is gone after a restart. Skip rows that already have a receipt or a
-   * lifecycle status, and skip the write when the history row is not here yet.
+   * and is gone after a restart. The session document opened for this offer
+   * may still be importing the phone's row, so wait for that sync and write
+   * only once the row is present. An offer whose row has not arrived stays in
+   * the stash and is still accepted. Rows that already have a receipt or a
+   * lifecycle status stay as they are.
    */
   private async persistAcceptedTurnWithoutLifecycle(
     sessionId: SessionId,
@@ -856,14 +859,39 @@ export class SessionDispatchWatcher {
   ): Promise<void> {
     const sessionDoc = await this.deps.workspaceDocument.getOrCreateSessionDoc(sessionId);
     if (typeof sessionDoc.updateHistory !== 'function') return;
-    await sessionDoc.updateHistory((history) =>
-      history.map((entry) => {
-        if (entry.id !== userTurnId || entry.role !== 'user') return entry;
-        if (entry.promptDelivery !== undefined) return entry;
-        if (typeof entry.status === 'string') return entry;
-        return { ...entry, status: 'pending' as const, read: false };
-      })
-    );
+    if (typeof sessionDoc.waitForRemoteSync === 'function') {
+      await sessionDoc.waitForRemoteSync();
+    }
+    if (typeof sessionDoc.getHistory === 'function') {
+      const synced = await sessionDoc.getHistory();
+      const entry = synced.find((item) => item.id === userTurnId && item.role === 'user');
+      // A normal offer can arrive before its history row. Leave it in the
+      // stash and do not write a snapshot that lacks the row. A resend's row
+      // is already stored; waiting for remote sync above makes it visible.
+      if (!entry) return;
+      if (entry.promptDelivery !== undefined || typeof entry.status === 'string') return;
+    }
+    let wrote = false;
+    await sessionDoc.updateHistory((history) => {
+      const index = history.findIndex((entry) => entry.id === userTurnId && entry.role === 'user');
+      if (index < 0) return history;
+      const entry = history[index];
+      if (entry.promptDelivery !== undefined || typeof entry.status === 'string') {
+        wrote = true;
+        return history;
+      }
+      const next = history.slice();
+      next[index] = { ...entry, status: 'pending' as const, read: false };
+      wrote = true;
+      return next;
+    });
+    if (!wrote && typeof sessionDoc.getHistory === 'function') {
+      const synced = await sessionDoc.getHistory();
+      const entry = synced.find((item) => item.id === userTurnId && item.role === 'user');
+      if (entry && entry.promptDelivery === undefined && typeof entry.status !== 'string') {
+        throw new Error(`resend history row ${userTurnId} was not marked pending`);
+      }
+    }
   }
 
   private consumeStashedRpcTurn(sessionId: SessionId, userTurnId: string): void {

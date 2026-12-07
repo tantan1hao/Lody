@@ -603,7 +603,9 @@ async function persistLegacyDeferredResend(
 ): Promise<void> {
   if (!machineId) return;
   const machine = store.get(machineMetaCacheAtom)[getMachineRoomId(machineId)];
-  if (!machine || machineSupportsSessionPromptDelivery(machine)) return;
+  // A capable executor writes this marker itself. Missing meta cannot prove
+  // that, and an older executor never writes it, so the client does.
+  if (machine && machineSupportsSessionPromptDelivery(machine)) return;
   await runtime.withSessionStore(sessionId, (sessionStore) => {
     sessionStore.setState((draft: SessionDocMeta) => {
       const turn = draft.history.find((item) => item.id === userTurnId && item.role === 'user');
