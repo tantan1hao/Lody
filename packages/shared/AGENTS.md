@@ -10,3 +10,10 @@
   messages, 2 per member turn, 6 members.
 - `sessionGroupChat` protocol version is advertised and checked from
   `machine-protocol-capabilities.ts` only.
+
+- The `sessionPromptDelivery` machine capability splits an executor's dispatch RPC
+  acceptance from ACP prompt receipt. The user history row's `promptDelivery` is
+  independent of the turn outcome. Only a definite pre-handoff failure carries a
+  `promptDeliveryRetryToken`. Retry consumes that token under per-session dispatch
+  serialization and keeps the original user-turn id. A prompt write interrupted
+  without an ACP receipt has an unknown outcome and must not be replayed blindly.

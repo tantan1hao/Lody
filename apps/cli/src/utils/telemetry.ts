@@ -1,3 +1,4 @@
+import { markCliProcessShuttingDown } from '@/lib/cli-process-shutdown-state';
 import { captureException, flushErrorReporting } from '@/instrument';
 import { getLogger, rootLogger, type Logger } from './logger';
 
@@ -52,6 +53,7 @@ export const registerProcessErrorHandlers = () => {
   handlersRegistered = true;
 
   process.on('uncaughtException', (error) => {
+    markCliProcessShuttingDown();
     console.error('Uncaught exception in CLI:', error);
     const cleanup = processCleanupFn
       ? Promise.race([

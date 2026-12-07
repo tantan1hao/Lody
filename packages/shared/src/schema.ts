@@ -434,10 +434,13 @@ export type SessionHistoryStatus =
   | 'handled'
   | 'failed'
   | 'canceled';
+/** Delivery of the prompt is independent of the outcome of the turn. */
+export type SessionPromptDelivery = 'sent' | 'not-sent' | 'unconfirmed';
 type SessionHistoryStatusReadable = {
   role: Role;
   read?: boolean;
   status?: SessionHistoryStatus;
+  promptDelivery?: SessionPromptDelivery;
 };
 
 const issuePrMentionSchema = schema.LoroMap({
@@ -515,9 +518,12 @@ export const getLegacyReadForSessionHistoryStatus = (
 export const isSessionHistoryDelivered = (
   entry: SessionHistoryStatusReadable | null | undefined
 ): boolean => {
+  if (entry?.role === 'user' && entry.promptDelivery) {
+    return entry.promptDelivery === 'sent';
+  }
   const status = resolveSessionHistoryStatus(entry);
   if (status) {
-    return status !== 'pending' && status !== 'pending_apply';
+    return status === 'seen' || status === 'processing' || status === 'handled';
   }
   return entry?.read === true;
 };
@@ -546,6 +552,8 @@ export const sessionHistorySchema = schema.LoroMap({
   permissionWaitMs: schema.Number({ required: false }),
   role: schema.String<Role>(),
   status: schema.String<SessionHistoryStatus>({ required: false }),
+  promptDelivery: schema.String<SessionPromptDelivery>({ required: false }),
+  promptDeliveryRetryToken: schema.String({ required: false }),
   inputConfig: acpSessionConfigSchema,
   /**
    * @deprecated Use `status` instead.
@@ -1260,6 +1268,8 @@ export type SessionHistoryInput = Omit<
   | 'userId'
   | 'clientNonce'
   | 'replyToId'
+  | 'promptDelivery'
+  | 'promptDeliveryRetryToken'
 > & {
   items?: Array<MessageContent & { text?: string | undefined }>;
   read?: boolean;
@@ -1271,6 +1281,8 @@ export type SessionHistoryInput = Omit<
   modelInfo?: ModelInfo | undefined;
   fileDiff: FileDiff[];
   status?: SessionHistoryStatus;
+  promptDelivery?: SessionPromptDelivery;
+  promptDeliveryRetryToken?: string;
   inputConfig?: SessionTurnInputConfig | undefined;
   /**
    * @deprecated Use `timestamp` for the start time of this turn.

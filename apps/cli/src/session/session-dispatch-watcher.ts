@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { RepoTransportRoomStatus, RepoWatchHandle } from 'loro-repo';
 import { Effect, Fiber } from 'effect';
 import {
@@ -70,10 +71,7 @@ type SessionDispatchWatcherDeps = {
   executionService: SessionExecutionService;
   groupChat?: {
     rememberMeta?(meta: SessionMeta): void;
-    runRoomUserTurn(args: {
-      roomSessionId: SessionId;
-      userTurnId: string;
-    }): Promise<void>;
+    runRoomUserTurn(args: { roomSessionId: SessionId; userTurnId: string }): Promise<void>;
     noteDmPreempt?(homeSessionId: SessionId): Promise<void>;
   };
   // Required: resolving the requesting user's real name/email is what keeps a
@@ -180,6 +178,7 @@ export type SessionRpcTurnOffer = {
   userId: string;
   timestamp: string;
   inputConfig: SessionTurnInputConfig;
+  retryHandoffToken?: string;
 };
 
 export type SessionRpcTurnOfferDisposition =
@@ -192,6 +191,7 @@ export type SessionRpcTurnOfferDisposition =
 type StashedRpcTurn = {
   entry: SessionHistoryInput;
   expiresAtMs: number;
+  retryHandoffToken?: string;
 };
 
 type SessionReconcilePhase =
@@ -680,12 +680,16 @@ export class SessionDispatchWatcher {
         return finish('not-owned');
       }
       if (
-        meta?.lastHandledUserMsgId === userTurnId ||
-        this.deps.executionService.getTerminalUserTurnStatusWithoutEntry?.(sessionId, userTurnId)
+        !offer.retryHandoffToken &&
+        (meta?.lastHandledUserMsgId === userTurnId ||
+          this.deps.executionService.getTerminalUserTurnStatusWithoutEntry?.(sessionId, userTurnId))
       ) {
         return finish('already-terminal');
       }
-      if (this.deps.executionService.getActiveUserTurnId?.(sessionId) === userTurnId) {
+      if (
+        !offer.retryHandoffToken &&
+        this.deps.executionService.getActiveUserTurnId?.(sessionId) === userTurnId
+      ) {
         return finish('duplicate');
       }
 
@@ -715,10 +719,15 @@ export class SessionDispatchWatcher {
         stash = new Map();
         this.rpcTurnStash.set(sessionId, stash);
       }
-      const wasStashed = stash.has(userTurnId);
+      const existing = stash.get(userTurnId);
+      const wasStashed = existing !== undefined;
+      if (existing?.retryHandoffToken && !offer.retryHandoffToken) {
+        return finish('duplicate');
+      }
       stash.set(userTurnId, {
         entry: { ...pendingEntry, id: userTurnId },
         expiresAtMs: Date.now() + SessionDispatchWatcher.RPC_TURN_STASH_TTL_MS,
+        retryHandoffToken: offer.retryHandoffToken,
       });
 
       this.deps.logger.debug(
@@ -2647,7 +2656,9 @@ export class SessionDispatchWatcher {
     }
     const turn = findNextDispatchableUserTurn(history, meta);
     if (turn) {
-      const repaired = await this.maybeRepairAlreadyHandledTurn(sessionDoc, meta, turn, history);
+      const repaired =
+        (await this.maybeRepairAlreadyHandledTurn(sessionDoc, meta, turn, history)) ||
+        (await this.deps.executionService.recoverInterruptedPrompt?.(meta.id, sessionDoc, turn));
       if (repaired) {
         // The repaired entry no longer matches; re-scan so an older repaired
         // turn cannot mask a genuinely dispatchable newer one.
@@ -2660,6 +2671,34 @@ export class SessionDispatchWatcher {
     if (!isActive()) {
       return null;
     }
+    const retryOffers = this.rpcTurnStash.get(meta.id);
+    for (const [turnId, offer] of retryOffers ?? []) {
+      if (!offer.retryHandoffToken || offer.expiresAtMs <= Date.now()) continue;
+      const entry = history.find((item) => item.id === turnId && item.role === 'user');
+      if (
+        turnId === meta.lastMissingHistoryUserMsgId ||
+        entry?.promptDelivery !== 'not-sent' ||
+        entry.promptDeliveryRetryToken !== offer.retryHandoffToken
+      ) {
+        this.consumeStashedRpcTurn(meta.id, turnId);
+        continue;
+      }
+      const pending = {
+        ...entry,
+        status: 'seen' as const,
+        promptDelivery: undefined,
+        promptDeliveryRetryToken: undefined,
+      };
+      await this.deps.workspaceDocument.repo.upsertDocMeta?.(getSessionRoomId(meta.id), {
+        processingUserMsgId: turnId,
+      });
+      await sessionDoc.updateHistory((entries) =>
+        entries.map((item) => (item.id === turnId ? pending : item))
+      );
+      this.consumeStashedRpcTurn(meta.id, turnId);
+      this.deps.executionService.clearTerminalUserTurnStatusWithoutEntry?.(meta.id, turnId);
+      return pending;
+    }
     const promoted = await this.promoteNextQueuedMessage(sessionDoc, meta, history);
     if (!isActive()) {
       return null;
@@ -2668,7 +2707,15 @@ export class SessionDispatchWatcher {
       this.turnSourceHints.set(`${meta.id}:${promoted.id}`, 'queue');
       return promoted;
     }
-    return this.peekStashedRpcTurn(meta.id, meta, history);
+    const stashed = this.peekStashedRpcTurn(meta.id, meta, history);
+    if (
+      stashed &&
+      (await this.deps.executionService.recoverInterruptedPrompt?.(meta.id, sessionDoc, stashed))
+    ) {
+      this.consumeStashedRpcTurn(meta.id, stashed.id);
+      return null;
+    }
+    return stashed;
   }
 
   /**
@@ -2700,6 +2747,7 @@ export class SessionDispatchWatcher {
       sessionId,
       turn.id
     );
+    const hasRecordedOutcome = terminalStatus !== undefined;
     if (!terminalStatus && turn.status === 'pending') {
       // Restart backstop (in-memory record is gone): a completed assistant
       // entry linked to this user turn is positive proof it ran to completion.
@@ -2728,6 +2776,12 @@ export class SessionDispatchWatcher {
     }
 
     const status = terminalStatus;
+    const promptDelivery = this.deps.executionService.getTerminalPromptDelivery?.(
+      sessionId,
+      turn.id,
+      status,
+      hasRecordedOutcome ? 'not-sent' : 'unconfirmed'
+    );
     this.deps.logger.debug(
       `[${sessionId}] Repairing late-arriving user turn ${turn.id} to '${status}' (already executed via fast path)`
     );
@@ -2737,6 +2791,10 @@ export class SessionDispatchWatcher {
           ? {
               ...entry,
               status,
+              ...(promptDelivery && {
+                promptDelivery,
+                promptDeliveryRetryToken: promptDelivery === 'not-sent' ? randomUUID() : undefined,
+              }),
               read: getLegacyReadForSessionHistoryStatus(status),
             }
           : entry

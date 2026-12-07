@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -194,6 +194,21 @@ const createBaseDeps = (
 };
 
 describe('SessionExecutionService', () => {
+  let agentDataDir: string;
+  beforeEach(() => {
+    agentDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lody-prompt-journal-test-'));
+    vi.stubEnv('LODY_DATA_DIR', agentDataDir);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(agentDataDir, { recursive: true, force: true });
+  });
+
+  const observedPromptOptions = {
+    signal: expect.any(AbortSignal),
+    onAgentReceipt: expect.any(Function),
+    onWriteState: expect.any(Function),
+  };
   it('advances one session owner through consecutive prompt handoffs', async () => {
     const steerPrompt = vi.fn(() => ({
       completion: new Promise(() => {}),
@@ -1786,18 +1801,14 @@ describe('SessionExecutionService', () => {
     expect(agentClient.prompt).toHaveBeenCalledWith(
       'acp-stale',
       [{ type: 'text', text: 'hello' }],
-      {
-        signal: expect.any(AbortSignal),
-      }
+      observedPromptOptions
     );
     expect(sessionManager.terminateSession).toHaveBeenCalledWith(sessionId, true);
     expect(sessionManager.createSession).toHaveBeenCalled();
     expect(restoredAgentClient.prompt).toHaveBeenCalledWith(
       'acp-restored',
       [{ type: 'text', text: 'hello' }],
-      {
-        signal: expect.any(AbortSignal),
-      }
+      observedPromptOptions
     );
     expect(deps.recordChatFailure).not.toHaveBeenCalled();
     expect(history[0]?.status).toBe('handled');
@@ -2252,7 +2263,7 @@ describe('SessionExecutionService', () => {
     expect(agentClient.prompt).toHaveBeenCalledWith(
       'acp-create-dag',
       [{ type: 'text', text: 'built prompt' }],
-      { signal: expect.any(AbortSignal) }
+      observedPromptOptions
     );
   });
 
@@ -2454,9 +2465,11 @@ describe('SessionExecutionService', () => {
       SessionStatusFactory.idle(),
     ]);
     expect(sessionDoc.setBaseBranch).toHaveBeenCalledWith('main');
-    expect(agentClient.prompt).toHaveBeenCalledWith('acp-1', [{ type: 'text', text: 'hi' }], {
-      signal: expect.any(AbortSignal),
-    });
+    expect(agentClient.prompt).toHaveBeenCalledWith(
+      'acp-1',
+      [{ type: 'text', text: 'hi' }],
+      observedPromptOptions
+    );
     expect(deps.startSessionActivePresence).toHaveBeenCalledTimes(1);
     expect(deps.startSessionActivePresence).toHaveBeenCalledWith('session-1', 'initializing');
     expect(deps.clearSessionActivePresence).toHaveBeenCalledTimes(1);
@@ -2599,7 +2612,7 @@ describe('SessionExecutionService', () => {
     expect(agentClient.prompt).toHaveBeenCalledWith(
       'acp-fresh-restore',
       [{ type: 'text', text: 'built prompt' }],
-      { signal: expect.any(AbortSignal) }
+      observedPromptOptions
     );
   });
 
@@ -3113,7 +3126,10 @@ describe('SessionExecutionService', () => {
     const agentClient = {
       isCreated: vi.fn(() => true),
       cancel: vi.fn(async () => {}),
-      prompt: vi.fn(async () => ({})),
+      prompt: vi.fn(async (_session, _blocks, options) => {
+        options.onAgentReceipt();
+        return {};
+      }),
       currentModel: undefined,
     };
     const createdSession = {
@@ -3182,7 +3198,7 @@ describe('SessionExecutionService', () => {
     expect(agentClient.prompt).toHaveBeenCalledWith(
       'acp-2',
       [{ type: 'text', text: 'built prompt' }],
-      { signal: expect.any(AbortSignal) }
+      observedPromptOptions
     );
     expect(deps.turnFinalization.notifySessionCompleted).toHaveBeenCalledWith(
       'session-2',

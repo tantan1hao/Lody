@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { SessionPromptJournal } from './session-prompt-journal';
+import { AgentStdinClosedBeforeWrite } from '@/utils/stream';
 import {
   type ACPSessionId,
   type AgentConfigId,
@@ -42,6 +45,7 @@ import {
   SessionCancelRequestValidated,
   type SessionSteerResponse,
   type WorkspaceId,
+  type SessionPromptDelivery,
   hasRecentResumeNotice,
   buildReplayPromptFromHistory,
   type ReplayPromptResult,
@@ -649,7 +653,10 @@ export class SessionExecutionService {
 
   private readonly acpAuthenticationManager: AcpAuthenticationManager;
 
+  private readonly promptJournal: SessionPromptJournal;
+
   constructor(private readonly deps: SessionExecutionServiceDeps) {
+    this.promptJournal = new SessionPromptJournal(deps.workspaceId);
     this.acpAuthenticationManager = new AcpAuthenticationManager(deps.logger);
   }
 
@@ -2046,6 +2053,15 @@ export class SessionExecutionService {
     if (options.userTurnId) {
       await this.markTurnFailed(options.sessionId, options.sessionDoc, options.userTurnId);
     }
+    if (options.error instanceof AgentStdinClosedBeforeWrite) {
+      try {
+        await this.deps.sessionManager.terminateSession(options.sessionId, true);
+      } catch (error) {
+        this.deps.logger.warn(
+          `[${options.sessionId}] Failed to release the closed ACP stream: ${formatErrorMessage(error)}`
+        );
+      }
+    }
     await this.handleTurnError(options.sessionId, options.sessionDoc, options.error);
     await this.notifySessionFailed(options.sessionId, options.runtime.turnId);
     await options.onUnhandledError?.(options.error);
@@ -2750,50 +2766,65 @@ export class SessionExecutionService {
                             promptBlocks: promptBlocks.length,
                           },
                           async () => {
+                            const userTurnId = runtime.userTurnId;
+                            let receiptWrite: Promise<void> | undefined;
+                            let unsubscribeReceipt: (() => void) | undefined;
                             const initialRun = self.createPromptHandoffRun({
                               turnId: runtime.turnId,
                               promptPromise: agentClient.prompt(acpSessionId, promptBlocks, {
                                 signal,
+                                ...(userTurnId && {
+                                  onWriteState: (state) => {
+                                    if (state === 'written' && receiptWrite) return;
+                                    self.promptJournal.write(sessionId, userTurnId, state);
+                                  },
+                                  onAgentReceipt: () => {
+                                    if (receiptWrite) return;
+                                    try {
+                                      self.promptJournal.write(sessionId, userTurnId, 'received');
+                                    } catch (error) {
+                                      self.deps.logger.error(
+                                        `[${sessionId}] Failed to persist ACP receipt for ${userTurnId}: ${formatErrorMessage(error)}`
+                                      );
+                                    }
+                                    const publishReceipt = () => {
+                                      unsubscribeReceipt?.();
+                                      unsubscribeReceipt = undefined;
+                                      return self
+                                        .setDispatchProcessing(sessionId, sessionDoc, userTurnId)
+                                        .catch((error) => {
+                                          self.deps.logger.error(
+                                            `[${sessionId}] Failed to publish receipt for turn ${userTurnId}: ${formatErrorMessage(error)}`
+                                          );
+                                        });
+                                    };
+                                    receiptWrite = publishReceipt();
+                                    const mirror = sessionDoc.mirror;
+                                    if (
+                                      mirror &&
+                                      !mirror
+                                        .getState()
+                                        .history?.some((entry) => entry.id === userTurnId)
+                                    ) {
+                                      unsubscribeReceipt = mirror.subscribe((state) => {
+                                        if (
+                                          state.history?.some((entry) => entry.id === userTurnId)
+                                        ) {
+                                          receiptWrite = publishReceipt();
+                                        }
+                                      });
+                                    }
+                                  },
+                                }),
                               }),
                             });
-                            // Register the prompt owner before the status
-                            // write below: a steer arriving while that write
-                            // is in flight must find its owner instead of
-                            // being judged busy and falling back to an
-                            // ordinary queued message.
                             runtime.activePromptRun = initialRun;
-                            // The ACP prompt request is on its way to the
-                            // agent; only now may the user turn's CRDT status
-                            // leave 'pending' (Web renders any non-pending
-                            // status as delivered, which must imply the agent
-                            // actually has the message).
-                            if (runtime.userTurnId) {
-                              try {
-                                await traceAsync(
-                                  self.deps.logger,
-                                  'execution.set_dispatch_processing',
-                                  {
-                                    sessionId,
-                                    turnId: runtime.turnId,
-                                    userTurnId: runtime.userTurnId,
-                                  },
-                                  async () =>
-                                    await self.setDispatchProcessing(
-                                    sessionId,
-                                    sessionDoc,
-                                    runtime.userTurnId as string
-                                    )
-                                );
-                              } catch (error) {
-                                // A failed status write must not fail a turn
-                                // the agent is already running; the terminal
-                                // write at turn end resolves the entry.
-                                self.deps.logger.error(
-                                  `[${sessionId}] Failed to set processing status for turn ${runtime.userTurnId}: ${formatErrorMessage(error)}`
-                                );
-                              }
+                            try {
+                              await self.awaitPromptHandoffTail(runtime, initialRun);
+                            } finally {
+                              unsubscribeReceipt?.();
+                              await receiptWrite;
                             }
-                            await self.awaitPromptHandoffTail(runtime, initialRun);
                           }
                         )
                       )
@@ -2917,7 +2948,8 @@ export class SessionExecutionService {
   private async setUserTurnStatus(
     sessionDoc: SessionDocument,
     userTurnId: string,
-    status: 'pending' | 'seen' | 'processing' | 'handled' | 'failed' | 'canceled'
+    status: 'pending' | 'seen' | 'processing' | 'handled' | 'failed' | 'canceled',
+    promptDelivery?: SessionPromptDelivery
   ): Promise<boolean> {
     let matched = false;
     await sessionDoc.updateHistory((history) =>
@@ -2926,9 +2958,20 @@ export class SessionExecutionService {
           return entry;
         }
         matched = true;
+        if (
+          status === 'processing' &&
+          ['handled', 'failed', 'canceled'].includes(entry.status ?? '')
+        ) {
+          return { ...entry, promptDelivery, promptDeliveryRetryToken: undefined };
+        }
+        const delivery = entry.promptDelivery === 'sent' ? 'sent' : promptDelivery;
         return {
           ...entry,
           status,
+          ...(delivery && {
+            promptDelivery: delivery,
+            promptDeliveryRetryToken: delivery === 'not-sent' ? randomUUID() : undefined,
+          }),
           read: getLegacyReadForSessionHistoryStatus(status),
         };
       })
@@ -2968,10 +3011,42 @@ export class SessionExecutionService {
     userTurnId: string,
     status: 'handled' | 'failed' | 'canceled'
   ): Promise<void> {
-    const matched = await this.setUserTurnStatus(sessionDoc, userTurnId, status);
+    const matched = await this.setUserTurnStatus(
+      sessionDoc,
+      userTurnId,
+      status,
+      this.getTerminalPromptDelivery(sessionId, userTurnId, status)
+    );
     if (!matched) {
       this.recordTerminalTurnWithoutEntry(sessionId, userTurnId, status);
     }
+  }
+
+  getTerminalPromptDelivery(
+    sessionId: SessionId,
+    userTurnId: string,
+    status: 'handled' | 'failed' | 'canceled',
+    missingState: SessionPromptDelivery = 'not-sent'
+  ): SessionPromptDelivery {
+    const state = this.promptJournal.read(sessionId, userTurnId);
+    if (status === 'handled' || state === 'received') return 'sent';
+    if (state === 'writing' || state === 'written') return 'unconfirmed';
+    return state === 'not-written' ? 'not-sent' : missingState;
+  }
+
+  async recoverInterruptedPrompt(
+    sessionId: SessionId,
+    sessionDoc: SessionDocument,
+    entry: Pick<SessionHistoryInput, 'id' | 'promptDelivery'>
+  ): Promise<boolean> {
+    const state = this.promptJournal.read(sessionId, entry.id);
+    if (entry.promptDelivery !== 'sent' && (!state || state === 'not-written')) return false;
+    this.deps.logger.warn(
+      `[${sessionId}] Retiring interrupted prompt ${entry.id} (handoff=${state ?? 'history-receipt'})`
+    );
+    await this.markTurnFailed(sessionId, sessionDoc, entry.id);
+    await sessionDoc.setStatus(SessionStatusFactory.idle());
+    return true;
   }
 
   /**
@@ -3013,7 +3088,7 @@ export class SessionExecutionService {
     sessionDoc: SessionDocument,
     userTurnId: string
   ): Promise<void> {
-    await this.setUserTurnStatus(sessionDoc, userTurnId, 'processing');
+    await this.setUserTurnStatus(sessionDoc, userTurnId, 'processing', 'sent');
     await this.upsertSessionMeta(sessionId, {
       // Dispatch producers own `latestUserMsgId`. Execution only claims its
       // own processing slot, so an awaited status write can never overwrite a
@@ -3036,6 +3111,7 @@ export class SessionExecutionService {
         'handled'
       );
     }
+    this.promptJournal.write(options.sessionId, options.nextUserTurnId, 'received');
     await options.sessionDoc.updateHistory((history) =>
       history.map((entry) => {
         if (entry.id !== options.nextUserTurnId || entry.role !== 'user') {
@@ -3044,6 +3120,7 @@ export class SessionExecutionService {
         return {
           ...entry,
           status: 'processing' as const,
+          promptDelivery: 'sent' as const,
           read: true,
           inputConfig: {
             ...entry.inputConfig,
@@ -3119,9 +3196,10 @@ export class SessionExecutionService {
     sessionDoc: SessionDocument,
     userTurnId?: string
   ): Promise<void> {
+    if (isCliProcessShuttingDown()) return;
     const existingMeta = await this.getSessionMeta(sessionId);
     const cancelledUserMsgId =
-      existingMeta?.processingUserMsgId ?? userTurnId ?? existingMeta?.latestUserMsgId;
+      userTurnId ?? existingMeta?.processingUserMsgId ?? existingMeta?.latestUserMsgId;
     if (cancelledUserMsgId) {
       await this.setTerminalUserTurnStatus(sessionId, sessionDoc, cancelledUserMsgId, 'canceled');
       await this.upsertSessionMeta(sessionId, {
@@ -3200,6 +3278,7 @@ export class SessionExecutionService {
     sessionDoc: SessionDocument,
     userTurnId: string
   ): Promise<void> {
+    if (isCliProcessShuttingDown()) return;
     await this.setTerminalUserTurnStatus(sessionId, sessionDoc, userTurnId, 'failed');
     await this.upsertSessionMeta(sessionId, {
       lastHandledUserMsgId: userTurnId,
@@ -3864,8 +3943,12 @@ export class SessionExecutionService {
               Effect.gen(function* () {
                 const hasPromptOutput =
                   self.deps.hasPromptOutputForTurn?.(sessionId, runtime.turnId) ?? false;
+                const writeState = runtime.userTurnId
+                  ? self.promptJournal.read(sessionId, runtime.userTurnId)
+                  : undefined;
                 if (
                   runtime.turnId !== turnId ||
+                  (writeState !== undefined && writeState !== 'not-written') ||
                   !shouldRecoverStaleACPConnectionPrompt({
                     error,
                     alreadyAttempted: staleAcpPromptRecoveryAttempted,
