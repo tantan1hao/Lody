@@ -24,7 +24,12 @@ function recoverMobileView(): MobileHomeViewSelection | undefined {
     if (!saved) return;
     const { path, selection }: { path?: unknown; selection?: Partial<MobileHomeViewSelection> } =
       JSON.parse(saved);
-    if (path !== location.pathname || !selection || typeof selection.query !== 'string') return;
+    if (
+      path !== location.pathname + location.search ||
+      !selection ||
+      typeof selection.query !== 'string'
+    )
+      return;
     const { tab, query } = selection;
     if (tab === 'inbox' || tab === 'chat' || tab === 'projects' || tab === 'tasks') {
       return { tab, query, command: '' };
@@ -35,9 +40,9 @@ function recoverMobileView(): MobileHomeViewSelection | undefined {
 }
 
 function rememberMobileRetryView(selection: MobileHomeViewSelection) {
-  const path = location.pathname;
+  const path = location.pathname + location.search;
   globalThis.__lodyDeferredBeforeReload = () => {
-    if (location.pathname !== path) return;
+    if (location.pathname + location.search !== path) return;
     try {
       sessionStorage.setItem(
         retryViewKey,

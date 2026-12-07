@@ -111,10 +111,15 @@ async function installDeferredRecovery(
   globalThis.__lodyDeferredLoadFailed = (error) => {
     if (document.querySelector('[data-deferred-download-failure]')) return;
     const zh = !navigator.language.toLowerCase().startsWith('en');
-    const overlay = document.createElement('div');
+    const overlay = document.createElement('dialog');
     overlay.dataset.deferredDownloadFailure = '';
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;overflow:auto;';
+    overlay.style.cssText =
+      'position:fixed;inset:0;margin:0;border:0;padding:0;width:100%;height:100%;' +
+      'max-width:none;max-height:none;overflow:auto;pointer-events:auto';
+    overlay.addEventListener('cancel', (event) => event.preventDefault());
+    overlay.addEventListener('pointerdown', (event) => event.stopPropagation());
     document.body.append(overlay);
+    overlay.showModal();
     renderBootFailure(overlay, error, {
       message: zh
         ? '连接恢复后点「重试」，继续打开当前页面。'
