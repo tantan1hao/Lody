@@ -10,3 +10,9 @@
   messages, 2 per member turn, 6 members.
 - `sessionGroupChat` protocol version is advertised and checked from
   `machine-protocol-capabilities.ts` only.
+
+- Session history is a Loro list. Its key extractor cannot collapse concurrent
+  inserts. The executing CLI reconciles backfilled user rows against late
+  originals in the raw list before writing lifecycle state. Keep
+  `readSessionHistory` for a reader that has received the insertion and is
+  still waiting for the repair to sync.

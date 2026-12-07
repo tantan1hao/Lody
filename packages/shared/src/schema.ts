@@ -532,6 +532,8 @@ export const isSessionHistoryPendingForDispatch = (
 export const sessionHistorySchema = schema.LoroMap({
   id: schema.String(),
   userTurnId: schema.String({ required: false }),
+  // Recovered RPC user row. Replies are not marked; only the executor moves those.
+  rpcTurnHistory: schema.Boolean({ required: false }),
   // Provider-native assistant turn boundary emitted by the ACP adapter.
   // Lody stores and returns this opaque value without interpreting it.
   acpTurnId: schema.String({ required: false }),
@@ -1157,6 +1159,85 @@ export const sessionDocSchema = schema({
   externalHistoryCursor: sessionExternalHistoryCursorDocSchema,
 });
 
+function anchoredReplyScore(entry: object): number {
+  const items = 'items' in entry ? entry.items : undefined;
+  const count = Array.isArray(items) ? items.length : 0;
+  const finished = 'finished' in entry && entry.finished === true;
+  return count * 2 + (finished ? 1 : 0);
+}
+
+/**
+ * Loro list keys match local edits, but concurrent inserts can duplicate rows
+ * or put a recovered question on the other side of its reply. Readers collapse
+ * same-id replies and place a recovered turn's reply under the first copy of
+ * its question. They do not write. The executor is the only process that
+ * repairs the list.
+ */
+export function readSessionHistory<
+  Entry extends { id: string; role: string; rpcTurnHistory?: boolean; userTurnId?: string },
+>(history: Entry[]): Entry[] {
+  const assistantCount = new Map<string, number>();
+  for (const entry of history) {
+    if (entry.role !== 'assistant') continue;
+    assistantCount.set(entry.id, (assistantCount.get(entry.id) ?? 0) + 1);
+  }
+  const hasDuplicateReply = [...assistantCount.values()].some((count) => count > 1);
+  if (!history.some((entry) => entry.rpcTurnHistory) && !hasDuplicateReply) return history;
+
+  const userIds = new Set<string>();
+  const recovered = new Map<string, Entry>();
+  for (const entry of history) {
+    if (entry.role !== 'user') continue;
+    userIds.add(entry.id);
+    if (entry.rpcTurnHistory && !recovered.has(entry.id)) recovered.set(entry.id, entry);
+  }
+
+  const replies = new Map<string, Entry>();
+  for (const entry of history) {
+    if (entry.role !== 'assistant' || !entry.userTurnId || !userIds.has(entry.userTurnId)) continue;
+    if (
+      entry.rpcTurnHistory ||
+      (recovered.has(entry.userTurnId) && entry.id === `assistant:${entry.userTurnId}`)
+    ) {
+      const current = replies.get(entry.userTurnId);
+      if (!current || anchoredReplyScore(entry) >= anchoredReplyScore(current)) {
+        replies.set(entry.userTurnId, entry);
+      }
+    }
+  }
+
+  const visible: Entry[] = [];
+  const placed = new Set<string>();
+  const emittedReplies = new Set<string>();
+  const push = (entry: Entry) => {
+    if (entry.role === 'assistant') {
+      if (emittedReplies.has(entry.id)) return;
+      emittedReplies.add(entry.id);
+    }
+    visible.push(entry);
+  };
+  for (const entry of history) {
+    if (entry.role === 'user' && (recovered.has(entry.id) || replies.has(entry.id))) {
+      if (placed.has(entry.id)) continue;
+      push(recovered.get(entry.id) ?? entry);
+      const reply = replies.get(entry.id);
+      if (reply) push(reply);
+      placed.add(entry.id);
+    } else if (
+      entry.role === 'assistant' &&
+      entry.userTurnId &&
+      replies.get(entry.userTurnId)?.id === entry.id
+    ) {
+      continue;
+    } else {
+      push(entry);
+    }
+  }
+  return visible.length === history.length && visible.every((entry, index) => entry === history[index])
+    ? history
+    : visible;
+}
+
 /**
  * How this machine is hosted.
  * - `user`: owned by a user, running a local CLI.
@@ -1244,6 +1325,7 @@ export type SessionToDelete = Pick<Session, 'id'>;
 export type SessionHistoryInput = Omit<
   InferInputType<typeof sessionHistorySchema>,
   | 'userTurnId'
+  | 'rpcTurnHistory'
   | 'acpTurnId'
   | 'modelInfo'
   | 'fileDiff'
@@ -1267,6 +1349,7 @@ export type SessionHistoryInput = Omit<
   clientNonce?: string;
   replyToId?: string;
   userTurnId?: string | undefined;
+  rpcTurnHistory?: boolean;
   acpTurnId?: string | undefined;
   modelInfo?: ModelInfo | undefined;
   fileDiff: FileDiff[];

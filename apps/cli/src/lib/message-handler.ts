@@ -314,7 +314,11 @@ import {
   type SessionDispatchSource,
 } from '@/session/session-execution-service';
 import { TurnHistoryGate } from '@/session/turn-history-gate';
-import { SessionDispatchWatcher } from '@/session/session-dispatch-watcher';
+import {
+  SessionDispatchWatcher,
+  type SessionRpcTurnOffer,
+} from '@/session/session-dispatch-watcher';
+import { insertRecoveredUserTurn } from '@/session/rpc-turn-history';
 import { bindGroupChatService } from '@/session/group-chat/group-chat-bindings';
 import type { GroupChatService } from '@/session/group-chat/group-chat-service';
 import { SessionUserResolver } from '@/session/session-user-resolver';
@@ -698,6 +702,7 @@ export type MessageDispatchContext = {
 type ControlMessage = LocalSessionControlRequestValidated;
 type ConversationTurnGateContext = {
   dispatchSource?: SessionDispatchSource;
+  rpcUserTurn?: SessionRpcTurnOffer;
   sessionDoc: SessionDocument;
   deferACPUpdateTarget?: boolean;
 };
@@ -853,6 +858,10 @@ export class MessageHandler {
   private readonly machineLifecycleCapability: MachineLifecycleCapability;
   private pendingProcessLifecycleAction: MachineProcessLifecycleAction | null = null;
   private readonly store = new SessionTransientStore();
+  private readonly rpcHistoryOffers = new Map<
+    string,
+    { offer: SessionRpcTurnOffer; timer: ReturnType<typeof setTimeout> }
+  >();
   private readonly backgroundTaskSources = new WeakMap<
     AgentClient,
     Map<string, BackgroundTaskSource>
@@ -1131,7 +1140,7 @@ export class MessageHandler {
           });
         }
 
-        history.push({
+        const assistant: SessionHistoryInput = {
           id: turnId,
           role: 'assistant',
           userTurnId,
@@ -1141,7 +1150,11 @@ export class MessageHandler {
           read: undefined,
           modelInfo,
           fileDiff: [],
-        });
+        };
+        const userIndex = userTurnId
+          ? history.findIndex((entry) => entry.role === 'user' && entry.id === userTurnId)
+          : -1;
+        history.splice(userIndex === -1 ? history.length : userIndex + 1, 0, assistant);
         return history;
       });
       span.end();
@@ -3727,7 +3740,7 @@ export class MessageHandler {
         editAndResendSession: async (args) => await this.editAndResendSessionWithAccessCheck(args),
         switchSessionAgent: async (args) => await this.switchSessionAgentWithAccessCheck(args),
         dispatchSessionTurn: async ({ sessionId, userTurnId, userId, timestamp, inputConfig }) => {
-          const disposition = await this.sessionDispatchWatcher.offerRpcTurn({
+          const disposition = await this.offerRpcTurnWithHistoryRecovery({
             sessionId,
             userTurnId,
             userId,
@@ -5612,7 +5625,7 @@ export class MessageHandler {
 
   private async flushACPUpdates(sessionId: SessionId): Promise<void> {
     // Ordering barrier for RPC fast-path turns: persist nothing until the user
-    // turn entry is local (or the gate times out). The buffer keeps
+    // turn entry is local (synced or recovered). The buffer keeps
     // accumulating behind the in-flight flush, so this coalesces naturally.
     await this.awaitTurnHistoryGate(sessionId);
     const state = this.store.get(sessionId);
@@ -6208,7 +6221,7 @@ export class MessageHandler {
   private async finalizeACPState(sessionId: SessionId, turnId?: string): Promise<void> {
     // Finalization marks the last assistant entry finished — that entry must
     // exist and be correctly ordered first, so wait for the turn history gate
-    // (bounded; opens on user-turn sync or timeout).
+    // (bounded; opens when the user entry syncs or is recovered).
     if (!turnId || this.store.getTurnId(sessionId) === turnId) {
       await this.awaitTurnHistoryGate(sessionId);
     }
@@ -6338,6 +6351,7 @@ export class MessageHandler {
     gateContext?: ConversationTurnGateContext
   ): string {
     const turnId = userTurnId ? this.getAssistantEntryIdForUserTurn(userTurnId) : uuidV4();
+    gateContext?.sessionDoc.claimTurnHistoryRepair?.();
     this.store.beginTurn(sessionId, {
       turnId,
       assistantEntryId: turnId,
@@ -6375,17 +6389,18 @@ export class MessageHandler {
     this.store.activateTurnACPUpdateTarget(sessionId, turnId);
   }
 
-  /**
-   * Install the turn's history-write gate. Only RPC fast-path turns get a
-   * pending gate: their payload can outrun the user entry's CRDT sync, and
-   * persisting turn output before that entry exists locally makes the two list
-   * insertions concurrent — the Loro merge tiebreak can then permanently order
-   * the agent reply before the user message. CRDT/queue-sourced turns have the
-   * entry locally by construction and need no gate.
-   *
-   * The gate itself creates the turn's assistant entry when it opens, so every
-   * gated writer resumes against an existing, correctly-ordered entry.
-   */
+  private async offerRpcTurnWithHistoryRecovery(offer: SessionRpcTurnOffer) {
+    // The watcher owns dispatch and consumes its stash before history finalization.
+    // Retain the original normalized payload separately for the gate.
+    const key = `${offer.sessionId}:${offer.userTurnId}`;
+    clearTimeout(this.rpcHistoryOffers.get(key)?.timer);
+    const timer = setTimeout(() => this.rpcHistoryOffers.delete(key), 10 * 60_000);
+    timer.unref?.();
+    this.rpcHistoryOffers.set(key, { offer, timer });
+    return await this.sessionDispatchWatcher.offerRpcTurn(offer);
+  }
+
+  /** RPC turns alone can start before their user row is visible locally. */
   private setTurnHistoryGate(
     sessionId: SessionId,
     turnId: string,
@@ -6394,17 +6409,34 @@ export class MessageHandler {
   ): void {
     const state = this.store.get(sessionId);
     state.turnHistoryGate?.dispose();
+    const key = userTurnId ? `${sessionId}:${userTurnId}` : undefined;
+    const retained = key ? this.rpcHistoryOffers.get(key) : undefined;
+    if (key && retained) {
+      clearTimeout(retained.timer);
+      this.rpcHistoryOffers.delete(key);
+    }
     if (gateContext?.dispatchSource !== 'rpc' || !userTurnId) {
       state.turnHistoryGate = null;
       return;
     }
     const { sessionDoc } = gateContext;
+    const offer = gateContext.rpcUserTurn ?? retained?.offer;
     state.turnHistoryGate = TurnHistoryGate.waitForUserTurn({
       logger: this.logger,
       sessionId,
       userTurnId,
       readHistory: () => sessionDoc.getHistory(),
+      lastSyncProgressAt: () => sessionDoc.getLastHistorySyncProgressAt(),
       subscribeHistory: (listener) => sessionDoc.mirror?.subscribe(listener),
+      recoverUserTurn: async () => {
+        if (!offer) throw new Error('Missing RPC history payload');
+        let recovered = false;
+        await sessionDoc.updateHistory((history) => {
+          recovered = insertRecoveredUserTurn(history, offer, Boolean(gateContext.rpcUserTurn));
+          return history;
+        });
+        return recovered;
+      },
       onBeforeOpen: async () => {
         await this.writeAssistantEntryForTurn(
           sessionId,
@@ -7001,7 +7033,7 @@ export class MessageHandler {
             error: 'Dispatch turn input config could not be parsed.',
           };
         }
-        const disposition = await this.sessionDispatchWatcher.offerRpcTurn({
+        const disposition = await this.offerRpcTurnWithHistoryRecovery({
           sessionId: request.params.sessionId,
           userTurnId: request.params.userTurnId,
           userId: request.params.userId,
@@ -10150,6 +10182,8 @@ export class MessageHandler {
     this.machineRpcServer?.stop();
     this.operationCoordinator.stop();
     this.sessionDispatchWatcher.stop();
+    for (const { timer } of this.rpcHistoryOffers.values()) clearTimeout(timer);
+    this.rpcHistoryOffers.clear();
     this.codeCollabV2Service.dispose();
     this.archiveWatchHandle?.unsubscribe();
     this.archiveWatchHandle = null;
