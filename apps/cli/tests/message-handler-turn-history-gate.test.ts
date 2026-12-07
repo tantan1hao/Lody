@@ -13,6 +13,7 @@ import { SessionDocument } from '../src/lib/loro/doc';
 import type { LoroDocumentManager } from '../src/lib/loro/doc';
 import type { SessionManager } from '../src/session/session-manager';
 import type { SessionDispatchSource } from '../src/session/session-execution-service';
+import type { SessionRpcTurnOffer } from '../src/session/session-dispatch-watcher';
 import { DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS } from '../src/session/turn-history-gate';
 import type { Logger } from '../src/utils/logger';
 import { loadEnv } from '../src/utils/const';
@@ -35,7 +36,11 @@ type MessageHandlerHost = {
   beginConversationTurn(
     sessionId: SessionId,
     userTurnId?: string,
-    gateContext?: { dispatchSource?: SessionDispatchSource; sessionDoc: SessionDocument }
+    gateContext?: {
+      dispatchSource?: SessionDispatchSource;
+      rpcUserTurn?: SessionRpcTurnOffer;
+      sessionDoc: SessionDocument;
+    }
   ): string;
   enqueueACPUpdate(sessionId: SessionId, update: AcpSessionNotification): void;
   createAssistantEntryForTurn(
@@ -183,31 +188,39 @@ describe('MessageHandler turn history gate (RPC fast path ordering)', () => {
     }
   });
 
-  it('keeps output held after the diagnostic timeout until the user entry syncs', async () => {
+  it('persists the RPC user entry before buffered output when sync misses the deadline', async () => {
     const sessionId = 's-gate-2' as SessionId;
     const userTurnId = 'user-turn-2';
     const { repo, doc, handler } = await createHandlerHarness(sessionId);
+    const rpcUserTurn = {
+      sessionId,
+      userTurnId,
+      timestamp: new Date().toISOString(),
+      userId: 'u-1',
+      inputConfig: { inputBlocks: [{ type: 'text' as const, text: 'hi agent' }] },
+    };
 
     try {
       const turnId = handler.beginConversationTurn(sessionId, userTurnId, {
         dispatchSource: 'rpc',
         sessionDoc: doc,
+        rpcUserTurn,
       });
       handler.enqueueACPUpdate(sessionId, agentChunk(sessionId, 'stalled sync'));
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS - 1);
       expect(await doc.getHistory()).toHaveLength(0);
-
-      await vi.advanceTimersByTimeAsync(DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
-
-      expect(await doc.getHistory()).toHaveLength(0);
-      await doc.updateHistory((history) => [...history, userEntry(userTurnId)]);
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(1);
 
       const history = await doc.getHistory();
       expect(history.map((entry) => [entry.role, entry.id])).toEqual([
         ['user', userTurnId],
         ['assistant', turnId],
       ]);
+      expect(history[0]).toMatchObject({
+        timestamp: rpcUserTurn.timestamp,
+        userId: rpcUserTurn.userId,
+        items: [{ type: 'text', text: 'hi agent' }],
+      });
       expect(history[1]?.items).toEqual([{ type: 'text', text: 'stalled sync' }]);
     } finally {
       await destroyRepoOnRealTimers(repo);
