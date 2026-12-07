@@ -206,6 +206,19 @@ function webBootAssets(): Plugin {
       if (workspaceIcon) {
         preloads.push(`<link rel="preload" as="image" href="/${workspaceIcon}" data-lody-home>`);
       }
+      for (const name of [
+        'chat-landing',
+        'mobile-chat-list-entry',
+        'workspace-machine-rpc',
+        'workspace-document-mirrors',
+        'session-detail',
+      ]) {
+        const chunk = Object.values(bundle).find(
+          (asset) => asset.type === 'chunk' && asset.name === name
+        );
+        if (!chunk) throw new Error(`Missing retryable Web module: ${name}`);
+        preloads.push(`<span data-module="${name}" data-src="/${chunk.fileName}"></span>`);
+      }
       const directory = output.dir!;
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');

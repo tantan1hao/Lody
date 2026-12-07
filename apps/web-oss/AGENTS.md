@@ -37,11 +37,16 @@ loading. Startup must stay within budget with HTTP cache reuse disabled.
 On the authenticated mobile home route, start loading the board after session
 validation alongside the entry and WASM. On narrow home routes the same gate
 activates native preloads for home modules, styles, and the bundled workspace
-icon. Keep these hints inert
-on entry recovery so the retry's module graph owns its URLs. The Web build
+icon. Keep these hints inert on entry recovery so the retry's module graph owns
+its URLs. Deferred workspace modules have inert build-resolved URLs in the
+same template. Only a failed module load can use the query-suffixed URLs.
+The Web build
 drops Flock's debug name section before hashing the WASM asset.
 The self-hosted platform provider
 owns the workspace configuration fetch. The cold hosted browser check opens
 the workspace on an HTTPS origin with empty site storage, then opens a session.
 The slow-network fixture budgets HTTP requests and encoded response bytes up to
-the home task overview and rejects chunks for unopened features.
+the home task overview and rejects chunks for unopened features. Start
+workspace prefetch after the painted home and initial metadata sync. The
+comparison also records tap-to-list time and newly requested bytes once
+prefetch finishes.

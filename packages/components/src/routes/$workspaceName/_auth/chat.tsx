@@ -1,3 +1,4 @@
+import { loadChatLanding } from '@/lib/workspace-deferred-modules';
 import { createFileRoute } from '@tanstack/react-router';
 import { lazy, useCallback, useEffect } from 'react';
 import { useSetAtom } from 'jotai';
@@ -9,7 +10,7 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { mobileWorkspaceBaseContextAtom } from '@/atoms';
 
 const ChatLanding = lazy(() =>
-  import('@/components/chat/chat-landing').then(({ ChatLanding }) => ({ default: ChatLanding }))
+  loadChatLanding().then(({ ChatLanding }) => ({ default: ChatLanding }))
 );
 
 export type ChatSearch = ChatLandingSearch;

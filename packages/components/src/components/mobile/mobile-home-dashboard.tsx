@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { workspaceMetaSyncBytesAtom } from '@/atoms/control-connection';
@@ -44,8 +44,10 @@ function glanceCards(groups: readonly ProjectGroup[]): HomeGlanceCard[] {
 
 export function MobileHomeDashboard({
   onHandToBrain,
+  onContentReady,
 }: {
   onHandToBrain: (sentence: string) => void;
+  onContentReady?: (ready: boolean) => void;
 }) {
   const router = useRouter();
   const { t, i18n } = useTranslation();
@@ -64,6 +66,7 @@ export function MobileHomeDashboard({
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
   const syncing = useAtomValue(boardSyncingAtom);
   const { machines, isLoading } = useVisibleMachineMetas({ includeMachineFlock: false });
+  useEffect(() => onContentReady?.(!syncing && !isLoading), [isLoading, onContentReady, syncing]);
   const machineMeta = useAtomValue(machineMetaCacheAtom);
   const { projectGroups, holds } = useJiangong();
   const now = useStableNow().getTime();

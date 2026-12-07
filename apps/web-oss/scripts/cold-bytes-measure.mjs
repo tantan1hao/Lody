@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { brotliCompress, constants as zlib } from 'node:zlib';
 import { measureColdStartFixture } from '../cold-start-session-browser.mjs';
+import { assertColdRpcRecovery } from '../cold-start-rpc-browser.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const currentDist = join(root, 'apps/web-oss/dist');
@@ -86,12 +87,24 @@ async function measureRun({ side, dist, index, proof }) {
     dist,
     screenshot:
       side === 'after' && index === sampleCount ? join(proof, 'cold-home.png') : undefined,
+    firstTap: side === 'after',
   });
   await writeFile(join(proof, `${name}.json`), JSON.stringify({ code, ...result }, null, 2) + '\n');
   assert.ok(result.homeContentMs > 0, `${name}: ${result.outcome}`);
   assert.deepEqual(result.pageErrors, [], `${name}: browser errors`);
   assert.equal(result.home, 'task-rows', `${name}: expected both synthetic tasks at first paint`);
-  if (side === 'after') assert.equal(code, 0, `${name} exceeded the existing cold-start gate`);
+  if (side === 'after') {
+    assert.equal(code, 0, `${name} exceeded the existing cold-start gate`);
+    assert.deepEqual(
+      result.transfers.filter(({ path }) =>
+        /\/(?:chat-landing|mobile-chat-list-entry|session-detail|workspace-machine-rpc|workspace-document-mirrors)-[\w-]{8}\.js$/.test(
+          path
+        )
+      ),
+      [],
+      `${name}: a deferred module started before home`
+    );
+  }
   console.log(
     `${name}: ${result.homeContentMs} ms, ${result.downloadedBytes} bytes (${result.home})`
   );
@@ -143,14 +156,22 @@ try {
   const homeComplete = afterSamples.every(
     (sample) => sample.homeComplete && sample.home === 'task-rows'
   );
+  const taps = afterSamples.map((sample) => sample.firstTap);
+  const median = (values) => [...values].sort((left, right) => left - right)[2];
+  const firstTap = {
+    ms: median(taps.map((tap) => tap.ms)),
+    kb: median(taps.map((tap) => tap.kb)),
+  };
   await writeFile(
     join(proof, 'cold.json'),
-    JSON.stringify({ baseline, after, home_complete: homeComplete }, null, 2) + '\n'
+    JSON.stringify({ baseline, after, home_complete: homeComplete, first_tap: firstTap }, null, 2) +
+      '\n'
   );
   await writeFile(
     join(proof, 'brotli.json'),
     JSON.stringify(await compareBrotli(currentDist, after.files_before_home), null, 2) + '\n'
   );
+  await assertColdRpcRecovery({ dist: currentDist, log: join(proof, 'rpc-recovery.jsonl') });
 } finally {
   await rm(checkout, { recursive: true, force: true });
 }

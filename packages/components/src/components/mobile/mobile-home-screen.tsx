@@ -1,3 +1,4 @@
+import { loadMobileChatList, loadTasksWorkspace } from '@/lib/workspace-deferred-modules';
 import {
   forwardRef,
   Fragment,
@@ -74,11 +75,11 @@ type MobileScreenTab = MobileHomeTab | 'home' | 'more' | 'pinned';
    mobile home chunk for the vast majority of users who never enable the
    Tasks beta — the tab only renders when `showTasksTab` is on. */
 const MobileChatList = lazy(() =>
-  import('./mobile-chat-list').then(({ MobileChatList }) => ({ default: MobileChatList }))
+  loadMobileChatList().then(({ MobileChatList }) => ({ default: MobileChatList }))
 );
 
 const TasksListBody = lazy(() =>
-  import('../tasks/tasks-workspace').then((m) => ({ default: m.TasksListBody }))
+  loadTasksWorkspace().then((m) => ({ default: m.TasksListBody }))
 );
 
 function MobileReactIcon({
@@ -380,6 +381,8 @@ export type MobileHomeScreenLabels = {
 };
 
 export type MobileHomeScreenProps = {
+  pendingTab?: MobileHomeTab;
+  prefetchReady?: boolean;
   quickCompose?: {
     value: string;
     onChange: (value: string) => void;
@@ -1276,6 +1279,8 @@ export function filterMobileInboxItems(
 }
 
 export function MobileHomeScreen({
+  pendingTab,
+  prefetchReady,
   quickCompose,
   startOnHome = false,
   initialSearchQuery = '',
@@ -1558,6 +1563,7 @@ export function MobileHomeScreen({
          the list area instead of running through the chrome at the
          top. Mirrors the structure on MobileProjectScreen. */}
       <div
+        data-home-prefetch={prefetchReady ? 'ready' : undefined}
         className={cn(
           'mobile-home-shell relative flex h-full w-full flex-col',
           dashboardActive ? 'mobile-action-home' : 'bg-background'
@@ -1723,6 +1729,7 @@ export function MobileHomeScreen({
             <h1 className="mb-6 text-[30px] font-semibold">{t('mobile.more.title', 'More')}</h1>
             <MobileMoreScreen
               entries={moreEntries}
+              pendingId={pendingTab}
               pinnedId={pinnedEntry?.id ?? null}
               onPin={setPinnedId}
             />
@@ -1892,6 +1899,13 @@ export function MobileHomeScreen({
           />
         ) : null}
         <MobileWorkspaceTabBar<MobileScreenTab>
+          pendingTab={
+            pendingTab && pendingTab === pinnedEntry?.id
+              ? 'pinned'
+              : pendingTab === 'chat'
+                ? 'chat'
+                : undefined
+          }
           tabs={[
             {
               key: 'home',

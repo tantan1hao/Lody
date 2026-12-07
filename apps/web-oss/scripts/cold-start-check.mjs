@@ -68,11 +68,12 @@ function observeTransfers(cdp) {
     const transfer = transfers.get(requestId);
     if (transfer && !canceled) transfer.error = errorText;
   });
-  return (wallMs) => {
+  return (wallMs, sinceWallMs = -Infinity) => {
     if (!documentRequest) return [];
     const cutoff = documentRequest.timestamp + wallMs / 1000 - documentRequest.wallTime;
+    const since = documentRequest.timestamp + sinceWallMs / 1000 - documentRequest.wallTime;
     return [...redirected, ...transfers.values()]
-      .filter((transfer) => transfer.timestamp <= cutoff)
+      .filter((transfer) => transfer.timestamp >= since && transfer.timestamp <= cutoff)
       .map(({ path, status, encoding, error, timestamp, chunks, finished }) => ({
         path,
         status,
@@ -85,6 +86,33 @@ function observeTransfers(cdp) {
             : Math.round((finished - documentRequest.timestamp) * 1000),
         bytes: chunks.reduce((sum, [at, bytes]) => sum + (at <= cutoff ? bytes : 0), 0),
       }));
+  };
+}
+
+async function measureFirstTap(page, transfersAt) {
+  await page.locator('[data-home-prefetch="ready"]').waitFor({ timeout: 20_000 });
+  await page.getByRole('tab', { name: '更多', exact: true }).click();
+  const entry = page.locator('[data-mobile-more-entry="chat"] > button').first();
+  await entry.evaluate((button) => {
+    button.addEventListener('click', () => performance.mark('cold-first-tap'), { once: true });
+  });
+  await entry.click();
+  const visible = await page.waitForFunction(() => {
+    const row = Array.from(document.querySelectorAll('.mobile-home-shell button')).find((element) =>
+      element.textContent.includes('Cold-start secondary conversation')
+    );
+    return row?.checkVisibility() ? performance.now() : null;
+  });
+  const end = await visible.jsonValue();
+  const { origin, start } = await page.evaluate(() => ({
+    origin: performance.timeOrigin,
+    start: performance.getEntriesByName('cold-first-tap')[0].startTime,
+  }));
+  const files = transfersAt(origin + end, origin + start);
+  return {
+    ms: Math.round(end - start),
+    kb: files.reduce((sum, file) => sum + file.bytes, 0) / 1000,
+    files,
   };
 }
 
@@ -202,6 +230,10 @@ async function measure(url) {
       .map(({ path }) => path);
     const screenshot = process.env.LODY_COLD_START_SCREENSHOT;
     if (screenshot) await page.screenshot({ path: screenshot, timeout: 5000 });
+    const firstTap =
+      process.env.LODY_COLD_START_FIRST_TAP === '1'
+        ? await measureFirstTap(page, transfersAt)
+        : undefined;
     const result = {
       outcome: firstScreen?.type ?? 'timeout-or-navigation-error',
       viewport,
@@ -221,6 +253,7 @@ async function measure(url) {
       navigationError,
       pageErrors,
       transfers,
+      firstTap,
     };
     console.log(JSON.stringify(result, null, 2));
     if (

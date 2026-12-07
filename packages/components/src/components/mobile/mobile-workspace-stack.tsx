@@ -1,3 +1,4 @@
+import { loadChatLanding, loadSessionDetail } from '@/lib/workspace-deferred-modules';
 import { lazy, Suspense, useRef, useState, useTransition } from 'react';
 import { useAtomValue } from 'jotai';
 import { useParams, useRouter, useSearch } from '@tanstack/react-router';
@@ -18,9 +19,9 @@ import { useTranslation } from 'react-i18next';
 const CHAT_ROUTE_ID = '/$workspaceName/_auth/chat';
 const SESSION_ROUTE_ID = '/$workspaceName/_auth/sessions/$sessionId';
 const ChatLanding = lazy(() =>
-  import('@/components/chat/chat-landing').then(({ ChatLanding }) => ({ default: ChatLanding }))
+  loadChatLanding().then(({ ChatLanding }) => ({ default: ChatLanding }))
 );
-const SessionDetail = lazy(() => import('@/components/sessions/session-detail'));
+const SessionDetail = lazy(loadSessionDetail);
 
 /* Top offset for the session drawer's left-edge drag zone: it must clear the
    chrome above the conversation so the header back button and the horizontally
@@ -100,7 +101,8 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
   const selfHostedWeb =
     Boolean(useSelfHostedConfig()) && !isElectronRenderer() && !nativeShell;
   const [openedView, setOpenedView] = useState<MobileHomeViewSelection>();
-  const [, startTransition] = useTransition();
+  const [pendingTab, setPendingTab] = useState<MobileHomeViewSelection['tab']>();
+  const [isPending, startTransition] = useTransition();
   const showOverview =
     selfHostedWeb && !openedView && !base.context && !base.machine && !base.project && !base.repo;
 
@@ -148,7 +150,11 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
       {showOverview ? (
         <MobileWorkspaceOverview
           workspaceSlug={workspaceName}
-          onOpenTab={(selection) => startTransition(() => setOpenedView(selection))}
+          pendingTab={isPending ? pendingTab : undefined}
+          onOpenTab={(selection) => {
+            setPendingTab(selection.tab);
+            startTransition(() => setOpenedView(selection));
+          }}
         />
       ) : (
         <ChatLanding
