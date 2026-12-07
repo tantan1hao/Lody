@@ -2325,6 +2325,9 @@ const verifyDeferredResend = async (result, { sessionId, marker, name, legacy, r
       await restartDaemon();
       await openSession(page, sessionId);
       group = turnGroup(page, turnId);
+      // openSession replaces the document, so the timer armed before the
+      // restart no longer observes the delivered mark.
+      await armDeliveredTimer(page, text);
     }
     const holdInitialize = !legacy || Boolean(restartDaemon);
     if (holdInitialize) {
@@ -2558,19 +2561,20 @@ await scenario('legacy-resend-then-upgraded-cli', async (result) => {
   await withLegacyDaemon(async (legacyChild) => {
     const sessionId = await seedSession(legacyAgentName, 'legacy-then-upgrade', legacyTarget);
     let active = legacyChild;
-    const finished = await verifyDeferredResend(result, {
-      sessionId,
-      marker: `${runId}-legacy-then-upgrade`,
-      name: '105-legacy-then-upgrade',
-      legacy: true,
-      restartDaemon: async () => {
-        active = await replaceCli(active, legacyTarget);
-      },
-    });
-    if (isRunning(active)) await stopCli(active);
-    const upgraded = { ...legacyTarget, label: 'upgraded', entry: currentCli.entry };
-    const upgradedChild = await startCli(upgraded);
+    let upgradedChild;
     try {
+      const finished = await verifyDeferredResend(result, {
+        sessionId,
+        marker: `${runId}-legacy-then-upgrade`,
+        name: '105-legacy-then-upgrade',
+        legacy: true,
+        restartDaemon: async () => {
+          active = await replaceCli(active, legacyTarget);
+        },
+      });
+      if (isRunning(active)) await stopCli(active);
+      const upgraded = { ...legacyTarget, label: 'upgraded', entry: currentCli.entry };
+      upgradedChild = await startCli(upgraded);
       await waitForPromptDeliveryCapability(sessionId);
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
       await openSession(page, sessionId);
@@ -2595,7 +2599,8 @@ await scenario('legacy-resend-then-upgraded-cli', async (result) => {
       await shot(page, '105-upgraded-still-delivered');
       result.evidence.push('shots/105-upgraded-still-delivered.png');
     } finally {
-      if (isRunning(upgradedChild)) await stopCli(upgradedChild);
+      if (upgradedChild && isRunning(upgradedChild)) await stopCli(upgradedChild);
+      else if (active !== legacyChild && isRunning(active)) await stopCli(active);
     }
   });
 });
