@@ -799,6 +799,10 @@ async function run() {
     const c = turn(steer.sessionId, 'steer C');
     const d = turn(steer.sessionId, 'steer D');
     for (const next of [c, d]) {
+      // Import the executor's reply before appending. A stale replica would
+      // insert the next question in front of that reply, and an ordinary
+      // reply is no longer moved to compensate.
+      await sync(producer, steer.sessionId);
       await send(next);
       await publish(next);
     }
