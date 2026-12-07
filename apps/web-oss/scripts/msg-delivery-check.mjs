@@ -909,21 +909,16 @@ const retryButton = (group) => group.getByRole('button', { name: /^(重发|Retry
 const deliveredCheck = (group) => group.locator('[title="已送达"]');
 const acceptedStatus = (group) => group.locator('[title="执行端已收下，正在交给 agent。"]');
 const tapResendThreeTimes = async (page, retry, result) => {
-  await retry.scrollIntoViewIfNeeded({ timeout: 10000 });
-  const point = await retry.evaluate((button) => {
-    const box = button.getBoundingClientRect();
-    const x = (Math.max(0, box.left) + Math.min(innerWidth, box.right)) / 2;
-    const y = (Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2;
-    if (!button.contains(document.elementFromPoint(x, y))) {
-      throw new Error('resend button is not reachable at its phone viewport coordinates');
-    }
-    return { x, y };
-  });
-  const timestamps = [];
+  await retry.tap({ trial: true, timeout: 10000 });
+  const box = await retry.boundingBox();
+  if (!box) throw new Error('resend button disappeared before the first tap');
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await retry.tap({ timeout: 10000 });
+  const timestamps = [iso(Date.now())];
   result.details.resendTaps = { ...point, timestamps };
-  // Keep tapping the original spot after React disables or removes the
-  // control. Re-resolving the locator would wait out the rapid second tap.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // The first tap must hit the control. Subsequent taps keep striking the
+  // same spot even if React disables or removes it.
+  for (let attempt = 1; attempt < 3; attempt++) {
     await page.touchscreen.tap(point.x, point.y);
     timestamps.push(iso(Date.now()));
   }
@@ -1808,12 +1803,12 @@ for (const [index, action] of ['SIGTERM', 'SIGKILL', 'uncaught'].entries()) {
         const fault = await waitForFault('uncaught_exception_injected', marker);
         result.details.exception = fault;
         const monitor = await waitForFault('uncaught_exception_observed', marker);
-        if (monitor.pid !== oldCli.pid || monitor.origin !== 'uncaughtException') {
+        if (monitor.pid !== oldCli.pid || monitor.threadId !== 0 || monitor.origin !== 'uncaughtException') {
           throw new Error('Node did not observe an uncaught exception in the targeted daemon');
         }
         result.details.exceptionMonitor = monitor;
         const log = await fsp.readFile(logFile('cli.log'), 'utf8');
-        if (fault.pid !== oldCli.pid || stopped.code !== 1 ||
+        if (fault.pid !== oldCli.pid || fault.threadId !== 0 || fault.exceptionHandlers < 1 || stopped.code !== 1 ||
             !log.includes(`Uncaught exception in CLI: Error: Fixture uncaught exception: ${marker}`)) {
           throw new Error('fixture did not take the real CLI uncaught exception shutdown path');
         }

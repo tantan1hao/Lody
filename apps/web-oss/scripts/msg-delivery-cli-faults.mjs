@@ -3,6 +3,7 @@
 import { ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { isMainThread, threadId } from 'node:worker_threads';
 
 const [agentPath, controlDir, logPath] = JSON.parse(process.env.LODY_MSG_DELIVERY_FAULTS);
 const record = (event, fields = {}) =>
@@ -28,24 +29,29 @@ ChildProcess.prototype.spawn = function (options) {
   return outcome;
 };
 
-const crashFile = join(controlDir, `uncaught-${process.pid}`);
-setInterval(() => {
-  if (!existsSync(crashFile)) return;
-  const marker = readFileSync(crashFile, 'utf8').trim();
-  unlinkSync(crashFile);
-  process.nextTick(() => {
-    record('uncaught_exception_injected', {
-      marker,
-      exceptionHandlers: process.listenerCount('uncaughtException'),
-      hasCaptureCallback: process.hasUncaughtExceptionCaptureCallback(),
+// Workers inherit --import and share the daemon PID. Only the main thread
+// may consume the crash trigger and exercise the CLI's fatal shutdown.
+if (isMainThread) {
+  const crashFile = join(controlDir, `uncaught-${process.pid}`);
+  setInterval(() => {
+    if (!existsSync(crashFile)) return;
+    const marker = readFileSync(crashFile, 'utf8').trim();
+    unlinkSync(crashFile);
+    process.nextTick(() => {
+      record('uncaught_exception_injected', {
+        marker,
+        threadId,
+        exceptionHandlers: process.listenerCount('uncaughtException'),
+        hasCaptureCallback: process.hasUncaughtExceptionCaptureCallback(),
+      });
+      throw new Error(`Fixture uncaught exception: ${marker}`);
     });
-    throw new Error(`Fixture uncaught exception: ${marker}`);
-  });
-}, 50).unref();
+  }, 50).unref();
 
-process.on('uncaughtExceptionMonitor', (error, origin) => {
-  const prefix = 'Fixture uncaught exception: ';
-  if (error.message.startsWith(prefix)) {
-    record('uncaught_exception_observed', { marker: error.message.slice(prefix.length), origin });
-  }
-});
+  process.on('uncaughtExceptionMonitor', (error, origin) => {
+    const prefix = 'Fixture uncaught exception: ';
+    if (error.message.startsWith(prefix)) {
+      record('uncaught_exception_observed', { marker: error.message.slice(prefix.length), origin, threadId });
+    }
+  });
+}
