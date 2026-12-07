@@ -37,6 +37,7 @@ import {
 } from './session-execution-helpers';
 import type { SessionUserResolver, SessionUserProfile } from './session-user-resolver';
 import {
+  decideStaleBacklog,
   findNextDispatchableUserTurn,
   getPendingUserTurnActivationId,
   hasPendingUserTurnActivation,
@@ -116,6 +117,11 @@ type SessionDispatchWatcherDeps = {
   // This hook lets callers keep post-bootstrap cleanup/recovery out of the
   // workspace startup await chain.
   onStartupBootstrapComplete?: () => void;
+  /**
+   * Clock for the startup backlog decision only. Production uses this machine's
+   * clock. Tests inject a fake. This is not an environment switch.
+   */
+  now?: () => number;
   // Optional machine-level escalation. Invoked once when access verification
   // keeps failing with an auth-looking error (likely an invalid/revoked token),
   // so a sustained problem is surfaced rather than silently retried forever.
@@ -273,7 +279,18 @@ const isConfigOptionValueRecord = (
  *    └─ pending meta still has no history turn after 5m → negatively acknowledge
  *       that exact turn id and unload the session doc
  *
- * 5. Dispatch the turn:
+ * 5. Startup backlog, and only then. A check enqueued while this process is
+ *    still draining its first owned-session scan may refuse a turn that was
+ *    already lying there. The anchor is the row timestamp, or the latest
+ *    recorded activity when the row is an interrupted processing turn. Older
+ *    than STALE_BACKLOG_MAX_AGE_MS (30 minutes): do not dispatch. Mark that
+ *    row failed with promptDelivery not-sent, and write one chat_failed
+ *    notice whose reason is message_delivery_failed, so the existing resend
+ *    button works. Checks enqueued after that scan ignore age. An explicit
+ *    resend token is a new delivery and is not age-blocked. A session with
+ *    nothing past the limit writes nothing for this rule.
+ *
+ * 6. Dispatch the turn:
  *    ├─ No reusable session AND no acpSessionId → startSession (create)
  *    └─ Otherwise                              → continueSession (chat)
  * ```
@@ -359,6 +376,13 @@ const isConfigOptionValueRecord = (
  * loops, or resurrecting a message the user may already have resent as a new
  * turn.
  *
+ * A startup backlog refusal is not that missing-history case. The history row
+ * is already here and is simply too old to run on first sight. The row is
+ * marked with the existing not-sent receipt plus one message_delivery_failed
+ * notice, and the session page's resend button redelivers that same turn.
+ * That resend skips the age gate. The missing-history path is unchanged: it
+ * still has no retry token, and its recovery is a new message.
+ *
  * Sessions without an explicit activation signal stay metadata-only. History is
  * a turn-selection source after activation, not a startup activation index.
  */
@@ -438,6 +462,14 @@ export class SessionDispatchWatcher {
   private readonly sessionReconcileWaiters: SessionReconcileWaiter[] = [];
   private startupBootstrapTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
+  /**
+   * True from start() until the first owned-session scan finishes. Checks
+   * enqueued in this window keep the flag even if they run slightly later.
+   * Live checks after the scan do not age-gate.
+   */
+  private startupBacklogOpen = false;
+  /** Turns an explicit resend token already accepted. Age must not refuse them. */
+  private readonly explicitRedeliveries = new Set<string>();
   private lifecycleGeneration = 0;
   private readonly lifecycleCancelSubscribers = new Set<LifecycleCancelSubscriber>();
 
@@ -458,6 +490,7 @@ export class SessionDispatchWatcher {
     }
     this.lifecycleGeneration += 1;
     this.started = true;
+    this.startupBacklogOpen = true;
 
     this.detachMetaRoomSyncedListener = this.deps.workspaceDocument.onMetaRoomSynced((reason) => {
       if (!this.started) {
@@ -486,6 +519,8 @@ export class SessionDispatchWatcher {
 
   stop(): void {
     this.started = false;
+    this.startupBacklogOpen = false;
+    this.explicitRedeliveries.clear();
     this.lifecycleGeneration += 1;
     for (const subscriber of this.lifecycleCancelSubscribers) {
       subscriber.cancel();
@@ -592,6 +627,7 @@ export class SessionDispatchWatcher {
       return firstQueuedProbe?.promise ?? existing;
     }
 
+    const startupBacklog = this.startupBacklogOpen;
     const previous = this.sessionCheckChains.get(sessionId) ?? Promise.resolve();
     let resolveProbe!: () => void;
     let rejectProbe!: (error: unknown) => void;
@@ -635,7 +671,12 @@ export class SessionDispatchWatcher {
       .catch(() => {})
       .then(async () => {
         probeRecord.started = true;
-        await this.maybeHandleSession(sessionId, initialProbe, lifecycleGeneration);
+        await this.maybeHandleSession(
+          sessionId,
+          initialProbe,
+          lifecycleGeneration,
+          startupBacklog
+        );
       })
       .finally(() => {
         initialProbe.complete();
@@ -1055,6 +1096,7 @@ export class SessionDispatchWatcher {
           this.started &&
           lifecycleGeneration === this.lifecycleGeneration
         ) {
+          this.startupBacklogOpen = false;
           this.deps.onStartupBootstrapComplete?.();
         }
       })
@@ -1386,7 +1428,8 @@ export class SessionDispatchWatcher {
   private async maybeHandleSession(
     sessionId: SessionId,
     initialProbe?: InitialProbeObserver,
-    lifecycleGeneration?: number
+    lifecycleGeneration?: number,
+    startupBacklog = false
   ): Promise<void> {
     const span = startTraceSpan(this.deps.logger, 'dispatch.maybe_handle_session', { sessionId });
     let outcome = 'unknown';
@@ -1476,7 +1519,13 @@ export class SessionDispatchWatcher {
         'dispatch.find_or_await_turn',
         { sessionId },
         async () =>
-          await this.findOrAwaitDispatchableTurn(sessionId, sessionDoc, meta, lifecycleGeneration)
+          await this.takeDispatchableTurn(
+            sessionId,
+            sessionDoc,
+            meta,
+            lifecycleGeneration,
+            startupBacklog
+          )
       );
       initialProbe?.complete();
       if (!isActive()) {
@@ -1484,12 +1533,13 @@ export class SessionDispatchWatcher {
         return;
       }
       if (!nextUserTurn) {
-        if (this.hasPendingUserTurnSignal(meta)) {
+        const signalMeta = (await sessionDoc.getMetaState()) ?? meta;
+        if (this.hasPendingUserTurnSignal(signalMeta)) {
           outcome = 'missing-history';
-          await this.markMissingUserTurnRecovery(sessionId, sessionDoc, meta);
+          await this.markMissingUserTurnRecovery(sessionId, sessionDoc, signalMeta);
         } else {
           outcome = 'no-dispatchable-turn';
-          await this.markMessageQueueSignalChecked(sessionDoc, meta);
+          await this.markMessageQueueSignalChecked(sessionDoc, signalMeta);
         }
         return;
       }
@@ -2321,7 +2371,8 @@ export class SessionDispatchWatcher {
     sessionId: SessionId,
     sessionDoc: Awaited<ReturnType<LoroDocumentManager['getOrCreateSessionDoc']>>,
     meta: SessionMeta,
-    lifecycleGeneration?: number
+    lifecycleGeneration?: number,
+    startupBacklog = false
   ): Promise<SessionHistoryInput | null> {
     const isActive = () => this.isLifecycleActive(lifecycleGeneration);
     // Phase 1: check immediately with whatever data we have locally
@@ -2334,6 +2385,9 @@ export class SessionDispatchWatcher {
       return turn;
     }
 
+    if (startupBacklog && this.hasPendingUserTurnSignal(meta)) {
+      await this.sealStaleBacklogMarker(sessionDoc, meta);
+    }
     if (this.hasPendingUserTurnSignal(meta)) {
       return await this.waitForPendingUserTurnHistorySync(
         sessionId,
@@ -2642,6 +2696,213 @@ export class SessionDispatchWatcher {
     });
   }
 
+  private nowMs(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  private static staleBacklogNoticeId(turnId: string): string {
+    return `system-notice-stale-${turnId}`;
+  }
+
+  private staleBacklogFailureMessage(ageMs: number): string {
+    const minutes = Math.max(0, Math.floor(ageMs / 60_000));
+    return `这是机器重启前的旧消息，已经隔了 ${minutes} 分钟，没有自动执行。`;
+  }
+
+  /**
+   * Walk dispatchable turns on a startup check. Refuse each one that was
+   * already too old, then look again so a younger row behind it can still run.
+   * Re-reads meta after a refusal: findOrAwait treats the meta it is given as
+   * current, and a stale pointer would wait five minutes and write a second notice.
+   */
+  private async takeDispatchableTurn(
+    sessionId: SessionId,
+    sessionDoc: SessionDocumentHandle,
+    meta: SessionMeta,
+    lifecycleGeneration: number | undefined,
+    startupBacklog: boolean
+  ): Promise<SessionHistoryInput | null> {
+    let cursor = meta;
+    const refusedTurnIds = new Set<string>();
+    for (;;) {
+      if (!this.isLifecycleActive(lifecycleGeneration)) {
+        return null;
+      }
+      const nextUserTurn = await this.findOrAwaitDispatchableTurn(
+        sessionId,
+        sessionDoc,
+        cursor,
+        lifecycleGeneration,
+        startupBacklog
+      );
+      if (!nextUserTurn || !startupBacklog) {
+        return nextUserTurn;
+      }
+      const redeliveryKey = `${sessionId}:${nextUserTurn.id}`;
+      if (this.explicitRedeliveries.has(redeliveryKey)) {
+        this.explicitRedeliveries.delete(redeliveryKey);
+        return nextUserTurn;
+      }
+      if (refusedTurnIds.has(nextUserTurn.id)) {
+        return null;
+      }
+      const refused = await this.refuseStaleBacklogIfNeeded(
+        sessionId,
+        sessionDoc,
+        cursor,
+        nextUserTurn
+      );
+      if (!refused) {
+        return nextUserTurn;
+      }
+      refusedTurnIds.add(nextUserTurn.id);
+      cursor = (await sessionDoc.getMetaState()) ?? cursor;
+    }
+  }
+
+  /**
+   * History was marked on a previous look, but the negative acknowledgement
+   * did not stick. Repair the marker only. Do not write another notice.
+   */
+  private async sealStaleBacklogMarker(
+    sessionDoc: SessionDocumentHandle,
+    meta: SessionMeta
+  ): Promise<SessionMeta> {
+    const activationId = getPendingUserTurnActivationId(meta);
+    if (!activationId) {
+      return meta;
+    }
+    const history = await sessionDoc.getHistory();
+    if (!history.some((entry) => entry.id === SessionDispatchWatcher.staleBacklogNoticeId(activationId))) {
+      return meta;
+    }
+    if (
+      meta.lastMissingHistoryUserMsgId === activationId &&
+      meta.processingUserMsgId !== activationId
+    ) {
+      return meta;
+    }
+    const patch: Partial<SessionMeta> = {
+      lastMissingHistoryUserMsgId: activationId,
+      ...(meta.processingUserMsgId === activationId ? { processingUserMsgId: undefined } : {}),
+    };
+    await this.deps.workspaceDocument.repo.upsertDocMeta?.(getSessionRoomId(meta.id), patch);
+    // The wait below reads this same object, not a fresh repo snapshot.
+    meta.lastMissingHistoryUserMsgId = activationId;
+    if (meta.processingUserMsgId === activationId) {
+      meta.processingUserMsgId = undefined;
+    }
+    return (await sessionDoc.getMetaState()) ?? meta;
+  }
+
+  /**
+   * @returns true when the turn was refused and must not be dispatched.
+   * A false return means the caller should dispatch this turn.
+   */
+  private async refuseStaleBacklogIfNeeded(
+    sessionId: SessionId,
+    sessionDoc: SessionDocumentHandle,
+    meta: SessionMeta,
+    turn: SessionHistoryInput
+  ): Promise<boolean> {
+    // Pending rows are aged from their own timestamp. Only an interrupted
+    // processing row needs the rest of the history (assistant activity).
+    // Reading history again on every startup check doubles the read the
+    // concurrency tests bound.
+    const interrupted =
+      turn.status === 'processing' ||
+      (typeof meta.processingUserMsgId === 'string' && meta.processingUserMsgId === turn.id);
+    const history = interrupted ? await sessionDoc.getHistory() : [];
+    const row =
+      history.find((entry) => entry.id === turn.id && entry.role === 'user') ?? turn;
+    const verdict = decideStaleBacklog({
+      startupBacklog: true,
+      nowMs: this.nowMs(),
+      entry: row,
+      meta,
+      history,
+      explicitRedelivery: false,
+    });
+    if (verdict.action === 'allow') {
+      return false;
+    }
+
+    const noticeId = SessionDispatchWatcher.staleBacklogNoticeId(turn.id);
+    const noticeExists = history.some((entry) => entry.id === noticeId);
+    const alreadyMarked =
+      row.status === 'failed' &&
+      row.promptDelivery === 'not-sent' &&
+      typeof row.promptDeliveryRetryToken === 'string' &&
+      row.promptDeliveryRetryToken.length > 0 &&
+      noticeExists;
+    if (!alreadyMarked) {
+      const failureMessage = this.staleBacklogFailureMessage(verdict.ageMs);
+      const mintedToken = randomUUID();
+      await sessionDoc.updateHistory((entries) => {
+        const index = entries.findIndex((entry) => entry.id === turn.id && entry.role === 'user');
+        if (index < 0) {
+          return entries;
+        }
+        const current = entries[index];
+        if (!current) {
+          return entries;
+        }
+        const retryToken =
+          current.promptDelivery === 'not-sent' && current.promptDeliveryRetryToken
+            ? current.promptDeliveryRetryToken
+            : mintedToken;
+        const next = entries.slice();
+        next[index] = {
+          ...current,
+          status: 'failed',
+          promptDelivery: 'not-sent',
+          promptDeliveryRetryToken: retryToken,
+          read: getLegacyReadForSessionHistoryStatus('failed'),
+        };
+        if (!next.some((entry) => entry.id === noticeId)) {
+          const notice: SessionHistoryInput = {
+            id: noticeId,
+            role: 'system',
+            timestamp: new Date(this.nowMs()).toISOString(),
+            fileDiff: [],
+            items: [
+              {
+                type: 'system_notice',
+                name: 'chat_failed',
+                meta: {
+                  reason: 'message_delivery_failed',
+                  message: failureMessage,
+                },
+              },
+            ],
+          };
+          next.splice(index + 1, 0, notice);
+        }
+        return next;
+      });
+      this.deps.logger.warn(
+        `[${sessionId}] Refusing stale backlog user turn ${turn.id} (ageMs=${verdict.ageMs}, message_delivery_failed)`
+      );
+    }
+    await this.rememberStaleBacklogRefusal(meta, turn.id);
+    return true;
+  }
+
+  private async rememberStaleBacklogRefusal(meta: SessionMeta, turnId: string): Promise<void> {
+    const activationId = getPendingUserTurnActivationId(meta);
+    const patch: Partial<SessionMeta> = {};
+    if (activationId === turnId) {
+      patch.lastMissingHistoryUserMsgId = turnId;
+    }
+    if (meta.processingUserMsgId === turnId) {
+      patch.processingUserMsgId = undefined;
+    }
+    if (Object.keys(patch).length === 0) {
+      return;
+    }
+    await this.deps.workspaceDocument.repo.upsertDocMeta?.(getSessionRoomId(meta.id), patch);
+  }
+
   private async markMissingUserTurnRecovery(
     sessionId: SessionId,
     sessionDoc: SessionDocumentHandle,
@@ -2749,11 +3010,13 @@ export class SessionDispatchWatcher {
     for (const [turnId, offer] of retryOffers ?? []) {
       if (!offer.retryHandoffToken || offer.expiresAtMs <= Date.now()) continue;
       const entry = history.find((item) => item.id === turnId && item.role === 'user');
-      if (
-        turnId === meta.lastMissingHistoryUserMsgId ||
-        entry?.promptDelivery !== 'not-sent' ||
-        entry.promptDeliveryRetryToken !== offer.retryHandoffToken
-      ) {
+      // A matching resend token is an explicit new delivery. It must run even
+      // when lastMissingHistoryUserMsgId still names this turn. A missing-history
+      // row has no token, so that permanent exclusion stays closed.
+      const retryMatches =
+        entry?.promptDelivery === 'not-sent' &&
+        entry.promptDeliveryRetryToken === offer.retryHandoffToken;
+      if (!retryMatches) {
         this.consumeStashedRpcTurn(meta.id, turnId);
         continue;
       }
@@ -2763,12 +3026,15 @@ export class SessionDispatchWatcher {
         promptDelivery: undefined,
         promptDeliveryRetryToken: undefined,
       };
-      await this.deps.workspaceDocument.repo.upsertDocMeta?.(getSessionRoomId(meta.id), {
-        processingUserMsgId: turnId,
-      });
+      const metaPatch: Partial<SessionMeta> = { processingUserMsgId: turnId };
+      if (meta.lastMissingHistoryUserMsgId === turnId) {
+        metaPatch.lastMissingHistoryUserMsgId = undefined;
+      }
+      await this.deps.workspaceDocument.repo.upsertDocMeta?.(getSessionRoomId(meta.id), metaPatch);
       await sessionDoc.updateHistory((entries) =>
         entries.map((item) => (item.id === turnId ? pending : item))
       );
+      this.explicitRedeliveries.add(`${meta.id}:${turnId}`);
       this.consumeStashedRpcTurn(meta.id, turnId);
       this.deps.executionService.clearTerminalUserTurnStatusWithoutEntry?.(meta.id, turnId);
       return pending;

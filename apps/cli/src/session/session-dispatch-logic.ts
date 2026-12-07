@@ -368,6 +368,84 @@ export function findNextDispatchableUserTurn(
   return null;
 }
 
+/**
+ * Missing-history recovery waits 5 minutes. A restart or package swap takes
+ * 1 to 3 minutes. 30 minutes leaves room for both and is still far shorter
+ * than overnight.
+ */
+export const STALE_BACKLOG_MAX_AGE_MS = 30 * 60 * 1000;
+
+export function isOlderThanStaleBacklog(ageMs: number): boolean {
+  return ageMs > STALE_BACKLOG_MAX_AGE_MS;
+}
+
+export type StaleBacklogVerdict = { action: 'allow' } | { action: 'refuse'; ageMs: number };
+
+/**
+ * How old an unexecuted turn is for the startup backlog rule.
+ *
+ * A row that is not mid-processing is as old as its own timestamp, which the
+ * sender's clock wrote. An interrupted processing row uses the latest activity
+ * this machine recorded (lastRunningSeen is the moment status became active,
+ * not a heartbeat). Unparseable input returns null so the caller fails open.
+ */
+export function backlogAnchorMs(
+  entry: SessionHistoryInput,
+  meta: Pick<SessionMeta, 'processingUserMsgId' | 'lastRunningSeen'>,
+  history: readonly SessionHistoryInput[]
+): number | null {
+  const interrupted =
+    entry.status === 'processing' ||
+    (typeof meta.processingUserMsgId === 'string' && meta.processingUserMsgId === entry.id);
+  if (interrupted) {
+    const times: number[] = [];
+    const push = (value: number | undefined) => {
+      if (typeof value === 'number' && Number.isFinite(value)) times.push(value);
+    };
+    push(meta.lastRunningSeen);
+    push(entry.startedAt);
+    const createdAt = Date.parse(entry.timestamp);
+    if (Number.isFinite(createdAt)) times.push(createdAt);
+    for (const row of history) {
+      if (row.role !== 'assistant' || row.userTurnId !== entry.id) continue;
+      push(row.startedAt);
+      push(row.endedAt);
+      const stamped = Date.parse(row.timestamp);
+      if (Number.isFinite(stamped)) times.push(stamped);
+    }
+    if (times.length > 0) return Math.max(...times);
+  }
+  const parsed = Date.parse(entry.timestamp);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Only the first look after this process starts may refuse a turn for age.
+ * An explicit resend and any later check are allowed through. A missing or
+ * unparseable anchor fails open.
+ */
+export function decideStaleBacklog(input: {
+  startupBacklog: boolean;
+  nowMs: number;
+  entry: SessionHistoryInput;
+  meta: Pick<SessionMeta, 'processingUserMsgId' | 'lastRunningSeen'>;
+  history: readonly SessionHistoryInput[];
+  explicitRedelivery: boolean;
+}): StaleBacklogVerdict {
+  if (!input.startupBacklog || input.explicitRedelivery) {
+    return { action: 'allow' };
+  }
+  const anchor = backlogAnchorMs(input.entry, input.meta, input.history);
+  if (anchor === null) {
+    return { action: 'allow' };
+  }
+  const ageMs = input.nowMs - anchor;
+  if (!Number.isFinite(ageMs) || !isOlderThanStaleBacklog(ageMs)) {
+    return { action: 'allow' };
+  }
+  return { action: 'refuse', ageMs };
+}
+
 export function resolveDispatchTurnInput(entry: SessionHistoryInput): DispatchTurnInput {
   const historyBlocks = historyItemsToInputBlocks(entry.items);
   const configuredBlocks = normalizeSessionInputBlocks(entry.inputConfig?.inputBlocks, '');
