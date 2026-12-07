@@ -298,15 +298,18 @@ describe('TurnHistoryGate', () => {
     expect(gate.isOpen).toBe(true);
   });
 
-  it('releases a failed wait without allowing output when the local recovery write fails', async () => {
-    const error = new Error('mirror disposed');
-    const hook = vi.fn();
+  it('releases output and records the recovery error if the local write fails', async () => {
+    const error = new Error('history write failed');
+    const logError = vi.fn();
+    const doc = createFakeDoc();
+    const reply = assistantEntry('assistant:' + userTurnId);
+    const hook = vi.fn(async () => doc.setHistory([reply]));
     const gate = TurnHistoryGate.waitForUserTurn({
-      logger,
+      logger: { ...logger, error: logError },
       sessionId,
       userTurnId,
-      readHistory: () => Promise.resolve([]),
-      subscribeHistory: () => undefined,
+      readHistory: doc.readHistory,
+      subscribeHistory: doc.subscribeHistory,
       recoverUserTurn: async () => {
         throw error;
       },
@@ -315,8 +318,13 @@ describe('TurnHistoryGate', () => {
     });
     expect(gate.isOpen).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
-    await expect(gate.waitUntilOpen()).rejects.toBe(error);
-    expect(gate.isOpen).toBe(false);
-    expect(hook).not.toHaveBeenCalled();
+    await expect(gate.waitUntilOpen()).resolves.toBeUndefined();
+    expect(gate.isOpen).toBe(true);
+    expect(hook).toHaveBeenCalledExactlyOnceWith('user-turn-unavailable');
+    expect(logError).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(`User turn ${userTurnId} history recovery failed: ${error.message}`)
+    );
+    expect(doc.subscriberCount).toBe(0);
+    expect(await doc.readHistory()).toEqual([reply]);
   });
 });
