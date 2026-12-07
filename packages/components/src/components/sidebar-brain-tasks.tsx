@@ -1,12 +1,13 @@
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { SidebarSectionHeader } from './sidebar-row-shared';
-import type { BrainTask } from './jiangong/brain-tasks';
+import { resolveBrainOwnerSession, type BrainTask } from './jiangong/brain-tasks';
+import { usePreloadSessionDetailForTasks } from './sessions/session-detail-preload';
 
 /**
  * 侧栏「要你处理 / 在跑」两组里的主脑台账行。主脑泳道是唯一来源：有 fresh
  * 台账时这两组只放主脑的等长官 / 进行中，旧流程卡不再算进来。行本身不是
- * 会话：sessionId 能对上侧栏会话的点击进那个会话，其余进监工页看主脑泳道。
+ * 会话：sessionId 能对上侧栏会话的点击进那个会话，其余进监工页看任务详情。
  */
 export function SidebarBrainTaskSection({
   label,
@@ -24,23 +25,24 @@ export function SidebarBrainTaskSection({
   hasSession: (sessionId: string) => boolean;
   hasUnread?: (task: BrainTask, sessionId: string) => boolean;
   onOpenSession: (sessionId: string, task: BrainTask) => void;
-  onOpenJiangong: () => void;
+  onOpenJiangong: (task: BrainTask) => void;
   isMobile: boolean;
 }) {
   const { t } = useTranslation();
+  usePreloadSessionDetailForTasks(tasks, hasSession);
   return (
     <section aria-label={label} data-sidebar-brain-group={group} className="mb-3 last:mb-0">
       <SidebarSectionHeader label={label} isMobile={isMobile} />
       {tasks.length ? (
         <ul className="flex flex-col gap-px">
           {tasks.map((task) => {
-            const linked = task.sessionId && hasSession(task.sessionId) ? task.sessionId : null;
+            const linked = resolveBrainOwnerSession(task, hasSession);
             return (
               <li key={task.id}>
                 <button
                   type="button"
                   data-sidebar-brain-task={task.id}
-                  onClick={() => (linked ? onOpenSession(linked, task) : onOpenJiangong())}
+                  onClick={() => (linked ? onOpenSession(linked, task) : onOpenJiangong(task))}
                   className={cn(
                     'flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left',
                     'min-h-9 text-sidebar-foreground transition-colors hover:bg-hover',
@@ -61,16 +63,16 @@ export function SidebarBrainTaskSection({
                       : t('sidebar.workflow.brainRun', '进行中')}
                   </span>
                   {linked && hasUnread?.(task, linked) ? (
-                    <span data-sidebar-unread-dot="" className="h-2 w-2 shrink-0 rounded-full bg-primary" />
+                    <span
+                      data-sidebar-unread-dot=""
+                      className="h-2 w-2 shrink-0 rounded-full bg-primary"
+                    />
                   ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] leading-tight">{task.title}</span>
                     {(task.deadline || task.note) && (
                       <span className="block truncate text-xs text-sidebar-foreground-muted">
-                        {[
-                          task.deadline ? `期限 ${task.deadline}` : null,
-                          task.note ?? null,
-                        ]
+                        {[task.deadline ? `期限 ${task.deadline}` : null, task.note ?? null]
                           .filter(Boolean)
                           .join(' · ')}
                       </span>
