@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { AnimatePresence, LayoutGroup, motion } from 'framer-motion';
-import { PencilLine } from 'lucide-react';
+import { Loader2, PencilLine } from 'lucide-react';
 import { isIOSRuntimeEnvironment } from '@/lib/native-platform';
 import { cn } from '@/lib/utils';
 
@@ -57,6 +57,7 @@ export type MobileWorkspaceTabBarProps<TabKey extends string = string> = {
      page, which is reachable from this bar but isn't itself one of
      the tabs). */
   selectedTab: TabKey | null;
+  pendingTab?: TabKey;
   onTabSelect: (tab: TabKey) => void;
   /** When provided, renders the separate new-chat chip to the right
      of the tabbar pill. Omit when the surface doesn't make sense as
@@ -115,6 +116,7 @@ const EXPANDED_CHIP_PX = 56;
 export function MobileWorkspaceTabBar<TabKey extends string = string>({
   tabs,
   selectedTab,
+  pendingTab,
   onTabSelect,
   onNewChat,
   newChatAriaLabel,
@@ -227,6 +229,7 @@ export function MobileWorkspaceTabBar<TabKey extends string = string>({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  aria-busy={tab.key === pendingTab || undefined}
                   aria-label={
                     collapsed && isActive ? (expandAriaLabel ?? '展开导航') : undefined
                   }
@@ -263,7 +266,9 @@ export function MobileWorkspaceTabBar<TabKey extends string = string>({
                   {/* Force a 24px icon slot so consumer SVGs can't collapse to
                       the label's em size (text-[0.72rem] on this button). */}
                   <span className="relative z-10 inline-flex size-6 shrink-0 items-center justify-center [&>svg]:h-6 [&>svg]:w-6">
-                    {resolvedTheme === 'ios' ? tab.ios : tab.material}
+                    {tab.key === pendingTab ? (
+                      <Loader2 className="animate-spin" aria-hidden="true" />
+                    ) : resolvedTheme === 'ios' ? tab.ios : tab.material}
                   </span>
                   {!collapsed ? (
                     <span className="relative z-10 leading-none">{tab.label}</span>

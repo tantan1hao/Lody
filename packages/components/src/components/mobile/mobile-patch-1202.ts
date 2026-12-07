@@ -1,4 +1,4 @@
-import type { SessionMeta } from '@lody/shared';
+import type { SessionId, SessionMeta } from '@lody/shared';
 import { resolveMobileStartupSession } from '@/lib/main-brain-session';
 
 export type MobileGreeting = {
@@ -36,9 +36,12 @@ export function shanghaiHour(now: Date): number {
 }
 
 /** A one-line hint while the link is down. Connected and still-connecting stay quiet. */
-export function mobileLinkHint(state: string): string | null {
-  if (state === 'offline') return '已离线';
-  if (state === 'reconnecting') return '正在重连…';
+export function mobileLinkHint(
+  state: string,
+  labels?: { offline?: string; reconnecting?: string }
+): string | null {
+  if (state === 'offline') return labels?.offline ?? '已离线';
+  if (state === 'reconnecting') return labels?.reconnecting ?? '正在重连…';
   return null;
 }
 
@@ -67,7 +70,7 @@ export function openMobileChatTab({
 }: {
   sessions: readonly SessionMeta[];
   savedSessionId: string | null;
-  openSession: (sessionId: string) => void;
+  openSession: (sessionId: SessionId) => void;
   showList: () => void;
 }): boolean {
   const target = resolveMobileStartupSession(sessions, savedSessionId);

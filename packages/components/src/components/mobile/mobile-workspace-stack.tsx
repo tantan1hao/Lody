@@ -1,19 +1,69 @@
-import { lazy, Suspense, useRef, useState } from 'react';
+import { loadChatLanding, loadSessionDetail } from '@/lib/workspace-deferred-modules';
+import { lazy, Suspense, useEffect, useRef, useState, useTransition } from 'react';
 import { useAtomValue } from 'jotai';
 import { useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { SessionId } from '@lody/shared';
-import { ChatLanding } from '@/components/chat/chat-landing';
+import { useSelfHostedConfig } from '@lody/platform/react';
+import { isElectronRenderer } from '@/lib/electron';
+import { MobileWorkspaceOverview } from './mobile-workspace-overview';
+import type { MobileHomeViewSelection } from './mobile-home-screen';
 import { AppThemeShell } from '@/components/app-theme-shell';
+import { LoadingPlaceholder } from '@/components/loading-placeholder';
 import { Drawer, DrawerContent, DrawerTitle } from '@/ui/drawer';
 import { VaulDrawerBody } from '@/components/mobile/vaul-drawer-edge-back-zone';
 import { mobileWorkspaceBaseContextAtom, type MobileWorkspaceBaseContext } from '@/atoms';
 import { isNativeAppShell } from '@/lib/native-platform';
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
+import { returnFromBrainOwner } from '@/components/jiangong/brain-owner-navigation';
+
+const retryViewKey = 'lody:deferred-mobile-view';
+
+function recoverMobileView(): MobileHomeViewSelection | undefined {
+  try {
+    const saved = sessionStorage.getItem(retryViewKey);
+    if (!saved) return;
+    const { path, selection }: { path?: unknown; selection?: Partial<MobileHomeViewSelection> } =
+      JSON.parse(saved);
+    if (
+      path !== location.pathname + location.search ||
+      !selection ||
+      typeof selection.query !== 'string'
+    )
+      return;
+    const { tab, query } = selection;
+    if (tab === 'inbox' || tab === 'chat' || tab === 'projects' || tab === 'tasks') {
+      return { tab, query, command: '' };
+    }
+  } catch {
+    // Invalid or unavailable storage leaves the usual route selection in place.
+  }
+}
+
+function rememberMobileRetryView(selection: MobileHomeViewSelection) {
+  const path = location.pathname + location.search;
+  globalThis.__lodyDeferredBeforeReload = () => {
+    if (location.pathname + location.search !== path) return;
+    try {
+      sessionStorage.setItem(
+        retryViewKey,
+        JSON.stringify({
+          path,
+          selection: { ...selection, command: '' },
+        })
+      );
+    } catch {
+      // The active route is still preserved by the reload.
+    }
+  };
+}
 
 const CHAT_ROUTE_ID = '/$workspaceName/_auth/chat';
 const SESSION_ROUTE_ID = '/$workspaceName/_auth/sessions/$sessionId';
-const SessionDetail = lazy(() => import('@/components/sessions/session-detail'));
+const ChatLanding = lazy(() =>
+  loadChatLanding().then(({ ChatLanding }) => ({ default: ChatLanding }))
+);
+const SessionDetail = lazy(loadSessionDetail);
 
 /* Top offset for the session drawer's left-edge drag zone: it must clear the
    chrome above the conversation so the header back button and the horizontally
@@ -65,7 +115,7 @@ function getMobileBaseChatSearch(base: MobileWorkspaceBaseContext): MobileChatSe
  *   - The `/chat` and `/sessions/$sessionId` routes both render `null` on
  *     mobile (see those route files); this component owns the rendering for
  *     both. Because it stays mounted across the chat↔session navigation, the
- *     base `ChatLanding` instance is never torn down when you open a session —
+ *     base view is never torn down when you open a session —
  *     its scroll position and state survive, and it is genuinely visible
  *     beneath the session drawer.
  *   - The session overlay reuses the same Vaul right-drawer the PR view uses,
@@ -90,6 +140,23 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
   // Live chat search when on `/chat`; undefined on a session route.
   const liveChatSearch = useSearch({ from: CHAT_ROUTE_ID, shouldThrow: false });
   const base = liveChatSearch ?? rememberedBase;
+  const selfHostedWeb = Boolean(useSelfHostedConfig()) && !isElectronRenderer() && !nativeShell;
+  const [openedView, setOpenedView] = useState<MobileHomeViewSelection | undefined>(
+    recoverMobileView
+  );
+  useEffect(() => {
+    if (!openedView || !selfHostedWeb) return;
+    rememberMobileRetryView(openedView);
+    try {
+      sessionStorage.removeItem(retryViewKey);
+    } catch {
+      // The restored selection has already been applied in this document.
+    }
+  }, [openedView, selfHostedWeb]);
+  const [pendingTab, setPendingTab] = useState<MobileHomeViewSelection['tab']>();
+  const [isPending, startTransition] = useTransition();
+  const showOverview =
+    selfHostedWeb && !openedView && !base.context && !base.machine && !base.project && !base.repo;
 
   const sessionParams = useParams({ from: SESSION_ROUTE_ID, shouldThrow: false });
   const sessionSearch = useSearch({ from: SESSION_ROUTE_ID, shouldThrow: false });
@@ -117,6 +184,7 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
   const rendered = lastSessionRef.current;
 
   const handleClose = () => {
+    if (returnFromBrainOwner(router.history)) return;
     // Do not use raw history.back() here. PR/browser drawers can push then
     // replace same-session history entries; popping one keeps `sessionId`
     // present, so Vaul has already written a half-open transform but controlled
@@ -132,13 +200,27 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
 
   return (
     <>
-      <ChatLanding
-        workspaceSlug={workspaceName}
-        preSelectedContext={base.context}
-        preSelectedMachine={base.machine}
-        preSelectedProject={base.project}
-        preSelectedRepo={base.repo}
-      />
+      {showOverview ? (
+        <MobileWorkspaceOverview
+          workspaceSlug={workspaceName}
+          sessionOpen={open}
+          pendingTab={isPending ? pendingTab : undefined}
+          onOpenTab={(selection) => {
+            rememberMobileRetryView(selection);
+            setPendingTab(selection.tab);
+            startTransition(() => setOpenedView(selection));
+          }}
+        />
+      ) : (
+        <ChatLanding
+          workspaceSlug={workspaceName}
+          preSelectedContext={base.context}
+          preSelectedMachine={base.machine}
+          preSelectedProject={base.project}
+          preSelectedRepo={base.repo}
+          initialMobileView={openedView}
+        />
+      )}
       {/* On web the drawer shares the content area below the network bar.
           Native keeps the viewport portal because its composer owns the keyboard offset. */}
       {!nativeShell && (
@@ -187,7 +269,9 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
           <VaulDrawerBody topInset={SESSION_DRAWER_BODY_TOP_INSET}>
             {rendered && (
               <AppThemeShell>
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={<LoadingPlaceholder variant="content" title={t('common.loading')} />}
+                >
                   <SessionDetail
                     sessionId={rendered.id}
                     urlTab={rendered.tab}

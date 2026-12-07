@@ -80,7 +80,12 @@ export function JiangongBoardSummary({
   onProject: (project: string) => void;
   onAttention: () => void;
   onSession: (sessionId: string) => void;
-  brainOwners?: { tasks: readonly BrainTask[]; live: BrainLive; open: (task: BrainTask) => void };
+  brainOwners?: {
+    tasks: readonly BrainTask[];
+    live: BrainLive;
+    open: (task: BrainTask) => void;
+    opensSession?: (task: BrainTask) => boolean;
+  };
 }) {
   const { t } = useTranslation();
   const nowSec = now.getTime() / 1000;
@@ -166,7 +171,9 @@ export function JiangongBoardSummary({
       : [];
     const archivedIds = new Set(
       group.flat.flatMap(({ main, others }) =>
-        [main, ...others].filter(({ session }) => session.isArchived).map(({ session }) => session.id)
+        [main, ...others]
+          .filter(({ session }) => session.isArchived)
+          .map(({ session }) => session.id)
       )
     );
     const brainOwner = brainOwners
@@ -175,6 +182,7 @@ export function JiangongBoardSummary({
     const hasCards = group.hasCards ?? group.flat.length > 0;
     return {
       onOpenBrainOwner: brainOwner && brainOwners ? () => brainOwners.open(brainOwner) : undefined,
+      brainOwnerOpensSession: brainOwner && brainOwners?.opensSession?.(brainOwner),
       ownerReason: t(hasCards ? 'jiangong.ownerArchived' : 'jiangong.ownerNoWork'),
       ownerSession: findWfOwnerSession(group.flat, archivedIds),
       receiptOwnerSession: findWfOwnerSession(receiptCards),
@@ -304,6 +312,7 @@ export function JiangongBoardSummary({
               sessionId={row.ownerSession}
               onOpen={onSession}
               onOpenTask={row.onOpenBrainOwner}
+              taskOpensSession={row.brainOwnerOpensSession}
               unavailableReason={row.ownerReason}
             />
             {row.link ? (

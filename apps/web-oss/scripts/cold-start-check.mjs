@@ -68,11 +68,12 @@ function observeTransfers(cdp) {
     const transfer = transfers.get(requestId);
     if (transfer && !canceled) transfer.error = errorText;
   });
-  return (wallMs) => {
+  return (wallMs, sinceWallMs = -Infinity) => {
     if (!documentRequest) return [];
     const cutoff = documentRequest.timestamp + wallMs / 1000 - documentRequest.wallTime;
+    const since = documentRequest.timestamp + sinceWallMs / 1000 - documentRequest.wallTime;
     return [...redirected, ...transfers.values()]
-      .filter((transfer) => transfer.timestamp <= cutoff)
+      .filter((transfer) => transfer.timestamp >= since && transfer.timestamp <= cutoff)
       .map(({ path, status, encoding, error, timestamp, chunks, finished }) => ({
         path,
         status,
@@ -88,6 +89,67 @@ function observeTransfers(cdp) {
   };
 }
 
+async function measureFirstTap(page, transfersAt, homeWallMs) {
+  const ready = await page.waitForFunction(
+    () =>
+      document.querySelector('[data-home-prefetch="ready"]') &&
+      performance.timeOrigin + performance.now(),
+    undefined,
+    { timeout: 20_000 }
+  );
+  const prefetch = transfersAt(await ready.jsonValue(), homeWallMs).filter(({ path }) =>
+    path.startsWith('/assets/')
+  );
+  await page.getByRole('tab', { name: '更多', exact: true }).click();
+  const entry = page.locator('[data-mobile-more-entry="chat"] > button').first();
+  await entry.evaluate((button) => {
+    button.addEventListener('click', () => performance.mark('cold-first-tap'), { once: true });
+  });
+  await entry.click();
+  const visible = await page.waitForFunction(() => {
+    const row = Array.from(document.querySelectorAll('.mobile-home-shell button')).find((element) =>
+      element.textContent.includes('Cold-start secondary conversation')
+    );
+    return row?.checkVisibility() ? performance.now() : null;
+  });
+  const end = await visible.jsonValue();
+  const { origin, start } = await page.evaluate(() => ({
+    origin: performance.timeOrigin,
+    start: performance.getEntriesByName('cold-first-tap')[0].startTime,
+  }));
+  const files = transfersAt(origin + end, origin + start);
+  return {
+    prefetch,
+    ms: Math.round(end - start),
+    kb: files.reduce((sum, file) => sum + file.bytes, 0) / 1000,
+    files,
+  };
+}
+
+async function measureImmediateTap(page, transfersAt, homeWallMs) {
+  const { start, wasReady } = await page
+    .getByRole('tab', { name: '对话', exact: true })
+    .evaluate((button) => {
+      const wasReady = Boolean(document.querySelector('[data-home-prefetch="ready"]'));
+      const start = performance.timeOrigin + performance.now();
+      button.click();
+      return { start, wasReady };
+    });
+  await page
+    .getByText('Synthetic main brain conversation history', { exact: true })
+    .first()
+    .waitFor({ state: 'visible', timeout: 35_000 });
+  const end = await page.evaluate(() => performance.timeOrigin + performance.now());
+  const files = transfersAt(end, start);
+  return {
+    ms: Math.round(end - start),
+    afterHomeMs: Math.round(start - homeWallMs),
+    prefetchReadyAtClick: wasReady,
+    kb: files.reduce((sum, file) => sum + file.bytes, 0) / 1000,
+    files,
+  };
+}
+
 async function measure(url) {
   const localOnly = process.env.LODY_COLD_START_LOCAL_ONLY === '1';
   const { hostname, origin, protocol } = new URL(url);
@@ -97,7 +159,11 @@ async function measure(url) {
   ) {
     throw new Error('Local-only checks require a loopback HTTP URL');
   }
-  const browser = await chromium.launch({ headless: true });
+  const args =
+    process.env.VERIFY_LODY_SINGLE_PROCESS === '1'
+      ? ['--single-process', '--no-zygote', '--disable-gpu', '--disable-software-rasterizer']
+      : [];
+  const browser = await chromium.launch({ headless: true, args });
   let context;
   try {
     context = await browser.newContext({
@@ -140,6 +206,9 @@ async function measure(url) {
             return bottom > 0 && right > 0 && top < innerHeight && left < innerWidth;
           }
           const root = document.getElementById('root');
+          const workspaceIcon = root?.querySelector(
+            '.mobile-home-shell > header [data-workspace-identity] > img'
+          );
           const failure = root?.querySelector('[data-role="status"]')?.closest('[role="alert"]');
           const home = ['decide', 'run'].every((row) => {
             const element = root?.querySelector(`[data-home-glance-row="${row}"]`);
@@ -170,6 +239,14 @@ async function measure(url) {
               timeMs: Math.round(performance.now()),
               wallMs: performance.timeOrigin + performance.now(),
               home,
+              homeComplete:
+                type === 'home-content' &&
+                visible(root?.querySelector('.mobile-home-shell > header')) &&
+                (!workspaceIcon || (visible(workspaceIcon) && workspaceIcon.naturalWidth > 0)) &&
+                Array.from(
+                  root?.querySelectorAll('.mobile-workspace-dock [role="tablist"] [role="tab"]') ??
+                    []
+                ).filter(visible).length === 3,
               detail: type === 'boot-failed' ? failure.innerText : undefined,
             }
           );
@@ -185,8 +262,16 @@ async function measure(url) {
     const unexpectedRequests = transfers
       .filter(({ path }) => deferredAsset.test(path))
       .map(({ path }) => path);
+    const immediateTap =
+      process.env.LODY_COLD_START_IMMEDIATE_TAP === '1'
+        ? await measureImmediateTap(page, transfersAt, firstScreen.wallMs)
+        : undefined;
     const screenshot = process.env.LODY_COLD_START_SCREENSHOT;
     if (screenshot) await page.screenshot({ path: screenshot, timeout: 5000 });
+    const firstTap =
+      process.env.LODY_COLD_START_FIRST_TAP === '1'
+        ? await measureFirstTap(page, transfersAt, firstScreen.wallMs)
+        : undefined;
     const result = {
       outcome: firstScreen?.type ?? 'timeout-or-navigation-error',
       viewport,
@@ -197,6 +282,7 @@ async function measure(url) {
       budgetRequests,
       homeContentMs: firstScreen?.type === 'home-content' ? firstScreen.timeMs : null,
       home: firstScreen?.home,
+      homeComplete: firstScreen?.homeComplete ?? false,
       observedAtMs: firstScreen?.timeMs ?? null,
       downloadedBytes: transfers.reduce((sum, transfer) => sum + transfer.bytes, 0),
       requestCount: transfers.length,
@@ -205,6 +291,8 @@ async function measure(url) {
       navigationError,
       pageErrors,
       transfers,
+      firstTap,
+      immediateTap,
     };
     console.log(JSON.stringify(result, null, 2));
     if (

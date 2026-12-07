@@ -63,6 +63,12 @@ describe('mobile link hint', () => {
     expect(mobileLinkHint('offline')).toBe('已离线');
     expect(mobileLinkHint('reconnecting')).toBe('正在重连…');
   });
+
+  it('uses the connection banner translations in the inline hint', () => {
+    const labels = { offline: 'Offline', reconnecting: 'Reconnecting…' };
+    expect(mobileLinkHint('offline', labels)).toBe('Offline');
+    expect(mobileLinkHint('reconnecting', labels)).toBe('Reconnecting…');
+  });
 });
 
 describe('radar home feed', () => {
