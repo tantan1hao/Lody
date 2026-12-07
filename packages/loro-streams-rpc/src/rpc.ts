@@ -557,6 +557,7 @@ export const LoroSessionDispatchTurnRpcRequestSchema = BaseRpcRequestSchema.exte
       // `normalizeSessionTurnInputConfig` before handing it to the CLI, the
       // same guard used for turn input configs read from CRDT history.
       inputConfig: z.record(z.string(), z.unknown()),
+      retryHandoffToken: z.string().uuid().optional(),
     })
     .strict(),
 }).strict();
@@ -2785,6 +2786,7 @@ export class LoroStreamsMachineRpcClient {
     userId: string;
     timestamp: string;
     inputConfig: SessionTurnInputConfig;
+    retryHandoffToken?: string;
     timeoutMs?: number;
   }): Promise<SessionDispatchTurnResponse | null> {
     return (await this.sendRequest({
@@ -2796,6 +2798,7 @@ export class LoroStreamsMachineRpcClient {
         userId: options.userId,
         timestamp: options.timestamp,
         inputConfig: options.inputConfig,
+        retryHandoffToken: options.retryHandoffToken,
       },
     })) as SessionDispatchTurnResponse | null;
   }
@@ -3285,6 +3288,7 @@ export class LoroStreamsMachineRpcClient {
             userTurnId: string;
             userId: string;
             timestamp: string;
+            retryHandoffToken?: string;
             inputConfig: SessionTurnInputConfig;
           };
         }

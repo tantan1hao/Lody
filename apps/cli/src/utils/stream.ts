@@ -1,70 +1,32 @@
 import type { Writable } from 'stream';
 import { getLogger, type Logger } from './logger';
 
-/**
- * Creates a WritableStream that writes to a Node.js Writable stream with proper backpressure handling.
- *
- * This handles the case where:
- * 1. The underlying stream applies backpressure (write returns false)
- * 2. The stream closes or errors before 'drain' fires
- *
- * Without proper handling of case 2, the returned Promise would never resolve,
- * causing the caller to hang indefinitely.
- *
- * @param stdin - The Node.js Writable stream to write to
- * @returns A Web WritableStream that properly handles backpressure
- */
+export class AgentStdinClosedBeforeWrite extends Error {}
+
+/** Wait for the Node write callback before reporting a successful ACP write. */
 export function createStdinWritableStream(stdin: Writable): WritableStream<Uint8Array> {
-  // Attach error handler to prevent uncaught EPIPE errors when the process exits
-  // while we're still writing. Without this, Node.js would throw an uncaught exception.
-  stdin.on('error', (err: NodeJS.ErrnoException) => {
-    // EPIPE is expected when the process exits - silently ignore it
-    if (err.code !== 'EPIPE') {
-      // For other errors, we can't do much here since we don't have access to a logger.
-      // The error will be surfaced through the WritableStream's write() rejection.
-      getLogger('stream').debug(`[stream] stdin error: ${err.message}`);
+  stdin.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') {
+      getLogger('stream').debug(`[stream] stdin error: ${error.message}`);
     }
   });
-
   return new WritableStream({
     write(chunk) {
-      if (stdin.destroyed) {
-        return Promise.resolve();
+      if (stdin.destroyed || !stdin.writable) {
+        throw new AgentStdinClosedBeforeWrite('Agent stdin is closed');
       }
-      // Handle backpressure: if write() returns false, wait for 'drain' event.
-      // Also listen for 'close'/'error' to avoid hanging if the process exits
-      // before 'drain' fires.
-      const canContinue = stdin.write(chunk);
-      if (!canContinue) {
-        return new Promise<void>((resolve, reject) => {
-          const cleanup = () => {
-            stdin.off('drain', onDrain);
-            stdin.off('close', onClose);
-            stdin.off('error', onError);
-          };
-          const onDrain = () => {
-            cleanup();
-            resolve();
-          };
-          const onClose = () => {
-            cleanup();
-            resolve(); // Resolve instead of reject to allow graceful shutdown
-          };
-          const onError = (err: Error) => {
-            cleanup();
-            reject(err);
-          };
-          stdin.once('drain', onDrain);
-          stdin.once('close', onClose);
-          stdin.once('error', onError);
-        });
-      }
-      return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        try {
+          stdin.write(chunk, (error) => (error ? reject(error) : resolve()));
+        } catch (error) {
+          reject(
+            new AgentStdinClosedBeforeWrite('Agent stdin rejected the write', { cause: error })
+          );
+        }
+      });
     },
     close() {
-      if (!stdin.destroyed) {
-        stdin.end();
-      }
+      if (!stdin.destroyed) stdin.end();
     },
   });
 }
@@ -89,8 +51,10 @@ export function createStdoutReadableStream(
   let streamStarted = false;
   let pendingController: ReadableStreamDefaultController<Uint8Array> | null = null;
   let stdoutEnded = false;
+  let canceled = false;
 
   stdout.on('data', (chunk: Buffer) => {
+    if (canceled) return;
     if (streamStarted && pendingController) {
       pendingController.enqueue(chunk);
     } else {
@@ -102,6 +66,7 @@ export function createStdoutReadableStream(
     stdoutEnded = true;
     if (streamStarted && pendingController) {
       pendingController.close();
+      pendingController = null;
     }
   });
 
@@ -118,7 +83,13 @@ export function createStdoutReadableStream(
       // If stdout already ended before we started, close the controller
       if (stdoutEnded) {
         controller.close();
+        pendingController = null;
       }
+    },
+    cancel() {
+      canceled = true;
+      pendingController = null;
+      bufferedChunks.length = 0;
     },
   });
 }

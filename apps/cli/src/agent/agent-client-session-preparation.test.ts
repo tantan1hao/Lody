@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Stream } from '@agentclientprotocol/sdk';
 import type { MachineId, SessionId, WorkspaceId } from '@lody/shared';
 import type { Logger } from '@/utils/logger';
 
@@ -54,6 +55,15 @@ function createLogger(): Logger {
   return logger;
 }
 
+const createTestStream = (): Stream => ({
+  readable: new ReadableStream({
+    start(controller) {
+      controller.close();
+    },
+  }),
+  writable: new WritableStream(),
+});
+
 describe('AgentClient session preparation gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -74,7 +84,7 @@ describe('AgentClient session preparation gate', () => {
     });
 
     const startPromise = client.startSession(
-      {} as never,
+      createTestStream(),
       '/provisional',
       undefined,
       {},
@@ -112,7 +122,7 @@ describe('AgentClient session preparation gate', () => {
       onRequestPermission: vi.fn(),
     });
 
-    await client.startSession({} as never, '/workdir');
+    await client.startSession(createTestStream(), '/workdir');
 
     expect(connectionMocks.initialize).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -162,7 +172,7 @@ describe('AgentClient session preparation gate', () => {
       onRequestPermission: vi.fn(),
     });
 
-    await client.startSession({} as never, '/workdir');
+    await client.startSession(createTestStream(), '/workdir');
 
     expect(connectionMocks.newSession).toHaveBeenCalledWith({
       cwd: '/workdir',
@@ -190,7 +200,7 @@ describe('AgentClient session preparation gate', () => {
       onRequestPermission: vi.fn(),
     });
 
-    await client.startSession({} as never, '/workdir');
+    await client.startSession(createTestStream(), '/workdir');
     await client.setSessionConfigOption(
       'acp-session-1' as never,
       'permission_mode',
@@ -246,7 +256,7 @@ describe('AgentClient session preparation gate', () => {
       onRequestPermission: vi.fn(),
     });
 
-    await client.startSession({} as never, '/workdir', 'stored-grok-session' as never);
+    await client.startSession(createTestStream(), '/workdir', 'stored-grok-session' as never);
 
     expect(connectionMocks.loadSession).toHaveBeenCalledWith({
       sessionId: 'stored-grok-session',
@@ -277,7 +287,7 @@ describe('AgentClient session preparation gate', () => {
       onRequestPermission: vi.fn(),
     });
 
-    await client.startSession({} as never, '/workdir');
+    await client.startSession(createTestStream(), '/workdir');
 
     expect(connectionMocks.newSession).toHaveBeenCalledWith({
       cwd: '/workdir',
@@ -310,7 +320,7 @@ describe('AgentClient session preparation gate', () => {
     });
 
     const startPromise = client.startSession(
-      {} as never,
+      createTestStream(),
       '/provisional',
       undefined,
       {},
@@ -343,7 +353,7 @@ describe('AgentClient session preparation gate', () => {
       onUpdateMessage: vi.fn(),
       onRequestPermission: vi.fn(),
     });
-    await client.startSession({} as never, '/workdir');
+    await client.startSession(createTestStream(), '/workdir');
 
     const prepared = await client.prepareReplacementSession('provider-turn-1');
 
@@ -379,7 +389,7 @@ describe('AgentClient session preparation gate', () => {
       onUpdateMessage: vi.fn(),
       onRequestPermission: vi.fn(),
     });
-    await client.startSession({} as never, '/workdir');
+    await client.startSession(createTestStream(), '/workdir');
     connectionMocks.newSession.mockResolvedValueOnce({ sessionId: 'acp-session-2' });
 
     await expect(client.prepareReplacementSession()).resolves.toEqual({

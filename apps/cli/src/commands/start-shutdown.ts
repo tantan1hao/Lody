@@ -1,4 +1,5 @@
 import type { Logger } from '@/utils/logger';
+import { markCliProcessShuttingDown } from '@/lib/cli-process-shutdown-state';
 
 export const START_SHUTDOWN_TIMEOUT_MS = 15_000;
 
@@ -117,6 +118,9 @@ export function createStartShutdownController(
     }
 
     isShuttingDown = true;
+    // Signal turn-recovery logic before any teardown starts breaking ACP
+    // connections, so in-flight prompts are not replayed as duplicates.
+    markCliProcessShuttingDown();
     const reason = normalized.reason ? ` (${normalized.reason})` : '';
     options.logger.info(
       normalized.signal

@@ -22,7 +22,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import {
   failedSessionSendsAtom,
-  getRpcDeliveredTurnKey,
+  getRpcAcceptedTurnKey,
   retryingSessionSendsAtom,
 } from '../src/atoms/session-dispatch-delivery';
 import { MessageSendStatusProvider } from '../src/components/ai-gui/message-send-status-context';
@@ -156,7 +156,7 @@ it('keeps summary counts and owner navigation available while retrying the origi
   const button = (scope: ParentNode, label: string) =>
     [...scope.querySelectorAll('button')].find((item) => item.textContent?.trim() === label);
   const turn = () => container.querySelector('[data-session-turn-id="original-turn"]');
-  const sendKey = getRpcDeliveredTurnKey(running.main.session.id, failedTurn.id);
+  const sendKey = getRpcAcceptedTurnKey(running.main.session.id, failedTurn.id);
 
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   try {
@@ -192,7 +192,7 @@ it('keeps summary counts and owner navigation available while retrying the origi
     await act(async () => inFlight?.click());
     expect(retryRequests).toHaveLength(1);
 
-    await render({ ...failedTurn, status: 'seen', read: true });
+    await render({ ...failedTurn, status: 'processing', read: true });
     expect(turn()).toBe(failedBubble);
     expect(turn()?.textContent).toContain('Please check the current task');
     expect(conversation.querySelector('[role="status"]')).toBeNull();

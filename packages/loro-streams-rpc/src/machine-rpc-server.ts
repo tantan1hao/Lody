@@ -383,6 +383,7 @@ type RpcServerDeps = {
     userId: string;
     timestamp: string;
     inputConfig: SessionTurnInputConfig;
+    retryHandoffToken?: string;
   }) => Promise<SessionDispatchTurnResponse>;
   prepareSession?: (args: SessionPreparationSpec) => Promise<SessionPrepareResponse>;
   cancelSessionPreparation?: (
@@ -1142,6 +1143,7 @@ export class LoroStreamsMachineRpcServer {
             userId: request.params.userId,
             timestamp: request.params.timestamp,
             inputConfig,
+            retryHandoffToken: request.params.retryHandoffToken,
           });
           await this.appendResultResponse(request.replyTo, request.id, request.method, response);
           return;

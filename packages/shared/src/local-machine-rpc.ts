@@ -177,6 +177,7 @@ export const LocalMachineRpcRequestSchema = z.discriminatedUnion('method', [
         // `normalizeSessionTurnInputConfig` before offering the turn, the same
         // guard the Loro Streams Machine RPC server applies.
         inputConfig: z.record(z.string(), z.unknown()),
+        retryHandoffToken: z.string().uuid().optional(),
       })
       .strict(),
   }).strict(),

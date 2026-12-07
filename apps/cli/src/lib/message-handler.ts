@@ -3739,13 +3739,21 @@ export class MessageHandler {
         forkSession: async (args) => await this.forkSessionWithAccessCheck(args),
         editAndResendSession: async (args) => await this.editAndResendSessionWithAccessCheck(args),
         switchSessionAgent: async (args) => await this.switchSessionAgentWithAccessCheck(args),
-        dispatchSessionTurn: async ({ sessionId, userTurnId, userId, timestamp, inputConfig }) => {
+        dispatchSessionTurn: async ({
+          sessionId,
+          userTurnId,
+          userId,
+          timestamp,
+          inputConfig,
+          retryHandoffToken,
+        }) => {
           const disposition = await this.offerRpcTurnWithHistoryRecovery({
             sessionId,
             userTurnId,
             userId,
             timestamp,
             inputConfig,
+            retryHandoffToken,
           });
           return {
             type: 'session/dispatch-turn_response' as const,
@@ -7039,6 +7047,7 @@ export class MessageHandler {
           userId: request.params.userId,
           timestamp: request.params.timestamp,
           inputConfig,
+          retryHandoffToken: request.params.retryHandoffToken,
         });
         return {
           type: 'session/dispatch-turn_response' as const,

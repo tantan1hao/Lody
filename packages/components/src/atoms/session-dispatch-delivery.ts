@@ -13,25 +13,25 @@ export const failedSessionSendsAtom = atomWithStorage<Record<string, SessionSend
 export const retryingSessionSendsAtom = atom<ReadonlySet<string>>(new Set<string>());
 
 /**
- * User turns acked by the machine over the `session/dispatch-turn` RPC fast
+ * User turns the executor ACKed over the `session/dispatch-turn` RPC fast
  * path, keyed `${sessionId}:${userTurnId}`.
  *
- * Transient client-side delivery overlay: the entry's durable CRDT status
- * stays `pending` until the machine can see the history entry, so without
- * this the sender would keep showing "Sending" even though the machine
- * already acked (and likely started) the turn. The durable status flip
- * replaces the overlay's job once it syncs back; we never fake the CRDT
- * status itself.
+ * The ACK means exactly "the executor stashed the turn" — it is NOT a delivery
+ * claim. The sender renders it as an honest intermediate state while the
+ * entry's durable CRDT status is still `pending`; the delivered checkmark
+ * comes from the status the machine syncs back after the prompt was written
+ * to the agent. A steer the agent applied is the one exception: its applied
+ * ACK confirms delivery directly.
  */
-export const rpcDeliveredTurnsAtom = atom<ReadonlySet<string>>(new Set<string>());
+export const rpcAcceptedTurnsAtom = atom<ReadonlySet<string>>(new Set<string>());
 
-export const getRpcDeliveredTurnKey = (sessionId: string, userTurnId: string): string =>
+export const getRpcAcceptedTurnKey = (sessionId: string, userTurnId: string): string =>
   `${sessionId}:${userTurnId}`;
 
 const RPC_DELIVERED_TURN_LIMIT = 200;
 
-/** Add a delivered turn, trimming the oldest keys so the set stays bounded. */
-export const addRpcDeliveredTurn = (
+/** Add an accepted turn, trimming the oldest keys so the set stays bounded. */
+export const addRpcAcceptedTurn = (
   previous: ReadonlySet<string>,
   key: string
 ): ReadonlySet<string> => {

@@ -157,6 +157,8 @@ describe('MessageHandler chat resume', () => {
     expect(sessionDoc.setBaseBranch).toHaveBeenCalledWith('main');
     expect(agentClient.prompt).toHaveBeenCalledWith('acp-1', [{ type: 'text', text: 'hi' }], {
       signal: expect.any(AbortSignal),
+      onWriteState: expect.any(Function),
+      onAgentReceipt: expect.any(Function),
     });
   });
 });

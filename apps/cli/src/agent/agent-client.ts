@@ -1,3 +1,4 @@
+import { AgentStdinClosedBeforeWrite } from '@/utils/stream';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -647,6 +648,16 @@ export class AgentClient implements acp.Client {
   private acknowledgedSteerCapability: AcknowledgedSteerCapability | null = null;
   private readonly steerApplicationWaiters = new Map<string, SteerApplicationWaiter>();
   private steerApplicationBarrier: Promise<void> | null = null;
+  private readonly promptWrites = new WeakMap<
+    object,
+    {
+      beforeWrite: () => void;
+      afterWrite: () => void;
+      onClosedBeforeWrite: () => void;
+      onAgentReceipt: () => void;
+    }
+  >();
+  private confirmActivePrompt?: () => void;
   private activePromptCompletion: ActivePromptCompletion | null = null;
   private sessionWorkdir: string | null = null;
   private agentMcpCapabilities: acp.McpCapabilities | undefined;
@@ -925,6 +936,15 @@ export class AgentClient implements acp.Client {
     }
 
     const notification = parseSessionNotification(params);
+    switch (notification.update.sessionUpdate) {
+      case 'agent_message_chunk':
+      case 'agent_thought_chunk':
+      case 'tool_call':
+      case 'tool_call_update':
+      case 'plan':
+        this.confirmActivePrompt?.();
+        break;
+    }
 
     this.handleGoalSessionInfoUpdate(notification);
     this.handleCodexWarningSessionInfoUpdate(notification);
@@ -1698,7 +1718,46 @@ export class AgentClient implements acp.Client {
     forkSessionId?: ACPSessionId,
     forkSessionTurnId?: string
   ): Promise<acp.NewSessionResponse> {
-    const connection = new acp.ClientSideConnection(() => this, stream);
+    const writer = stream.writable.getWriter();
+    const promptsAwaitingResponse = new Map<string | number, () => void>();
+    const readable = stream.readable.pipeThrough(
+      new TransformStream({
+        transform(message, controller) {
+          if (
+            'id' in message &&
+            ('result' in message || 'error' in message) &&
+            message.id != null
+          ) {
+            promptsAwaitingResponse.get(message.id)?.();
+            promptsAwaitingResponse.delete(message.id);
+          }
+          controller.enqueue(message);
+        },
+      })
+    );
+    const writable: typeof stream.writable = new WritableStream({
+      write: async (message) => {
+        const params = 'params' in message ? message.params : undefined;
+        const observer =
+          params && typeof params === 'object' ? this.promptWrites.get(params) : undefined;
+        observer?.beforeWrite();
+        const requestId = 'id' in message ? message.id : undefined;
+        if (observer && requestId != null) {
+          promptsAwaitingResponse.set(requestId, observer.onAgentReceipt);
+        }
+        try {
+          await writer.write(message);
+        } catch (error) {
+          if (requestId != null) promptsAwaitingResponse.delete(requestId);
+          if (error instanceof AgentStdinClosedBeforeWrite) observer?.onClosedBeforeWrite();
+          throw error;
+        }
+        observer?.afterWrite();
+      },
+      close: () => writer.close(),
+      abort: (reason) => writer.abort(reason),
+    });
+    const connection = new acp.ClientSideConnection(() => this, { readable, writable });
     this.connection = connection;
     const grokClientIdentifier = this.getGrokClientIdentifier();
     const sessionStartMeta = this.getSessionStartMeta();
@@ -2388,7 +2447,12 @@ export class AgentClient implements acp.Client {
   async prompt(
     sessionId: ACPSessionId,
     prompt: acp.ContentBlock[],
-    options?: { signal?: AbortSignal; _meta?: acp.PromptRequest['_meta'] }
+    options?: {
+      signal?: AbortSignal;
+      _meta?: acp.PromptRequest['_meta'];
+      onWriteState?: (state: 'writing' | 'written' | 'not-written') => void;
+      onAgentReceipt?: () => void;
+    }
   ) {
     const span = startTraceSpan(this.logger, 'agent_client.prompt', {
       sessionId: this.options.sessionId,
@@ -2407,17 +2471,32 @@ export class AgentClient implements acp.Client {
       this.logger.debug(
         `[${this.options.sessionId}] Session match verified, calling connection.prompt`
       );
-      const promptPromise = this.connection?.prompt({
+      const params = {
         sessionId,
         prompt,
         ...(options?._meta ? { _meta: options._meta } : {}),
-      });
+      };
+      const confirmReceipt = () => options?.onAgentReceipt?.();
+      if (options?.onWriteState) {
+        this.promptWrites.set(params, {
+          beforeWrite: () => {
+            if (abortSignal?.aborted) {
+              throw new Error('Agent prompt aborted before writing');
+            }
+            options.onWriteState?.('writing');
+          },
+          afterWrite: () => options.onWriteState?.('written'),
+          onClosedBeforeWrite: () => options.onWriteState?.('not-written'),
+          onAgentReceipt: confirmReceipt,
+        });
+      }
+      const promptPromise = this.connection?.prompt(params);
       if (!promptPromise) {
         this.logger.error(
           `[${this.options.sessionId}] connection.prompt returned undefined - connection may be closed`
         );
         span.end({ outcome: 'undefined-promise' });
-        return undefined;
+        throw new AgentStdinClosedBeforeWrite('ACP connection is closed');
       }
 
       let abortListener: (() => void) | undefined;
@@ -2445,7 +2524,9 @@ export class AgentClient implements acp.Client {
           : promptPromise;
         trackedPromptCompletion = { sessionId, promise: completion };
         this.activePromptCompletion = trackedPromptCompletion;
+        if (options?.onAgentReceipt) this.confirmActivePrompt = confirmReceipt;
         const result = await completion;
+        options?.onAgentReceipt?.();
         span.end({ outcome: 'returned' });
         this.logger.debug(`[${this.options.sessionId}] connection.prompt returned`);
         return result;
@@ -2461,6 +2542,7 @@ export class AgentClient implements acp.Client {
         if (this.activePromptCompletion === trackedPromptCompletion) {
           this.activePromptCompletion = null;
         }
+        if (this.confirmActivePrompt === confirmReceipt) this.confirmActivePrompt = undefined;
         if (abortSignal && abortListener) {
           abortSignal.removeEventListener('abort', abortListener);
         }

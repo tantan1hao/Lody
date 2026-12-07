@@ -17,3 +17,17 @@ describe('pending_apply session history status', () => {
     expect(isSessionHistoryPendingForDispatch(entry)).toBe(false);
   });
 });
+
+describe('delivery compatibility without an ACP receipt', () => {
+  it.each(['handled', 'failed', 'canceled'] as const)('retains the legacy receipt for %s', (status) => {
+    const entry = { role: 'user' as const, status };
+    expect(isSessionHistoryDelivered(entry)).toBe(true);
+    expect(isSessionHistoryDelivered({ ...entry, promptDelivery: 'not-sent' })).toBe(false);
+  });
+
+  it('keeps a deferred row out of ordinary dispatch and unacknowledged', () => {
+    const entry = { role: 'user' as const, dispatchDeferred: true };
+    expect(isSessionHistoryPendingForDispatch(entry)).toBe(false);
+    expect(isSessionHistoryDelivered(entry)).toBe(false);
+  });
+});

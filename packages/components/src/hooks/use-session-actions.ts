@@ -35,6 +35,7 @@ import {
   isConvexUnauthenticatedError,
   isLoroRepoDocDeleted,
   isSessionHistoryDelivered,
+  machineSupportsSessionPromptDelivery,
   normalizeSessionTurnInputConfig,
   readMachineFlockRowsFromFlock,
   sanitizeMessageTextSpans,
@@ -49,14 +50,15 @@ import { v4 as uuidv4 } from 'uuid';
 import { activeWorkspaceRuntimeAtom, type WorkspaceRuntime } from '@/atoms/runtime';
 import { browserOnlineAtom, lodyControlConnectionStateAtom } from '@/atoms/control-connection';
 import {
+  machineMetaCacheAtom,
   setDocMetaByRoomIdAtom,
   sessionMetaCacheAtom,
   sessionMetaCountAtom,
 } from '@/atoms/doc-meta';
 import {
-  addRpcDeliveredTurn,
-  getRpcDeliveredTurnKey,
-  rpcDeliveredTurnsAtom,
+  addRpcAcceptedTurn,
+  getRpcAcceptedTurnKey,
+  rpcAcceptedTurnsAtom,
   failedSessionSendsAtom,
   retryingSessionSendsAtom,
   type SessionSendFailure,
@@ -538,11 +540,20 @@ function fireSessionDispatchTurnRpc(
     timestamp: string | undefined;
     inputConfig: SessionTurnInputConfig | undefined;
     dispatchUserId: string | undefined;
+    retryHandoffToken?: string;
     onDelivery?: (failure?: SessionSendFailure) => void;
   }
 ): Promise<boolean> | null {
-  const { sessionId, userTurnId, machineId, timestamp, inputConfig, dispatchUserId, onDelivery } =
-    args;
+  const {
+    sessionId,
+    userTurnId,
+    machineId,
+    timestamp,
+    inputConfig,
+    dispatchUserId,
+    onDelivery,
+    retryHandoffToken,
+  } = args;
   // The Machine RPC fast path rides the facade's per-target routing: local
   // machines go over the local socket RPC, remote machines over the cloud
   // JSON stream.
@@ -555,6 +566,7 @@ function fireSessionDispatchTurnRpc(
     userId: dispatchUserId,
     timestamp,
     inputConfig,
+    ...(retryHandoffToken && { retryHandoffToken }),
   };
   // Attachments ride as R2/local references, so payloads are normally
   // small; skip the fast path for pathological sizes rather than risk an
@@ -570,8 +582,8 @@ function fireSessionDispatchTurnRpc(
     .requestSessionDispatchTurn(machineId, rpcArgs)
     .then((response) => {
       if (response?.accepted) {
-        store.set(rpcDeliveredTurnsAtom, (previous) =>
-          addRpcDeliveredTurn(previous, getRpcDeliveredTurnKey(sessionId, userTurnId))
+        store.set(rpcAcceptedTurnsAtom, (previous) =>
+          addRpcAcceptedTurn(previous, getRpcAcceptedTurnKey(sessionId, userTurnId))
         );
         onDelivery?.();
         return true;
@@ -595,6 +607,29 @@ function fireSessionDispatchTurnRpc(
       log('session dispatch-turn rpc threw for %s/%s: %o', sessionId, userTurnId, error);
       return false;
     });
+}
+
+/** Old executors do not persist a resend. Write the scan marker after their ACK. */
+async function persistLegacyDeferredResend(
+  runtime: WorkspaceRuntime,
+  store: ReturnType<typeof useStore>,
+  sessionId: SessionId,
+  userTurnId: string,
+  machineId: MachineId | null | undefined
+): Promise<void> {
+  if (!machineId) return;
+  const machine = store.get(machineMetaCacheAtom)[getMachineRoomId(machineId)];
+  // A capable executor writes this marker itself. Missing meta cannot prove
+  // that, and an older executor never writes it, so the client does.
+  if (machine && machineSupportsSessionPromptDelivery(machine)) return;
+  await runtime.withSessionStore(sessionId, (sessionStore) => {
+    sessionStore.setState((draft: SessionDocMeta) => {
+      const turn = draft.history.find((item) => item.id === userTurnId && item.role === 'user');
+      if (!turn || turn.promptDelivery !== undefined || typeof turn.status === 'string') return;
+      turn.status = 'pending';
+      turn.read = false;
+    });
+  });
 }
 
 export function useSessionActions(): SessionActions {
@@ -887,7 +922,7 @@ export function useSessionActions(): SessionActions {
           .getState()
           .history.find((item) => item.id === userTurnId && item.role === 'user')
       );
-      const deliveryKey = getRpcDeliveredTurnKey(sessionId, userTurnId);
+      const deliveryKey = getRpcAcceptedTurnKey(sessionId, userTurnId);
       const updateDelivery = (failure?: SessionSendFailure) => {
         store.set(failedSessionSendsAtom, (previous) => {
           if (failure) return { ...previous, [deliveryKey]: failure };
@@ -897,14 +932,28 @@ export function useSessionActions(): SessionActions {
           return next;
         });
       };
+      const retryHandoffToken =
+        options?.delivery === 'retry' && entry?.promptDelivery === 'not-sent'
+          ? entry.promptDeliveryRetryToken
+          : undefined;
       if (
         options?.delivery === 'retry' &&
+        !retryHandoffToken &&
         (!entry ||
-          isSessionHistoryDelivered(entry) ||
-          store.get(rpcDeliveredTurnsAtom).has(deliveryKey))
+          (entry.status !== 'seen' && isSessionHistoryDelivered(entry)) ||
+          entry.promptDelivery === 'unconfirmed' ||
+          store.get(rpcAcceptedTurnsAtom).has(deliveryKey))
       ) {
         updateDelivery();
         return;
+      }
+      if (options?.delivery === 'retry' && !entry?.dispatchDeferred) {
+        await runtime.withSessionStore(sessionId, (sessionStore) => {
+          sessionStore.setState((draft: SessionDocMeta) => {
+            const turn = draft.history.find((item) => item.id === userTurnId && item.role === 'user');
+            if (turn) turn.dispatchDeferred = true;
+          });
+        });
       }
       const inputConfig =
         options?.inputConfig ?? normalizeSessionTurnInputConfig(entry?.inputConfig);
@@ -919,6 +968,7 @@ export function useSessionActions(): SessionActions {
           timestamp: entry?.timestamp,
           inputConfig: inputConfig && withRpcHistoryFields(inputConfig, entry),
           dispatchUserId,
+          retryHandoffToken,
           onDelivery: options?.delivery ? updateDelivery : undefined,
         });
       };
@@ -940,7 +990,16 @@ export function useSessionActions(): SessionActions {
         // The machine deduplicates the original turn ID across RPC and CRDT.
         // Retrying an older bubble must not move the latest-user-turn pointer.
         if (!rpcAcceptedPromise) updateDelivery('rejected');
-        await rpcAcceptedPromise;
+        const accepted = await rpcAcceptedPromise;
+        if (accepted) {
+          await persistLegacyDeferredResend(
+            runtime,
+            store,
+            sessionId,
+            userTurnId,
+            options.machineId
+          );
+        }
         return;
       }
       const roomId = getSessionRoomId(sessionId);
@@ -978,9 +1037,9 @@ export function useSessionActions(): SessionActions {
 
   const retrySessionDispatch = useCallback(
     async (sessionId: SessionId, userTurnId: string, machineId: MachineId) => {
-      const key = getRpcDeliveredTurnKey(sessionId, userTurnId);
+      const key = getRpcAcceptedTurnKey(sessionId, userTurnId);
       const inFlight = store.get(retryingSessionSendsAtom);
-      if (inFlight.has(key) || !store.get(failedSessionSendsAtom)[key]) return;
+      if (inFlight.has(key)) return;
       store.set(retryingSessionSendsAtom, new Set(inFlight).add(key));
       try {
         await requestSessionDispatch(sessionId, userTurnId, { machineId, delivery: 'retry' });
@@ -1032,7 +1091,7 @@ export function useSessionActions(): SessionActions {
     async (sessionId: SessionId, userTurnId: string, outcome: 'queue' | 'cancel') => {
       if (!runtime) throw new Error('Runtime not ready');
       const inputConfig = await runtime.withSessionStore(sessionId, (sessionStore) => {
-        if (store.get(rpcDeliveredTurnsAtom).has(getRpcDeliveredTurnKey(sessionId, userTurnId))) {
+        if (store.get(rpcAcceptedTurnsAtom).has(getRpcAcceptedTurnKey(sessionId, userTurnId))) {
           return null;
         }
         let config: SessionTurnInputConfig | undefined;
@@ -1106,8 +1165,8 @@ export function useSessionActions(): SessionActions {
         { timeoutMs: STEER_DELIVERY_TIMEOUT_MS }
       );
       if (response?.applied) {
-        store.set(rpcDeliveredTurnsAtom, (previous) =>
-          addRpcDeliveredTurn(previous, getRpcDeliveredTurnKey(sessionId, userTurnId))
+        store.set(rpcAcceptedTurnsAtom, (previous) =>
+          addRpcAcceptedTurn(previous, getRpcAcceptedTurnKey(sessionId, userTurnId))
         );
         return true;
       }

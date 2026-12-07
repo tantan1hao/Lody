@@ -153,7 +153,7 @@ import { currentWorkspaceSlugAtom } from '@/atoms';
 import { taskIndexRowsAtom } from '@/atoms/tasks';
 import { tasksFeatureEnabledAtom } from '@/atoms/settings';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
-import { failedSessionSendsAtom, getRpcDeliveredTurnKey } from '@/atoms/session-dispatch-delivery';
+import { failedSessionSendsAtom, getRpcAcceptedTurnKey } from '@/atoms/session-dispatch-delivery';
 import { browserOnlineAtom } from '@/atoms/control-connection';
 import {
   docMetaCacheReadyAtom,
@@ -2780,7 +2780,7 @@ export const SessionChatInterface = memo(
     // full age immediately after a reload instead of restarting the clock.
     const pendingDispatchAtMs = useMemo(() => {
       const trailing = sessionHistory.at(-1);
-      return trailing && failedSessionSends[getRpcDeliveredTurnKey(session.id, trailing.id)]
+      return trailing && failedSessionSends[getRpcAcceptedTurnKey(session.id, trailing.id)]
         ? null
         : resolveUnstartedTrailingDispatchAtMs(sessionHistory);
     }, [failedSessionSends, session.id, sessionHistory]);
@@ -3827,6 +3827,9 @@ export const SessionChatInterface = memo(
             resume: session.acpSessionId ?? undefined,
           });
 
+          const dispatchBlocked =
+            options?.requestDispatch &&
+            (!browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline');
           let userTurnId = options?.existingUserTurnId?.trim() || null;
           if (!userTurnId && options?.createHistory) {
             const pendingHistoryEntry = buildPendingUserHistoryEntry({
@@ -3835,6 +3838,7 @@ export const SessionChatInterface = memo(
               timestamp: new Date().toISOString(),
               inputConfig,
               status: options?.guide ? 'pending_apply' : 'pending',
+              dispatchDeferred: dispatchBlocked && !options?.guide,
               ...(session.sessionKind === 'room' ? { clientNonce: crypto.randomUUID() } : {}),
             });
             if (!pendingHistoryEntry) {
@@ -3853,9 +3857,10 @@ export const SessionChatInterface = memo(
           } else if (userTurnId) {
             await updateHistoryEntry(userTurnId, (entry) => ({
               ...entry,
-              status: 'pending',
+              status: dispatchBlocked ? undefined : 'pending',
               inputConfig,
-              read: false,
+              read: dispatchBlocked ? undefined : false,
+              dispatchDeferred: dispatchBlocked || undefined,
             }));
           }
 
@@ -3863,17 +3868,13 @@ export const SessionChatInterface = memo(
           if (userTurnId) {
             trackMessageSend(userTurnId);
           }
-          if (
-            options?.requestDispatch &&
-            userTurnId &&
-            (!browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline')
-          ) {
-            const key = getRpcDeliveredTurnKey(session.id, userTurnId);
+          if (dispatchBlocked && userTurnId) {
+            const key = getRpcAcceptedTurnKey(session.id, userTurnId);
             setFailedSessionSends((previous) => ({ ...previous, [key]: 'offline' }));
             directDispatchInFlightRef.current = false;
             setInputActionState('ready');
           } else if (options?.requestDispatch && userTurnId) {
-            const key = getRpcDeliveredTurnKey(session.id, userTurnId);
+            const key = getRpcAcceptedTurnKey(session.id, userTurnId);
             void requestSessionDispatch(session.id, userTurnId, {
               inputConfig,
               machineId: session.machineId,

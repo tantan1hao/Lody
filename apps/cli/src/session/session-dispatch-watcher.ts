@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { RepoTransportRoomStatus, RepoWatchHandle } from 'loro-repo';
 import { Effect, Fiber } from 'effect';
 import {
@@ -70,10 +71,7 @@ type SessionDispatchWatcherDeps = {
   executionService: SessionExecutionService;
   groupChat?: {
     rememberMeta?(meta: SessionMeta): void;
-    runRoomUserTurn(args: {
-      roomSessionId: SessionId;
-      userTurnId: string;
-    }): Promise<void>;
+    runRoomUserTurn(args: { roomSessionId: SessionId; userTurnId: string }): Promise<void>;
     noteDmPreempt?(homeSessionId: SessionId): Promise<void>;
   };
   // Required: resolving the requesting user's real name/email is what keeps a
@@ -180,6 +178,7 @@ export type SessionRpcTurnOffer = {
   userId: string;
   timestamp: string;
   inputConfig: SessionTurnInputConfig;
+  retryHandoffToken?: string;
 };
 
 export type SessionRpcTurnOfferDisposition =
@@ -192,6 +191,7 @@ export type SessionRpcTurnOfferDisposition =
 type StashedRpcTurn = {
   entry: SessionHistoryInput;
   expiresAtMs: number;
+  retryHandoffToken?: string;
 };
 
 type SessionReconcilePhase =
@@ -404,12 +404,17 @@ export class SessionDispatchWatcher {
 
   private static readonly RPC_TURN_STASH_TTL_MS = 10 * 60_000;
 
-  /**
-   * Upper bound on how long a dispatch-turn ACK waits for the prompt to be
-   * written to the agent. Must stay under the caller's RPC timeout so the
-   * machine still answers before the phone gives up.
-   */
-  private static readonly RPC_TURN_AGENT_HANDOFF_ACK_WAIT_MS = 12_000;
+  /** Tests set `LODY_RPC_TURN_STASH_TTL_MS`. Production keeps the 10 minute default. */
+  private readonly rpcTurnStashTtlMs = SessionDispatchWatcher.readRpcTurnStashTtlMs();
+
+  private static readRpcTurnStashTtlMs(): number {
+    const raw = process.env.LODY_RPC_TURN_STASH_TTL_MS;
+    const fallback = SessionDispatchWatcher.RPC_TURN_STASH_TTL_MS;
+    if (raw == null || raw === '' || !/^\d+$/.test(raw)) return fallback;
+    const parsed = Number(raw);
+    if (parsed < 50 || parsed > 24 * 60 * 60 * 1000) return fallback;
+    return parsed;
+  }
 
   /**
    * Per-session verify-with-retry fibers for transient access-verification
@@ -687,13 +692,17 @@ export class SessionDispatchWatcher {
         return finish('not-owned');
       }
       if (
-        meta?.lastHandledUserMsgId === userTurnId ||
-        this.deps.executionService.getTerminalUserTurnStatusWithoutEntry?.(sessionId, userTurnId)
+        !offer.retryHandoffToken &&
+        (meta?.lastHandledUserMsgId === userTurnId ||
+          this.deps.executionService.getTerminalUserTurnStatusWithoutEntry?.(sessionId, userTurnId))
       ) {
         return finish('already-terminal');
       }
-      if (this.deps.executionService.getActiveUserTurnId?.(sessionId) === userTurnId) {
-        return finish((await this.awaitAgentHandoffForAck(sessionId, userTurnId)) ? 'duplicate' : 'error');
+      if (
+        !offer.retryHandoffToken &&
+        this.deps.executionService.getActiveUserTurnId?.(sessionId) === userTurnId
+      ) {
+        return finish('duplicate');
       }
 
       const inputBlocks = normalizeSessionInputBlocks(
@@ -722,21 +731,37 @@ export class SessionDispatchWatcher {
         stash = new Map();
         this.rpcTurnStash.set(sessionId, stash);
       }
-      const wasStashed = stash.has(userTurnId);
+      const existing = stash.get(userTurnId);
+      const wasStashed = existing !== undefined;
+      if (existing?.retryHandoffToken && !offer.retryHandoffToken) {
+        return finish('duplicate');
+      }
       stash.set(userTurnId, {
         entry: { ...pendingEntry, id: userTurnId },
-        expiresAtMs: Date.now() + SessionDispatchWatcher.RPC_TURN_STASH_TTL_MS,
+        expiresAtMs: Date.now() + this.rpcTurnStashTtlMs,
+        retryHandoffToken: offer.retryHandoffToken,
       });
+
+      try {
+        // The ACK is durable only when a later scan can see the row. The stash
+        // expires and does not survive a restart.
+        await this.persistAcceptedTurnWithoutLifecycle(sessionId, userTurnId);
+      } catch (error) {
+        stash.delete(userTurnId);
+        if (stash.size === 0) this.rpcTurnStash.delete(sessionId);
+        throw error;
+      }
 
       this.deps.logger.debug(
         `[${sessionId}] RPC turn ${userTurnId} stashed for dispatch (duplicate=${wasStashed})`
       );
       this.activateRpcTurn(sessionId);
-      // The ACK is a delivery claim the phone renders as a "delivered"
-      // checkmark: hold it until the prompt was actually written to the
-      // agent. A stashed-but-not-yet-handed-off turn must not look delivered.
-      const handedOff = await this.awaitAgentHandoffForAck(sessionId, userTurnId);
-      return finish(!handedOff ? 'error' : wasStashed ? 'duplicate' : 'accepted');
+      // The ACK means exactly "this executor stashed the turn and will run
+      // it"; it returns immediately and never occupies a control-channel
+      // slot. The phone renders the ACK as an intermediate state and lights
+      // the delivered checkmark only from the entry status this machine
+      // syncs back after the prompt is written to the agent.
+      return finish(wasStashed ? 'duplicate' : 'accepted');
     } catch (error) {
       span.fail(error, { disposition: 'error' });
       this.deps.logger.error(
@@ -744,24 +769,6 @@ export class SessionDispatchWatcher {
       );
       return 'error';
     }
-  }
-
-  /**
-   * Wait for the agent handoff behind an ACK. Returns true when it is safe to
-   * claim delivery (handoff confirmed, unknown on an execution end that does
-   * not report handoffs yet, or the turn is already being tracked elsewhere);
-   * false when the bounded wait expired.
-   */
-  private async awaitAgentHandoffForAck(
-    sessionId: SessionId,
-    userTurnId: string
-  ): Promise<boolean> {
-    const handedOff = await this.deps.executionService.waitForUserTurnAgentHandoff?.(
-      sessionId,
-      userTurnId,
-      SessionDispatchWatcher.RPC_TURN_AGENT_HANDOFF_ACK_WAIT_MS
-    );
-    return handedOff !== false;
   }
 
   hasPendingDispatch(sessionId: SessionId): boolean {
@@ -836,6 +843,58 @@ export class SessionDispatchWatcher {
       this.rpcTurnStash.delete(sessionId);
     }
     return null;
+  }
+
+  /**
+   * A resend ACK has to leave a history status. The in-memory stash expires
+   * and is gone after a restart. The session document opened for this offer
+   * may still be importing the phone's row, so wait for that sync and write
+   * only once the row is present. An offer whose row has not arrived stays in
+   * the stash and is still accepted. Rows that already have a receipt or a
+   * lifecycle status stay as they are.
+   */
+  private async persistAcceptedTurnWithoutLifecycle(
+    sessionId: SessionId,
+    userTurnId: string
+  ): Promise<void> {
+    const sessionDoc = await this.deps.workspaceDocument.getOrCreateSessionDoc(sessionId);
+    if (typeof sessionDoc.updateHistory !== 'function') return;
+    if (typeof sessionDoc.waitForRemoteSync === 'function') {
+      await sessionDoc.waitForRemoteSync();
+    }
+    if (typeof sessionDoc.getHistory === 'function') {
+      const synced = await sessionDoc.getHistory();
+      const entry = synced.find((item) => item.id === userTurnId && item.role === 'user');
+      // A normal offer can arrive before its history row. Leave it in the
+      // stash and do not write a snapshot that lacks the row. A resend's row
+      // is already stored; waiting for remote sync above makes it visible.
+      if (!entry) return;
+      if (entry.promptDelivery !== undefined || typeof entry.status === 'string') return;
+    }
+    let wrote = false;
+    await sessionDoc.updateHistory((history) => {
+      const index = history.findIndex((entry) => entry.id === userTurnId && entry.role === 'user');
+      if (index < 0) return history;
+      const entry = history[index];
+      // Indexed access is optional under noUncheckedIndexedAccess. Spreading
+      // that union makes `id` optional and the row no longer type-checks.
+      if (!entry) return history;
+      if (entry.promptDelivery !== undefined || typeof entry.status === 'string') {
+        wrote = true;
+        return history;
+      }
+      const next = history.slice();
+      next[index] = { ...entry, status: 'pending' as const, read: false };
+      wrote = true;
+      return next;
+    });
+    if (!wrote && typeof sessionDoc.getHistory === 'function') {
+      const synced = await sessionDoc.getHistory();
+      const entry = synced.find((item) => item.id === userTurnId && item.role === 'user');
+      if (entry && entry.promptDelivery === undefined && typeof entry.status !== 'string') {
+        throw new Error(`resend history row ${userTurnId} was not marked pending`);
+      }
+    }
   }
 
   private consumeStashedRpcTurn(sessionId: SessionId, userTurnId: string): void {
@@ -2671,7 +2730,9 @@ export class SessionDispatchWatcher {
     }
     const turn = findNextDispatchableUserTurn(history, meta);
     if (turn) {
-      const repaired = await this.maybeRepairAlreadyHandledTurn(sessionDoc, meta, turn, history);
+      const repaired =
+        (await this.maybeRepairAlreadyHandledTurn(sessionDoc, meta, turn, history)) ||
+        (await this.deps.executionService.recoverInterruptedPrompt?.(meta.id, sessionDoc, turn));
       if (repaired) {
         // The repaired entry no longer matches; re-scan so an older repaired
         // turn cannot mask a genuinely dispatchable newer one.
@@ -2684,6 +2745,34 @@ export class SessionDispatchWatcher {
     if (!isActive()) {
       return null;
     }
+    const retryOffers = this.rpcTurnStash.get(meta.id);
+    for (const [turnId, offer] of retryOffers ?? []) {
+      if (!offer.retryHandoffToken || offer.expiresAtMs <= Date.now()) continue;
+      const entry = history.find((item) => item.id === turnId && item.role === 'user');
+      if (
+        turnId === meta.lastMissingHistoryUserMsgId ||
+        entry?.promptDelivery !== 'not-sent' ||
+        entry.promptDeliveryRetryToken !== offer.retryHandoffToken
+      ) {
+        this.consumeStashedRpcTurn(meta.id, turnId);
+        continue;
+      }
+      const pending = {
+        ...entry,
+        status: 'seen' as const,
+        promptDelivery: undefined,
+        promptDeliveryRetryToken: undefined,
+      };
+      await this.deps.workspaceDocument.repo.upsertDocMeta?.(getSessionRoomId(meta.id), {
+        processingUserMsgId: turnId,
+      });
+      await sessionDoc.updateHistory((entries) =>
+        entries.map((item) => (item.id === turnId ? pending : item))
+      );
+      this.consumeStashedRpcTurn(meta.id, turnId);
+      this.deps.executionService.clearTerminalUserTurnStatusWithoutEntry?.(meta.id, turnId);
+      return pending;
+    }
     const promoted = await this.promoteNextQueuedMessage(sessionDoc, meta, history);
     if (!isActive()) {
       return null;
@@ -2692,7 +2781,15 @@ export class SessionDispatchWatcher {
       this.turnSourceHints.set(`${meta.id}:${promoted.id}`, 'queue');
       return promoted;
     }
-    return this.peekStashedRpcTurn(meta.id, meta, history);
+    const stashed = this.peekStashedRpcTurn(meta.id, meta, history);
+    if (
+      stashed &&
+      (await this.deps.executionService.recoverInterruptedPrompt?.(meta.id, sessionDoc, stashed))
+    ) {
+      this.consumeStashedRpcTurn(meta.id, stashed.id);
+      return null;
+    }
+    return stashed;
   }
 
   /**
@@ -2724,6 +2821,7 @@ export class SessionDispatchWatcher {
       sessionId,
       turn.id
     );
+    const hasRecordedOutcome = terminalStatus !== undefined;
     if (!terminalStatus && turn.status === 'pending') {
       // Restart backstop (in-memory record is gone): a completed assistant
       // entry linked to this user turn is positive proof it ran to completion.
@@ -2752,6 +2850,12 @@ export class SessionDispatchWatcher {
     }
 
     const status = terminalStatus;
+    const promptDelivery = this.deps.executionService.getTerminalPromptDelivery?.(
+      sessionId,
+      turn.id,
+      status,
+      hasRecordedOutcome ? 'not-sent' : 'unconfirmed'
+    );
     this.deps.logger.debug(
       `[${sessionId}] Repairing late-arriving user turn ${turn.id} to '${status}' (already executed via fast path)`
     );
@@ -2761,6 +2865,10 @@ export class SessionDispatchWatcher {
           ? {
               ...entry,
               status,
+              ...(promptDelivery && {
+                promptDelivery,
+                promptDeliveryRetryToken: promptDelivery === 'not-sent' ? randomUUID() : undefined,
+              }),
               read: getLegacyReadForSessionHistoryStatus(status),
             }
           : entry

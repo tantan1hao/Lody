@@ -48,9 +48,10 @@ export type PendingUserHistoryEntry = {
   role: 'user';
   items: NonNullable<SessionHistoryInput['items']>;
   timestamp: string;
-  status: 'pending' | 'pending_apply';
+  status?: 'pending' | 'pending_apply';
   inputConfig?: SessionTurnInputConfig;
-  read: false;
+  read?: false;
+  dispatchDeferred?: true;
   fileDiff: [];
   finished: true;
   clientNonce?: string;
@@ -553,6 +554,7 @@ export const buildPendingUserHistoryEntry = (args: {
   timestamp: string;
   inputConfig?: SessionTurnInputConfig;
   status?: PendingUserHistoryEntry['status'];
+  dispatchDeferred?: boolean;
   clientNonce?: string;
   replyToId?: string;
   preserveText?: boolean;
@@ -572,9 +574,10 @@ export const buildPendingUserHistoryEntry = (args: {
     role: 'user',
     items,
     timestamp: args.timestamp,
-    status: args.status ?? 'pending',
+    ...(args.dispatchDeferred
+      ? { dispatchDeferred: true }
+      : { status: args.status ?? 'pending', read: false }),
     inputConfig: args.inputConfig,
-    read: false,
     fileDiff: [],
     finished: true,
     ...(args.clientNonce ? { clientNonce: args.clientNonce } : {}),
