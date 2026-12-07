@@ -3185,11 +3185,7 @@ export function JiangongView() {
       >
         <PanelLeft className="h-4 w-4" />
       </Button>
-      <Button
-        variant="ghost"
-        className="min-h-11"
-        onClick={goBack}
-      >
+      <Button variant="ghost" className="min-h-11" onClick={goBack}>
         {t('common.back', '返回')}
       </Button>
       <h1 className="mr-auto truncate text-sm font-medium">{t('sidebar.jiangong', '监工')}</h1>
@@ -3203,7 +3199,6 @@ export function JiangongView() {
       >
         {t('jiangong.cardsView', '卡片列表')}
       </Button>
-      {archiveControls}
     </div>
   ) : (
     <div
@@ -3314,7 +3309,10 @@ export function JiangongView() {
   const desktopSummary = (
     <div className="shrink-0 border-b border-border/45 px-3 py-1">
       {projectTabs}
-      {needsYouSummary}
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        {needsYouSummary}
+        {isMobile ? <div className="flex items-center">{archiveControls}</div> : null}
+      </div>
     </div>
   );
   const desktopClass = 'flex h-full w-full min-w-0 flex-col overflow-hidden bg-background';

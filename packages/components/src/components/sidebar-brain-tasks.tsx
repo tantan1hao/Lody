@@ -31,7 +31,7 @@ export function SidebarBrainTaskSection({
 }) {
   const { t } = useTranslation();
   useEffect(() => {
-    if (tasks.length) preloadSessionDetail();
+    if (tasks.length) preloadSessionDetail({ visible: true });
   }, [tasks.length]);
   return (
     <section aria-label={label} data-sidebar-brain-group={group} className="mb-3 last:mb-0">

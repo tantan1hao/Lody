@@ -63,6 +63,7 @@ const wf = {
   status: 'running',
   tone: 'run',
   updatedAt: Math.floor(now / 1000),
+  lastOutputAt: Math.floor(now / 1000),
 };
 
 async function seed(repo, origin) {
@@ -134,7 +135,8 @@ async function seed(repo, origin) {
 await mkdir(proof, { recursive: true });
 const fixture = await mkdtemp(join(proof, '.fixture-'));
 const boardPath = join(fixture, 'board.json');
-await writeFile(boardPath, JSON.stringify({ wfBoard: { at: now, cards: [], holds: [] } }));
+// Seed via Streams only. A board object also creates the development fallback main brain.
+await writeFile(boardPath, 'null');
 const child = spawn('bash', ['scripts/dev-mobile-full.sh'], {
   cwd: root,
   env: {
@@ -205,7 +207,7 @@ async function openPage(phone) {
 }
 
 async function home(phone) {
-  await page.goto(origin, { waitUntil: 'commit' });
+  await page.goto(origin, { waitUntil: 'commit', timeout: 25_000 });
   await expect(supervisorEntry(page, phone)).toBeVisible({ timeout: 25_000 });
   assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1440);
 }
@@ -215,6 +217,7 @@ async function openSidebar(phone) {
 }
 
 function classify(pathname) {
+  pathname = pathname.replace(/\/$/, '');
   if (pathname.endsWith(`/sessions/${mainBrain}`)) return 'main-brain';
   if (pathname.endsWith(`/sessions/${ownSession}`)) return 'own-session';
   if (pathname.endsWith('/jiangong')) return 'jiangong';
@@ -222,7 +225,6 @@ function classify(pathname) {
 }
 
 async function enterTask(task, phone, surface) {
-  await home(phone);
   await openSidebar(phone);
   const row = taskRow(page, task.id);
   const useBrain = task.id !== 'running-with-session';
@@ -235,6 +237,7 @@ async function enterTask(task, phone, surface) {
         'click',
         () => {
           const start = performance.now();
+          const marks = {};
           const check = () => {
             const input = [...document.querySelectorAll('[data-keyboard-nav="composer"]')].find(
               (node) => node.getClientRects().length && !node.closest('[aria-hidden="true"]')
@@ -247,6 +250,9 @@ async function enterTask(task, phone, surface) {
               input?.selectionStart === prefill.length &&
               input.selectionEnd === prefill.length;
             const ms = performance.now() - start;
+            if (pathname.includes('/sessions/')) marks.route ??= Math.ceil(ms);
+            if (hasInput) marks.input ??= Math.ceil(ms);
+            if (prefill === expectedDraft) marks.draft ??= Math.ceil(ms);
             if (
               pathname.endsWith('/jiangong') ||
               ms > 5000 ||
@@ -255,7 +261,7 @@ async function enterTask(task, phone, surface) {
                 prefill === expectedDraft &&
                 (!expectedDraft || focusedAtEnd))
             ) {
-              resolve({ pathname, ms, hasInput, prefill, focusedAtEnd });
+              resolve({ pathname, ms, hasInput, prefill, focusedAtEnd, marks });
             } else {
               requestAnimationFrame(check);
             }
@@ -282,13 +288,22 @@ async function enterTask(task, phone, surface) {
     prefill: timing.prefill,
     task_title: task.title,
   };
-  assert.equal(result.landed, useBrain ? 'main-brain' : 'own-session', JSON.stringify(result));
-  assert.ok(result.has_input && result.ms <= 1000, JSON.stringify(result));
+  assert.equal(
+    result.landed,
+    useBrain ? 'main-brain' : 'own-session',
+    JSON.stringify({ ...result, pathname: timing.pathname })
+  );
+  assert.ok(
+    result.has_input && result.ms <= 1000,
+    JSON.stringify({ ...result, marks: timing.marks })
+  );
   await expect(composer(page)).toBeEditable();
   await expect(composer(page)).toHaveValue(expectedDraft);
   if (useBrain) {
     assert.ok(timing.focusedAtEnd, `${surface}/${task.id}: draft caret not focused at end`);
-    await expect(page.getByText(expectedDraft, { exact: true })).toHaveCount(0);
+    await expect(
+      page.locator('[data-session-turn-id]').filter({ hasText: expectedDraft })
+    ).toHaveCount(0);
   }
   await expect(page.getByText(message, { exact: true })).toBeVisible();
   await screenshot(page, `${surface}-${task.id}`);
@@ -297,7 +312,6 @@ async function enterTask(task, phone, surface) {
 }
 
 async function checkBoard(phone, surface) {
-  await home(phone);
   await click(supervisorEntry(page, phone), phone);
   await expect(page).toHaveURL(/\/jiangong(?:\?|$)/);
   const tabs = page.locator('[data-jg-project-tabs]');
@@ -388,8 +402,13 @@ try {
       ['desktop', false],
     ]) {
       await openPage(phone);
+      await home(phone);
+      const homeUrl = page.url();
       for (const task of tasks) {
         scenarios[task.id][surface] = await enterTask(task, phone, surface);
+        await page.evaluate(() => history.back());
+        await expect(page).toHaveURL(homeUrl);
+        await expect(supervisorEntry(page, phone)).toBeVisible();
       }
       jiangong[surface] = await checkBoard(phone, surface);
       await browser.close();

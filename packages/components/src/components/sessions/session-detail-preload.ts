@@ -10,22 +10,29 @@ import { loadSessionDetail } from '@/lib/workspace-deferred-modules';
  */
 
 let scheduled = false;
+let started = false;
 
-/** 每个页面进程只预热一次；空闲触发，不与入口页自己的启动抢主线程。 */
-export function preloadSessionDetail(): void {
+function startSessionDetailPreload() {
+  if (started) return;
+  started = true;
+  void loadSessionDetail({ prefetch: true }).catch(() => undefined);
+}
+
+export function preloadSessionDetail({ visible = false } = {}): void {
+  if (typeof window === 'undefined' || started) return;
+  if (visible) {
+    startSessionDetailPreload();
+    return;
+  }
   if (scheduled) return;
   scheduled = true;
-  // prefetch: 后台预热失败不走启动失败兜底（那是用户主动加载的路径），
-  // 静默吞掉，点击入口时由路由自己的加载路径重新暴露错误。
-  const start = () => void loadSessionDetail({ prefetch: true }).catch(() => undefined);
-  if (typeof window === 'undefined') return;
   const idle = (
     window as Window & {
       requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
     }
   ).requestIdleCallback;
-  if (idle) idle(start, { timeout: 2000 });
-  else window.setTimeout(start, 200);
+  if (idle) idle(startSessionDetailPreload, { timeout: 2000 });
+  else window.setTimeout(startSessionDetailPreload, 200);
 }
 
 /** 台账里有能直接进会话的事时预热会话路由。 */
