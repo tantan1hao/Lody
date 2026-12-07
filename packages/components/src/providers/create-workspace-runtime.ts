@@ -47,6 +47,7 @@ import {
   type SessionStatus,
   LORO_STREAMS_BUCKET_ID,
   sessionDocSchema,
+  readSessionHistory,
   ClientToServerSchema,
   ServerToClientSchema,
   type ClientToServer,
@@ -3872,6 +3873,17 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
       debug: false,
     });
 
+    type Snapshot = ReturnType<typeof mirror.getState>;
+    let lastSnapshot: Snapshot | undefined;
+    let visibleSnapshot: Snapshot | undefined;
+    const readVisibleState = (state: Snapshot): Snapshot => {
+      if (state === lastSnapshot && visibleSnapshot) return visibleSnapshot;
+      const history = readSessionHistory(state.history);
+      lastSnapshot = state;
+      visibleSnapshot = history === state.history ? state : { ...state, history };
+      return visibleSnapshot;
+    };
+
     const readHistory = () => {
       const { history } = mirror.getState();
       return { count: history.length, lastId: history.at(-1)?.id };
@@ -4008,11 +4020,11 @@ export async function createWorkspaceRuntime(deps: RuntimeDeps): Promise<Workspa
         syncTracker.subscribeSyncState((state) => {
           listener(syncLeaseCount > 0 || roomSub || syncJoinPromise ? state : 'idle');
         }),
-      getState: () => mirror.getState(),
+      getState: () => readVisibleState(mirror.getState()),
       setState: (updater) => {
         mirror.setState(updater as never);
       },
-      subscribe: (listener) => mirror.subscribe(listener),
+      subscribe: (listener) => mirror.subscribe((state) => listener(readVisibleState(state))),
       dispose: () => {
         disposed = true;
         observedSessionHistories.delete(roomId);

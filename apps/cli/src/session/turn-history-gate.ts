@@ -3,131 +3,85 @@ import type { Logger } from '@/utils/logger';
 import { formatErrorMessage } from '@/utils/format-error';
 
 /**
- * TurnHistoryGate — ordering barrier for RPC fast-path turn output.
- *
- * ## Problem
- *
- * `session/dispatch-turn` (the chat fast path) pushes the full turn payload over
- * Machine RPC so the CLI can start the agent before the session-doc history CRDT
- * syncs. The user's history entry is written by the web client into ITS replica;
- * the CLI never writes that entry itself. If the CLI persists turn output (the
- * assistant entry and streamed ACP content) while the user entry has not synced
- * here yet, the two list insertions are CONCURRENT at the same anchor, and the
- * Loro merge tiebreak can permanently order the agent's reply BEFORE the user's
- * message on every device.
- *
- * ## Contract
- *
- * - Agent execution starts immediately (the fast path's latency win is kept).
- * - Turn-scoped history LIST writes (assistant entry creation, ACP update
- *   flushes, finalization, failure notices) wait until the user turn entry is
- *   visible in the CLI-local history doc, so they are causally ordered after it.
- * - `timeoutMs` is a diagnostic, not a write-release: the gate stays closed and
- *   `onBeforeOpen` does not run. The "client cannot see our output if sync is
- *   stalled" assumption is false for mobile — the user entry is already local
- *   there, so a late CLI insert can permanently invert the transcript. Holding
- *   list writes is better than a permanently inverted transcript. Dispose still
- *   opens without `onBeforeOpen` (teardown).
- * - Metadata/status writes are NOT gated: they are map-keyed (no list-order
- *   race) and some sit on the prompt-start critical path.
- *
- * Turns whose payload arrived via the history CRDT or the message queue never
- * need a gate — their user entry is already local by construction.
+ * RPC starts ACP before the user's history list insertion syncs. Appending the
+ * reply by itself would race that insertion and could permanently put the
+ * reply first. Wait for the original row, or insert the RPC copy before
+ * releasing any output writers. Both copies share a logical id: history
+ * readers prefer the recovered position when the original arrives late.
  */
-
-export type TurnHistoryGateOpenReason = 'user-turn-synced' | 'disposed';
+export type TurnHistoryGateOpenReason = 'user-turn-synced' | 'user-turn-recovered' | 'disposed';
 
 export type TurnHistoryGateArgs = {
   logger: Logger;
   sessionId: SessionId;
   userTurnId: string;
-  /** Read the CLI-local session history (mirror state; cheap). */
   readHistory: () => Promise<SessionHistoryInput[]>;
-  /** Subscribe to local doc changes (remote imports included); returns unsubscribe. */
   subscribeHistory: (listener: () => void) => (() => void) | undefined;
-  /**
-   * Runs exactly once, right before waiters are released (skipped on dispose).
-   * Used to create the turn's assistant entry so every gated writer resumes
-   * against an existing, correctly-ordered entry. Errors are logged and do not
-   * keep the gate closed — downstream flushes self-create the entry by id.
-   */
+  /** Local mutation only. Returns false if the original already arrived. */
+  recoverUserTurn?: () => Promise<boolean>;
+  /** Create the assistant entry before releasing any output writers. */
   onBeforeOpen?: (reason: TurnHistoryGateOpenReason) => Promise<void>;
   timeoutMs?: number;
 };
 
-/**
- * Diagnostic deadline for a stalled user-turn sync. The timer only logs; it
- * never opens the gate. List writes stay held until `user-turn-synced` or
- * dispose, because a concurrent insert after this deadline can permanently
- * invert the transcript on devices that already have the user entry.
- */
-export const DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS = 20_000;
+/** Allow a roughly 40s cold sync before recovering from the RPC payload. */
+export const DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS = 45_000;
 
 export class TurnHistoryGate {
-  private open = false;
+  private phase: 'waiting' | 'opening' | 'open' | 'failed';
   private readonly opened: Promise<void>;
   private releaseWaiters: () => void = () => {};
+  private rejectWaiters: (error: unknown) => void = () => {};
   private unsubscribe: (() => void) | undefined;
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private checking = false;
   private recheckRequested = false;
   private readonly createdAtMs = Date.now();
 
   private constructor(private readonly args: TurnHistoryGateArgs | null) {
+    this.phase = args ? 'waiting' : 'open';
     if (!args) {
-      this.open = true;
       this.opened = Promise.resolve();
       return;
     }
-    this.opened = new Promise<void>((resolve) => {
+    this.opened = new Promise<void>((resolve, reject) => {
       this.releaseWaiters = resolve;
+      this.rejectWaiters = reject;
     });
-    const timeoutMs = args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS;
+    // The gate can fail before the first output writer attaches its waiter.
+    void this.opened.catch(() => undefined);
     this.timer = setTimeout(() => {
-      this.timer = null;
-      this.warnHeldAfterTimeout();
-    }, timeoutMs);
+      void this.openGate('timeout');
+    }, args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
     this.timer.unref?.();
     this.unsubscribe = args.subscribeHistory(() => this.scheduleCheck());
-    if (!this.unsubscribe) {
-      args.logger.debug(
-        `[${args.sessionId}] Turn history gate has no doc subscription; list writes stay held until the user turn is local`
-      );
-    }
     this.scheduleCheck();
   }
 
-  /** Gate that is already open (turn payload came from local history / queue). */
   static alreadyOpen(): TurnHistoryGate {
     return new TurnHistoryGate(null);
   }
 
-  /** Gate that opens once the user turn entry is present locally (or on dispose). */
   static waitForUserTurn(args: TurnHistoryGateArgs): TurnHistoryGate {
     return new TurnHistoryGate(args);
   }
 
   get isOpen(): boolean {
-    return this.open;
+    return this.phase === 'open';
   }
 
-  /** Resolves when turn-scoped history writes may proceed. Never rejects. */
   waitUntilOpen(): Promise<void> {
     return this.opened;
   }
 
-  /**
-   * Release waiters without running `onBeforeOpen` (turn teardown / session
-   * eviction). Late flushes self-create the assistant entry when needed.
-   */
+  /** Release waiters on teardown without writing new history. */
   dispose(): void {
     void this.openGate('disposed');
   }
 
-  /** Serialized, coalescing presence check — one read at a time per gate. */
   private scheduleCheck(): void {
     const args = this.args;
-    if (this.open || !args) {
+    if (this.phase !== 'waiting' || !args) {
       return;
     }
     if (this.checking) {
@@ -139,14 +93,11 @@ export class TurnHistoryGate {
       try {
         do {
           this.recheckRequested = false;
-          if (this.open) {
+          if (this.phase !== 'waiting') {
             return;
           }
           const history = await args.readHistory();
-          const present = history.some(
-            (entry) => entry.role === 'user' && entry.id === args.userTurnId
-          );
-          if (present) {
+          if (history.some((entry) => entry.role === 'user' && entry.id === args.userTurnId)) {
             await this.openGate('user-turn-synced');
             return;
           }
@@ -161,45 +112,49 @@ export class TurnHistoryGate {
     })();
   }
 
-  private warnHeldAfterTimeout(): void {
+  private async openGate(trigger: 'user-turn-synced' | 'timeout' | 'disposed'): Promise<void> {
     const args = this.args;
-    if (this.open || !args) {
+    if (this.phase !== 'waiting' || !args) {
       return;
     }
-    const waitedMs = Date.now() - this.createdAtMs;
-    args.logger.warn(
-      `[${args.sessionId}] User turn ${args.userTurnId} did not sync within ${waitedMs}ms; holding turn history list writes until the user entry is local (to avoid permanently ordering the reply before the user message)`
-    );
-  }
-
-  private async openGate(reason: TurnHistoryGateOpenReason): Promise<void> {
-    if (this.open) {
-      return;
-    }
-    this.open = true;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+    this.phase = 'opening';
+    clearTimeout(this.timer);
     this.unsubscribe?.();
     this.unsubscribe = undefined;
 
-    const args = this.args;
-    if (args) {
-      const waitedMs = Date.now() - this.createdAtMs;
-      args.logger.debug(
-        `[${args.sessionId}] Turn history gate opened (${reason}) after ${waitedMs}ms`
-      );
-      if (reason !== 'disposed' && args.onBeforeOpen) {
-        try {
-          await args.onBeforeOpen(reason);
-        } catch (error) {
-          args.logger.error(
-            `[${args.sessionId}] Turn history gate onBeforeOpen failed: ${formatErrorMessage(error)}`
-          );
+    let reason: TurnHistoryGateOpenReason;
+    try {
+      if (trigger === 'timeout') {
+        if (!args.recoverUserTurn) {
+          throw new Error('Missing RPC history payload');
         }
+        reason = (await args.recoverUserTurn()) ? 'user-turn-recovered' : 'user-turn-synced';
+      } else {
+        reason = trigger;
+      }
+    } catch (error) {
+      this.phase = 'failed';
+      args.logger.error(
+        `[${args.sessionId}] User turn ${args.userTurnId} history recovery failed: ${formatErrorMessage(error)}`
+      );
+      this.rejectWaiters(error);
+      return;
+    }
+
+    if (reason !== 'disposed') {
+      try {
+        await args.onBeforeOpen?.(reason);
+      } catch (error) {
+        // The user row is already ordered. Downstream flush can create the reply.
+        args.logger.error(
+          `[${args.sessionId}] Turn history gate onBeforeOpen failed: ${formatErrorMessage(error)}`
+        );
       }
     }
+    this.phase = 'open';
+    args.logger.debug(
+      `[${args.sessionId}] User turn ${args.userTurnId} history gate opened (${reason}) after ${Date.now() - this.createdAtMs}ms`
+    );
     this.releaseWaiters();
   }
 }

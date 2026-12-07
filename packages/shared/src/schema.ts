@@ -532,6 +532,8 @@ export const isSessionHistoryPendingForDispatch = (
 export const sessionHistorySchema = schema.LoroMap({
   id: schema.String(),
   userTurnId: schema.String({ required: false }),
+  // RPC-gated rows: recovered user copy or assistant anchored to its user id.
+  rpcTurnHistory: schema.Boolean({ required: false }),
   // Provider-native assistant turn boundary emitted by the ACP adapter.
   // Lody stores and returns this opaque value without interpreting it.
   acpTurnId: schema.String({ required: false }),
@@ -1158,6 +1160,54 @@ export const sessionDocSchema = schema({
 });
 
 /**
+ * Loro list keys match local edits, but concurrent inserts can duplicate rows
+ * or put a later send between the question and its reply. For RPC-gated
+ * turns, read the recovered content/status (when present) and anchor the
+ * reply at the first copy of the question.
+ */
+export function readSessionHistory<
+  Entry extends { id: string; role: string; rpcTurnHistory?: boolean; userTurnId?: string },
+>(history: Entry[]): Entry[] {
+  if (!history.some((entry) => entry.rpcTurnHistory)) return history;
+
+  const userIds = new Set<string>();
+  const recovered = new Map<string, Entry>();
+  for (const entry of history) {
+    if (entry.role !== 'user') continue;
+    userIds.add(entry.id);
+    if (entry.rpcTurnHistory && !recovered.has(entry.id)) recovered.set(entry.id, entry);
+  }
+
+  const replies = new Map<string, Entry>();
+  for (const entry of history) {
+    if (entry.role !== 'assistant' || !entry.userTurnId || !userIds.has(entry.userTurnId)) continue;
+    if (
+      entry.rpcTurnHistory ||
+      (recovered.has(entry.userTurnId) && entry.id === `assistant:${entry.userTurnId}`)
+    ) {
+      replies.set(entry.userTurnId, entry);
+    }
+  }
+
+  const visible: Entry[] = [];
+  const placed = new Set<string>();
+  for (const entry of history) {
+    if (entry.role === 'user' && (recovered.has(entry.id) || replies.has(entry.id))) {
+      if (placed.has(entry.id)) continue;
+      visible.push(recovered.get(entry.id) ?? entry);
+      const reply = replies.get(entry.id);
+      if (reply) visible.push(reply);
+      placed.add(entry.id);
+    } else if (!entry.userTurnId || replies.get(entry.userTurnId) !== entry) {
+      visible.push(entry);
+    }
+  }
+  return visible.length === history.length && visible.every((entry, index) => entry === history[index])
+    ? history
+    : visible;
+}
+
+/**
  * How this machine is hosted.
  * - `user`: owned by a user, running a local CLI.
  * - `cloud`: managed by Lody's cloud runtime (not exposed in the UI yet).
@@ -1244,6 +1294,7 @@ export type SessionToDelete = Pick<Session, 'id'>;
 export type SessionHistoryInput = Omit<
   InferInputType<typeof sessionHistorySchema>,
   | 'userTurnId'
+  | 'rpcTurnHistory'
   | 'acpTurnId'
   | 'modelInfo'
   | 'fileDiff'
@@ -1267,6 +1318,7 @@ export type SessionHistoryInput = Omit<
   clientNonce?: string;
   replyToId?: string;
   userTurnId?: string | undefined;
+  rpcTurnHistory?: boolean;
   acpTurnId?: string | undefined;
   modelInfo?: ModelInfo | undefined;
   fileDiff: FileDiff[];

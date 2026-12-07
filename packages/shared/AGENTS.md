@@ -10,3 +10,10 @@
   messages, 2 per member turn, 6 members.
 - `sessionGroupChat` protocol version is advertised and checked from
   `machine-protocol-capabilities.ts` only.
+
+- Session history is a Loro list. Its key extractor does not collapse
+  concurrent insertions. When an RPC recovery row and the original user row
+  have the same id, transcript readers use `readSessionHistory` so the recovered
+  reply and terminal status survive a late producer sync at the first copy's
+  position. RPC-gated replies use the same read helper to remain adjacent
+  when a subsequent user turn merges between the question and its reply.

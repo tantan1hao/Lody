@@ -8,6 +8,7 @@ import {
   CliType,
   collectOnlineMachineIdsFromPresence,
   sessionDocSchema,
+  readSessionHistory,
   SessionStatusFactory,
   SessionId,
   WorkspaceId,
@@ -2042,7 +2043,7 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
       throw new Error('SessionDocument not initialized');
     }
     const state = this.mirror.getState();
-    const history: SessionHistory[] = (state.history ?? []).map((entry) => ({
+    const history: SessionHistory[] = readSessionHistory(state.history ?? []).map((entry) => ({
       ...normalizeSessionHistoryEntry(entry as SessionHistoryInput),
       modelInfo: entry.modelInfo as ModelInfo | undefined,
       fileDiff: entry.fileDiff as SessionHistory['fileDiff'],
@@ -2451,7 +2452,7 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
     if (!this.mirror) {
       return [];
     }
-    return ((this.mirror.getState().history as SessionHistoryInput[]) || []).map(
+    return readSessionHistory((this.mirror.getState().history as SessionHistoryInput[]) || []).map(
       normalizeSessionHistoryEntry
     );
   }

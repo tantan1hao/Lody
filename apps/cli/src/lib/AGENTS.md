@@ -60,7 +60,9 @@ control-plane path is DEPRECATED; do not add functionality to it.
   queued body (S5: a revoked workspace must never keep backfill enabled).
 - **Dual-author (no write intents)**: the renderer direct-authors user/UI
   durable writes against its own repo and uploads them over its own Streams
-  connection; the CLI authors only agent-produced data. The former protocol
+  connection. The CLI authors agent-produced data and can recover a missing
+  user row from an accepted turn's RPC payload at the history-gate deadline.
+  The former protocol
   v4–v6 write-intent envelope (`WorkspaceWriteIntentAuthor`, `intent`/
   `intent-ack` frames, CLI preview-comment mirror) is REMOVED — do not
   reintroduce any proxy-authoring path (see the invariants in
