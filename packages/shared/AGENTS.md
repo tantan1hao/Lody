@@ -11,9 +11,8 @@
 - `sessionGroupChat` protocol version is advertised and checked from
   `machine-protocol-capabilities.ts` only.
 
-- Session history is a Loro list. Its key extractor does not collapse
-  concurrent insertions. When an RPC recovery row and the original user row
-  have the same id, transcript readers use `readSessionHistory` so the recovered
-  reply and terminal status survive a late producer sync at the first copy's
-  position. RPC-gated replies use the same read helper to remain adjacent
-  when a subsequent user turn merges between the question and its reply.
+- Session history is a Loro list. Its key extractor cannot collapse concurrent
+  inserts. The executing CLI reconciles backfilled user rows against late
+  originals in the raw list before writing lifecycle state. Keep
+  `readSessionHistory` for a reader that has received the insertion and is
+  still waiting for the repair to sync.

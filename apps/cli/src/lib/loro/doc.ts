@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { Mirror } from 'loro-mirror';
+import { Mirror, UpdateSource } from 'loro-mirror';
 import type { LoroList, LoroMap } from 'loro-crdt';
 import {
   ACPSessionId,
@@ -13,6 +13,8 @@ import {
   SessionId,
   WorkspaceId,
   getSessionRoomId,
+  getLoroStreamIdForDocId,
+  LORO_STREAMS_BUCKET_ID,
   getSessionIdFromRoomId,
   AgentConfigId,
   MachineId,
@@ -106,6 +108,7 @@ import {
 import { installCliHttpGlobalDispatcher } from '@/utils/http-transport';
 import { createCliStreamsTransport } from './streams-transport';
 import { RemoteSyncOutbox } from '../remote-sync-outbox';
+import { reconcileRpcTurnHistory } from './reconcile-rpc-turn-history';
 
 const normalizeSessionHistoryEntry = (entry: SessionHistoryInput): SessionHistoryInput => ({
   ...entry,
@@ -160,6 +163,7 @@ const createLocalLoroDataPlaneServer = (
  */
 let streamsDiagnosticsInstalled = false;
 let streamsDiagLogger: Logger | null = null;
+const sessionDownloadProgress = new Map<string, () => void>();
 
 function installStreamsDiagnostics(logger: Logger): void {
   // Always update the logger so the most-recently-created workspace's logger
@@ -186,27 +190,42 @@ function installStreamsDiagnostics(logger: Logger): void {
     origConsoleError.apply(console, args);
   };
 
-  // Instrument fetch to log Loro Streams 404 responses for root cause diagnosis.
-  // This helps identify which HTTP operation (bootstrap, create, append, catchup)
-  // is returning stream_not_found.
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const response = await origFetch(input, init);
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (!url.includes('/ds/')) return response;
+
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     if (response.status === 404) {
-      const url =
-        typeof input === 'string'
-          ? input
-          : input instanceof URL
-            ? input.href
-            : (input as Request).url;
-      if (url.includes('/ds/')) {
-        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-        streamsDiagLogger?.debug(
-          `[loro-streams-diag] HTTP 404 from Streams API: ${method} ${sanitizeUrlForLogging(url)}`
-        );
-      }
+      streamsDiagLogger?.debug(
+        `[loro-streams-diag] HTTP 404 from Streams API: ${method} ${sanitizeUrlForLogging(url)}`
+      );
     }
-    return response;
+    if (method !== 'GET' || !response.ok || !response.body || !sessionDownloadProgress.size) {
+      return response;
+    }
+    const pathname = decodeURIComponent(new URL(url).pathname);
+    const roomPath = pathname.split('/').slice(0, 4).join('/');
+    const onProgress = sessionDownloadProgress.get(roomPath);
+    // Import events cover live SSE. Counting its heartbeat bytes as activity
+    // would keep the gate waiting even when the user's document never arrives.
+    if (!onProgress || response.headers.get('content-type')?.includes('text/event-stream')) {
+      return response;
+    }
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (chunk.byteLength) onProgress();
+          controller.enqueue(chunk);
+        },
+      })
+    );
+    const tracked = new Response(body, response);
+    for (const key of ['url', 'redirected', 'type'] as const) {
+      Object.defineProperty(tracked, key, { value: response[key] });
+    }
+    return tracked;
   };
 }
 
@@ -1239,7 +1258,8 @@ export class LoroDocumentManager {
         this.repo,
         sessionId,
         (sessionDocId) => this.unloadDocRoom(sessionDocId),
-        this.logger
+        this.logger,
+        this.workspaceId
       );
       await sessionDoc.init();
       // If cleanup ran while we were initializing, destroy the orphaned doc
@@ -1692,6 +1712,11 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
   private readonly docRoomStatusListeners = new Set<(status: RepoTransportRoomStatus) => void>();
   private historyAutoReadHandle: AutoMarkLatestUserHistoryAsReadHandle | null = null;
   private destroyed = false;
+  private unsubscribeHistoryRepair?: () => void;
+  private unsubscribeSyncProgress?: () => void;
+  private rpcHistoryNeedsRepair = false;
+  private lastHistorySyncProgressAt = 0;
+  private stopTrackingDownload?: () => void;
 
   get isDestroyed(): boolean {
     return this.destroyed;
@@ -1708,12 +1733,15 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
      * `LoroDocumentManager.unloadDocRoom`.
      */
     private unloadDocRoom: (docId: string) => Promise<void>,
-    private logger: Logger = getLogger('loro')
+    private logger: Logger = getLogger('loro'),
+    private workspaceId?: WorkspaceId
   ) {
     this.roomId = getSessionRoomId(this.sessionId);
   }
 
   private createMirror(handle: RepoDocHandle, initialState?: SessionDocInitialState) {
+    this.unsubscribeHistoryRepair?.();
+    this.unsubscribeSyncProgress?.();
     this.historyAutoReadHandle?.dispose();
     this.historyAutoReadHandle = null;
     this.mirror?.dispose();
@@ -1748,8 +1776,53 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
       // schema defines it as required: false. At runtime, plan is optional on history entries.
       initialState: merged as unknown as ConstructorParameters<typeof Mirror>[0]['initialState'],
     });
+    if (this.workspaceId && !this.stopTrackingDownload) {
+      const stream = getLoroStreamIdForDocId(this.workspaceId, this.roomId);
+      const roomPath = `/ds/${LORO_STREAMS_BUCKET_ID}/${stream}`;
+      const onProgress = () => {
+        this.lastHistorySyncProgressAt = Date.now();
+      };
+      sessionDownloadProgress.set(roomPath, onProgress);
+      this.stopTrackingDownload = () => {
+        if (sessionDownloadProgress.get(roomPath) === onProgress) {
+          sessionDownloadProgress.delete(roomPath);
+        }
+      };
+    }
+    this.rpcHistoryNeedsRepair = true;
+    this.repairRpcHistory();
+    this.unsubscribeSyncProgress = handle.doc.subscribe((event) => {
+      if (event.by === 'import') this.lastHistorySyncProgressAt = Date.now();
+    });
+    const mirror = this.mirror;
+    this.unsubscribeHistoryRepair = mirror.subscribe((_state, { source }) => {
+      if (source !== UpdateSource.LORO || this.rpcHistoryNeedsRepair) return;
+      this.rpcHistoryNeedsRepair = true;
+      queueMicrotask(() => {
+        if (this.mirror === mirror && !this.destroyed) this.repairRpcHistory();
+      });
+    });
     this.historyAutoReadHandle = attachAutoMarkLatestUserHistoryAsRead(this.mirror);
     this.sanitizeSystemNoticeMetaInHistory();
+  }
+
+  private repairRpcHistory(): void {
+    if (!this.handle || !this.rpcHistoryNeedsRepair) return;
+    this.rpcHistoryNeedsRepair = false;
+    try {
+      const repaired = reconcileRpcTurnHistory(this.handle.doc);
+      if (repaired) {
+        this.logger.debug(`[${this.sessionId}] Reconciled RPC turn history (list edits=${repaired})`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[${this.sessionId}] Failed to reconcile RPC turn history: ${formatErrorMessage(error)}`
+      );
+    }
+  }
+
+  getLastHistorySyncProgressAt(): number {
+    return this.lastHistorySyncProgressAt;
   }
 
   private sanitizeSystemNoticeMetaInHistory(): void {
@@ -2527,6 +2600,7 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
     if (!this.mirror) {
       throw new Error('Mirror not initialized');
     }
+    this.repairRpcHistory();
     let attemptedTail: Record<string, unknown> | null = null;
     try {
       this.mirror.setState((prev) => {
@@ -2940,6 +3014,12 @@ export class SessionDocument implements LoroDocument<SessionDocMeta, SessionMeta
     this.detachDocRoomStatusListener?.();
     this.detachDocRoomStatusListener = null;
     this.docRoomStatusListeners.clear();
+    this.unsubscribeHistoryRepair?.();
+    this.unsubscribeHistoryRepair = undefined;
+    this.unsubscribeSyncProgress?.();
+    this.unsubscribeSyncProgress = undefined;
+    this.stopTrackingDownload?.();
+    this.stopTrackingDownload = undefined;
     this.mirror?.dispose();
     this.mirror = null;
     this.handle = null;

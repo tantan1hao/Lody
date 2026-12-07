@@ -378,7 +378,8 @@ export const extractPromptPreviewFromInputBlocks = (
 };
 
 export const inputBlocksToHistoryItems = (
-  inputBlocks: readonly SessionInputBlock[]
+  inputBlocks: readonly SessionInputBlock[],
+  { preserveText = false } = {}
 ): NonNullable<SessionHistoryInput['items']> => {
   const items: NonNullable<SessionHistoryInput['items']> = [];
 
@@ -418,7 +419,7 @@ export const inputBlocksToHistoryItems = (
       continue;
     }
 
-    const normalizedTextBlock = normalizeTextInputBlock(block);
+    const normalizedTextBlock = preserveText ? block : normalizeTextInputBlock(block);
     if (normalizedTextBlock) {
       items.push({
         type: 'text',
@@ -554,13 +555,14 @@ export const buildPendingUserHistoryEntry = (args: {
   status?: PendingUserHistoryEntry['status'];
   clientNonce?: string;
   replyToId?: string;
+  preserveText?: boolean;
 }): PendingUserHistoryEntry | null => {
   const userId = args.userId?.trim();
   if (!userId) {
     return null;
   }
 
-  const items = inputBlocksToHistoryItems(args.inputBlocks);
+  const items = inputBlocksToHistoryItems(args.inputBlocks, { preserveText: args.preserveText });
   if (items.length === 0) {
     return null;
   }

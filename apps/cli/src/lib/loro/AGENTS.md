@@ -10,6 +10,14 @@ build does not declare; without the flag loro-mirror rejects the entire state
 with `Unknown property: <key>`, so the older client can never write to that doc
 again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`.
 
+## RPC turn history
+
+SessionDocument reconciles recovered user rows against late originals in the
+raw Loro list. Delete duplicates by list index before keyed Mirror writes.
+Keep terminal execution state and honor the question's position when placing
+its reply. The gate measures idle time using traffic for that session doc and
+actual imports. SSE heartbeats do not count as progress.
+
 ## Opening a doc pulls its stream
 
 `LoroDocumentManager.getOrCreateSessionDoc()` is not a cheap read.

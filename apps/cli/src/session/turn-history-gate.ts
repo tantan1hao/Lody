@@ -6,16 +6,21 @@ import { formatErrorMessage } from '@/utils/format-error';
  * RPC starts ACP before the user's history list insertion syncs. Appending the
  * reply by itself would race that insertion and could permanently put the
  * reply first. Wait for the original row, or insert the RPC copy before
- * releasing any output writers. Both copies share a logical id: history
- * readers prefer the recovered position when the original arrives late.
+ * releasing any output writers. Both copies share a logical id, and
+ * the executor merges late-arriving copies into one row in the document.
  */
-export type TurnHistoryGateOpenReason = 'user-turn-synced' | 'user-turn-recovered' | 'disposed';
+export type TurnHistoryGateOpenReason =
+  | 'user-turn-synced'
+  | 'user-turn-recovered'
+  | 'user-turn-unavailable'
+  | 'disposed';
 
 export type TurnHistoryGateArgs = {
   logger: Logger;
   sessionId: SessionId;
   userTurnId: string;
   readHistory: () => Promise<SessionHistoryInput[]>;
+  lastSyncProgressAt?: () => number;
   subscribeHistory: (listener: () => void) => (() => void) | undefined;
   /** Local mutation only. Returns false if the original already arrived. */
   recoverUserTurn?: () => Promise<boolean>;
@@ -24,14 +29,13 @@ export type TurnHistoryGateArgs = {
   timeoutMs?: number;
 };
 
-/** Allow a roughly 40s cold sync before recovering from the RPC payload. */
+/** Recover after 45 seconds without document download or import progress. */
 export const DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS = 45_000;
 
 export class TurnHistoryGate {
-  private phase: 'waiting' | 'opening' | 'open' | 'failed';
+  private phase: 'waiting' | 'opening' | 'open';
   private readonly opened: Promise<void>;
   private releaseWaiters: () => void = () => {};
-  private rejectWaiters: (error: unknown) => void = () => {};
   private unsubscribe: (() => void) | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private checking = false;
@@ -44,16 +48,10 @@ export class TurnHistoryGate {
       this.opened = Promise.resolve();
       return;
     }
-    this.opened = new Promise<void>((resolve, reject) => {
+    this.opened = new Promise<void>((resolve) => {
       this.releaseWaiters = resolve;
-      this.rejectWaiters = reject;
     });
-    // The gate can fail before the first output writer attaches its waiter.
-    void this.opened.catch(() => undefined);
-    this.timer = setTimeout(() => {
-      void this.openGate('timeout');
-    }, args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
-    this.timer.unref?.();
+    this.scheduleTimeout(args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS);
     this.unsubscribe = args.subscribeHistory(() => this.scheduleCheck());
     this.scheduleCheck();
   }
@@ -77,6 +75,19 @@ export class TurnHistoryGate {
   /** Release waiters on teardown without writing new history. */
   dispose(): void {
     void this.openGate('disposed');
+  }
+
+  private scheduleTimeout(delayMs: number): void {
+    this.timer = setTimeout(() => {
+      const args = this.args;
+      if (!args || this.phase !== 'waiting') return;
+      const timeoutMs = args.timeoutMs ?? DEFAULT_TURN_HISTORY_GATE_TIMEOUT_MS;
+      const lastProgress = Math.max(this.createdAtMs, args.lastSyncProgressAt?.() ?? 0);
+      const remaining = lastProgress + timeoutMs - Date.now();
+      if (remaining > 0) this.scheduleTimeout(remaining);
+      else void this.openGate('timeout');
+    }, delayMs);
+    this.timer.unref?.();
   }
 
   private scheduleCheck(): void {
@@ -133,12 +144,17 @@ export class TurnHistoryGate {
         reason = trigger;
       }
     } catch (error) {
-      this.phase = 'failed';
       args.logger.error(
         `[${args.sessionId}] User turn ${args.userTurnId} history recovery failed: ${formatErrorMessage(error)}`
       );
-      this.rejectWaiters(error);
-      return;
+      // Keep the generated reply even if the original cannot be reconstructed.
+      reason = 'user-turn-unavailable';
+    }
+
+    if (reason === 'user-turn-recovered') {
+      args.logger.warn(
+        `[${args.sessionId}] Recovered user turn ${args.userTurnId} after ${Date.now() - this.createdAtMs}ms waiting for history sync`
+      );
     }
 
     if (reason !== 'disposed') {

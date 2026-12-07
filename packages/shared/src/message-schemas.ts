@@ -404,6 +404,12 @@ const LooseSessionTurnInputConfigSchema = z
   })
   .passthrough();
 
+const RpcUserHistoryFieldsSchema = z.object({
+  clientNonce: z.string().optional(),
+  replyToId: z.string().optional(),
+  status: z.enum(['pending', 'pending_apply']).optional(),
+});
+
 const trimOptionalString = (value: unknown): string | undefined => {
   if (typeof value !== 'string') {
     return undefined;
@@ -512,6 +518,10 @@ export const normalizeSessionTurnInputConfig = (
   if (chainDepth !== undefined) {
     normalized.chainDepth = chainDepth;
   }
+
+  if (record._lodyDeliveryKind === 'steer') normalized._lodyDeliveryKind = 'steer';
+  const history = maybeParseField(RpcUserHistoryFieldsSchema, record._lodyHistory);
+  if (history) normalized._lodyHistory = history;
 
   const looseParsed = LooseSessionTurnInputConfigSchema.safeParse(record);
   if (!looseParsed.success && Object.keys(normalized).length === 0) {

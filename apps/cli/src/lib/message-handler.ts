@@ -1098,8 +1098,7 @@ export class MessageHandler {
     sessionDoc: SessionDocument,
     turnId: string,
     modelInfo: ModelInfo | undefined,
-    userTurnId?: string,
-    insertAfterUserTurn = false
+    userTurnId?: string
   ): Promise<void> {
     const span = startTraceSpan(this.logger, 'history.write_assistant_entry', {
       sessionId,
@@ -1145,7 +1144,7 @@ export class MessageHandler {
           id: turnId,
           role: 'assistant',
           userTurnId,
-          ...(insertAfterUserTurn ? { rpcTurnHistory: true } : {}),
+          ...(userTurnId ? { rpcTurnHistory: true } : {}),
           items: [] as unknown as SessionHistoryInput['items'],
           timestamp: new Date(getServerNow()).toISOString(),
           userId: undefined,
@@ -1153,7 +1152,7 @@ export class MessageHandler {
           modelInfo,
           fileDiff: [],
         };
-        const userIndex = insertAfterUserTurn
+        const userIndex = userTurnId
           ? history.findIndex((entry) => entry.role === 'user' && entry.id === userTurnId)
           : -1;
         history.splice(userIndex === -1 ? history.length : userIndex + 1, 0, assistant);
@@ -6427,12 +6426,13 @@ export class MessageHandler {
       sessionId,
       userTurnId,
       readHistory: () => sessionDoc.getHistory(),
+      lastSyncProgressAt: () => sessionDoc.getLastHistorySyncProgressAt(),
       subscribeHistory: (listener) => sessionDoc.mirror?.subscribe(listener),
       recoverUserTurn: async () => {
         if (!offer) throw new Error('Missing RPC history payload');
         let recovered = false;
         await sessionDoc.updateHistory((history) => {
-          recovered = insertRecoveredUserTurn(history, offer);
+          recovered = insertRecoveredUserTurn(history, offer, Boolean(gateContext.rpcUserTurn));
           return history;
         });
         return recovered;
@@ -6443,8 +6443,7 @@ export class MessageHandler {
           sessionDoc,
           turnId,
           this.sessionManager.getSession(sessionId)?.agentClient?.currentModel,
-          userTurnId,
-          true
+          userTurnId
         );
       },
     });

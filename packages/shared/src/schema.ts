@@ -532,7 +532,7 @@ export const isSessionHistoryPendingForDispatch = (
 export const sessionHistorySchema = schema.LoroMap({
   id: schema.String(),
   userTurnId: schema.String({ required: false }),
-  // RPC-gated rows: recovered user copy or assistant anchored to its user id.
+  // Recovered RPC user row, or a reply anchored to its user turn.
   rpcTurnHistory: schema.Boolean({ required: false }),
   // Provider-native assistant turn boundary emitted by the ACP adapter.
   // Lody stores and returns this opaque value without interpreting it.
@@ -1161,9 +1161,9 @@ export const sessionDocSchema = schema({
 
 /**
  * Loro list keys match local edits, but concurrent inserts can duplicate rows
- * or put a later send between the question and its reply. For RPC-gated
- * turns, read the recovered content/status (when present) and anchor the
- * reply at the first copy of the question.
+ * or put a later send between the question and its reply. While the executor
+ * reconciles the list, readers place anchored replies at the first position
+ * of their user turn and read any recovered user state from there.
  */
 export function readSessionHistory<
   Entry extends { id: string; role: string; rpcTurnHistory?: boolean; userTurnId?: string },
