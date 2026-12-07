@@ -120,6 +120,47 @@ function stripFlockWasmNames(bytes: Buffer): Buffer {
   return Buffer.concat(sections);
 }
 
+const deferredEntries = {
+  'chat-landing': ['components/chat/chat-landing.tsx', 'ChatLanding'],
+  'mobile-chat-list-entry': ['components/mobile/mobile-chat-list-entry.ts', 'MobileChatList'],
+  'workspace-machine-rpc': [
+    'providers/workspace-machine-rpc.ts',
+    'LORO_STREAMS_RPC_RETENTION_SECONDS',
+    'LoroStreamsLiveModePolicy',
+    'LoroStreamsMachineRpcClient',
+    'LoroStreamsRpcResponseDispatcher',
+    'createLoroStreamsJsonStreamClient',
+  ],
+  'workspace-document-mirrors': [
+    'providers/workspace-document-mirrors.ts',
+    'Mirror',
+    'sessionDocSchema',
+    'previewVisualCommentDocSchema',
+    'taskDocSchema',
+  ],
+  'session-detail': ['components/sessions/session-detail.tsx', 'default'],
+};
+
+function hasDeferredExports(
+  chunk: { code: string; exports: string[]; name: string },
+  required: string[]
+): boolean {
+  if (required.every((name) => chunk.exports.includes(name))) return true;
+  if (chunk.name !== 'mobile-chat-list-entry') return false;
+
+  // Rollup can merge the list with other modules and export its frozen
+  // namespace under an alias. Vite's normal dynamic import selects that alias.
+  const namespaces = chunk.code.matchAll(
+    /(?:const|let|var) ([$\w]+)=Object\.freeze\(Object\.defineProperty\(\{__proto__:null,([^}]+)\},Symbol\.toStringTag,/g
+  );
+  const exports = chunk.code.match(/\bexport\{([^}]+)\}/)?.[1].split(',') ?? [];
+  return Array.from(namespaces).some(
+    ([, binding, fields]) =>
+      exports.some((bindingExport) => bindingExport.split(' as ')[0] === binding) &&
+      required.every((name) => fields.split(',').some((field) => field.startsWith(name + ':')))
+  );
+}
+
 function webBootAssets(): Plugin {
   return {
     name: 'lody-web-boot-assets',
@@ -133,6 +174,11 @@ function webBootAssets(): Plugin {
       return `export default import.meta.ROLLUP_FILE_URL_${asset};`;
     },
     transform(code, id) {
+      if (id === '\0vite/preload-helper.js') {
+        const marker = 'const isCss = dep.endsWith(".css");';
+        if (!code.includes(marker)) throw new Error('Unrecognized Vite preload helper');
+        return code.replace(marker, marker + ' dep += globalThis.__lodyDeferredAssetSuffix || "";');
+      }
       const wasmFetch = id.endsWith('/loro-crdt/bundler/loro_wasm.js')
         ? 'fetch(module)'
         : id === '/__vite-plugin-wasm-helper'
@@ -206,20 +252,38 @@ function webBootAssets(): Plugin {
       if (workspaceIcon) {
         preloads.push(`<link rel="preload" as="image" href="/${workspaceIcon}" data-lody-home>`);
       }
-      for (const name of [
-        'chat-landing',
-        'mobile-chat-list-entry',
-        'workspace-machine-rpc',
-        'workspace-document-mirrors',
-        'session-detail',
-      ]) {
+      for (const [name, [source, ...required]] of Object.entries(deferredEntries)) {
         const chunk = Object.values(bundle).find(
           (asset) => asset.type === 'chunk' && asset.name === name
         );
-        if (!chunk) throw new Error(`Missing retryable Web module: ${name}`);
+        const module = this.getModuleInfo(
+          resolve(__dirname, '../../packages/components/src', source)
+        );
+        if (
+          !module ||
+          required.some((key) => !module.exports.includes(key)) ||
+          chunk?.type !== 'chunk' ||
+          !hasDeferredExports(chunk, required)
+        ) {
+          throw new Error(`Web deferred module ${name} must export ${required.join(', ')}`);
+        }
         preloads.push(`<span data-module="${name}" data-src="/${chunk.fileName}"></span>`);
       }
+      const recoveryMap = JSON.stringify({
+        imports: Object.fromEntries(
+          Object.values(bundle)
+            .filter((asset) => asset.type === 'chunk' && asset !== entry)
+            .map(({ fileName }) => ['/' + fileName, '/' + fileName + '?lody-deferred-retry=1'])
+        ),
+      });
+      const recoveryHash = createHash('sha256').update(recoveryMap).digest('base64');
+      const recoveryName =
+        'assets/lody-deferred-imports-' +
+        createHash('sha256').update(recoveryMap).digest('hex').slice(0, 12) +
+        '.json';
+      preloads.push(`<span data-deferred-recovery="/${recoveryName}"></span>`);
       const directory = output.dir!;
+      await writeFile(resolve(directory, recoveryName), recoveryMap);
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');
       // The production watchdog must run even when no external asset can load.
@@ -263,7 +327,7 @@ function webBootAssets(): Plugin {
           )
           .replace(
             "'wasm-unsafe-eval'",
-            `'wasm-unsafe-eval' 'sha256-${hash}' 'sha256-${importMapHash}'`
+            `'wasm-unsafe-eval' 'sha256-${hash}' 'sha256-${importMapHash}' 'sha256-${recoveryHash}'`
           )
       );
       await Promise.all(

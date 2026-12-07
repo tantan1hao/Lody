@@ -6503,6 +6503,7 @@ function WorkspaceChatLanding({
               loading: t('chat.mobileHome.connectionBanner.loading', '连接中…'),
               reconnecting: t('chat.mobileHome.connectionBanner.reconnecting', '正在重连…'),
               offline: t('chat.mobileHome.connectionBanner.offline', '离线'),
+              offlineHint: t('chat.mobileHome.connectionBanner.offlineHint', '已离线'),
               recovered: t('chat.mobileHome.connectionBanner.recovered', '已连接'),
               refreshing: t('chat.mobileHome.connectionBanner.refreshing', '刷新中…'),
             },

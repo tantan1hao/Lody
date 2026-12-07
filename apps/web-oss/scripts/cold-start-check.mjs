@@ -89,8 +89,17 @@ function observeTransfers(cdp) {
   };
 }
 
-async function measureFirstTap(page, transfersAt) {
-  await page.locator('[data-home-prefetch="ready"]').waitFor({ timeout: 20_000 });
+async function measureFirstTap(page, transfersAt, homeWallMs) {
+  const ready = await page.waitForFunction(
+    () =>
+      document.querySelector('[data-home-prefetch="ready"]') &&
+      performance.timeOrigin + performance.now(),
+    undefined,
+    { timeout: 20_000 }
+  );
+  const prefetch = transfersAt(await ready.jsonValue(), homeWallMs).filter(({ path }) =>
+    path.startsWith('/assets/')
+  );
   await page.getByRole('tab', { name: '更多', exact: true }).click();
   const entry = page.locator('[data-mobile-more-entry="chat"] > button').first();
   await entry.evaluate((button) => {
@@ -110,7 +119,32 @@ async function measureFirstTap(page, transfersAt) {
   }));
   const files = transfersAt(origin + end, origin + start);
   return {
+    prefetch,
     ms: Math.round(end - start),
+    kb: files.reduce((sum, file) => sum + file.bytes, 0) / 1000,
+    files,
+  };
+}
+
+async function measureImmediateTap(page, transfersAt, homeWallMs) {
+  const { start, wasReady } = await page
+    .getByRole('tab', { name: '对话', exact: true })
+    .evaluate((button) => {
+      const wasReady = Boolean(document.querySelector('[data-home-prefetch="ready"]'));
+      const start = performance.timeOrigin + performance.now();
+      button.click();
+      return { start, wasReady };
+    });
+  await page
+    .getByText('Synthetic main brain conversation history', { exact: true })
+    .first()
+    .waitFor({ state: 'visible', timeout: 35_000 });
+  const end = await page.evaluate(() => performance.timeOrigin + performance.now());
+  const files = transfersAt(end, start);
+  return {
+    ms: Math.round(end - start),
+    afterHomeMs: Math.round(start - homeWallMs),
+    prefetchReadyAtClick: wasReady,
     kb: files.reduce((sum, file) => sum + file.bytes, 0) / 1000,
     files,
   };
@@ -228,11 +262,15 @@ async function measure(url) {
     const unexpectedRequests = transfers
       .filter(({ path }) => deferredAsset.test(path))
       .map(({ path }) => path);
+    const immediateTap =
+      process.env.LODY_COLD_START_IMMEDIATE_TAP === '1'
+        ? await measureImmediateTap(page, transfersAt, firstScreen.wallMs)
+        : undefined;
     const screenshot = process.env.LODY_COLD_START_SCREENSHOT;
     if (screenshot) await page.screenshot({ path: screenshot, timeout: 5000 });
     const firstTap =
       process.env.LODY_COLD_START_FIRST_TAP === '1'
-        ? await measureFirstTap(page, transfersAt)
+        ? await measureFirstTap(page, transfersAt, firstScreen.wallMs)
         : undefined;
     const result = {
       outcome: firstScreen?.type ?? 'timeout-or-navigation-error',
@@ -254,6 +292,7 @@ async function measure(url) {
       pageErrors,
       transfers,
       firstTap,
+      immediateTap,
     };
     console.log(JSON.stringify(result, null, 2));
     if (

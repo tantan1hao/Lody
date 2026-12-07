@@ -78,9 +78,7 @@ const MobileChatList = lazy(() =>
   loadMobileChatList().then(({ MobileChatList }) => ({ default: MobileChatList }))
 );
 
-const TasksListBody = lazy(() =>
-  loadTasksWorkspace().then((m) => ({ default: m.TasksListBody }))
-);
+const TasksListBody = lazy(() => loadTasksWorkspace().then((m) => ({ default: m.TasksListBody })));
 
 function MobileReactIcon({
   icon: Icon,
@@ -277,7 +275,7 @@ export type MobileHomeScreenLabels = {
   /** Copy shown by the inline connection-status indicator in the home
      header's middle slot when the workspace's control connection is
      anything other than `'online'`. */
-  connectionBanner?: MobileConnectionStatusLabels;
+  connectionBanner?: MobileConnectionStatusLabels & { offlineHint?: string };
   /** Label for the leftmost "Inbox" tab in the bottom dock. */
   inboxTab?: string;
   /** Placeholder body shown inside the Inbox tab while the feature
@@ -383,6 +381,7 @@ export type MobileHomeScreenLabels = {
 export type MobileHomeScreenProps = {
   pendingTab?: MobileHomeTab;
   prefetchReady?: boolean;
+  onDashboardVisibilityChange?: (visible: boolean) => void;
   quickCompose?: {
     value: string;
     onChange: (value: string) => void;
@@ -1281,6 +1280,7 @@ export function filterMobileInboxItems(
 export function MobileHomeScreen({
   pendingTab,
   prefetchReady,
+  onDashboardVisibilityChange,
   quickCompose,
   startOnHome = false,
   initialSearchQuery = '',
@@ -1409,6 +1409,9 @@ export function MobileHomeScreen({
   ];
   const pinnedEntry = moreEntries.find((entry) => entry.id === pinnedId);
   const dashboardActive = overlayTab !== null;
+  useEffect(() => {
+    onDashboardVisibilityChange?.(overlayTab === 'home');
+  }, [onDashboardVisibilityChange, overlayTab]);
   const [listOpened, setListOpened] = useState(!startOnHome);
   /* `workspaceOptions` was the source for the inline workspace dropdown
      menu — that's now handled by `MobileWorkspaceSwitcherSheet` rendered
@@ -1513,7 +1516,10 @@ export function MobileHomeScreen({
      overlap: search exits first (fast top→bottom fade), then the pill
      mounts; on restore the pill unmounts immediately and search fades
      back in. */
-  const linkHint = mobileLinkHint(connectionUiState, labels.connectionBanner);
+  const linkHint = mobileLinkHint(connectionUiState, {
+    offline: labels.connectionBanner?.offlineHint,
+    reconnecting: labels.connectionBanner?.reconnecting,
+  });
   const wantStatusSlot = pullDistance > 0 || isPullingRefresh;
   /* Keep search mounted for the exit transition; opacity/transform are
      driven by `searchOpaque`. Pill only mounts once `statusRevealed`. */

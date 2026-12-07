@@ -86,7 +86,7 @@ async function startFixture({ dist, board }) {
   }
 }
 
-async function seedStreams(origin, running) {
+async function seedStreams(origin, running, files) {
   // Resolve from components so the fixture and the production renderer use the same
   // versions. The CommonJS transport cannot load its ESM-only Streams dependency.
   const importRepo = (name) =>
@@ -104,6 +104,7 @@ async function seedStreams(origin, running) {
         baseUrl: origin,
         bucketId: 'lody',
         metaStreamId: `${workspaceId}:meta`,
+        flockDocStreamId: (id) => id,
         docStreamId: (docId) => sessionStreamId(docId.slice('session-'.length)),
         auth: () => undefined,
         persistence: { mode: 'ephemeral' },
@@ -168,6 +169,12 @@ async function seedStreams(origin, running) {
     }
     const report = await repo.sync({ scope: 'full', docIds });
     assert.ok(report.ok, 'synthetic metadata and history must be published to Streams');
+    if (files) {
+      const index = await repo.openFlockDoc(`${workspaceId}:fi:${sessions[0].id}`);
+      index.flock.set(['cold-start-proof.txt'], true, lastMessageAt);
+      index.flock.commit();
+      await index.syncOnce();
+    }
   } finally {
     await repo.destroy();
   }
@@ -178,7 +185,7 @@ function getSessionStreamId(url) {
   return /^\/ds\/lody\/([^/]+:s:[^/]+)(?:\/|$)/.exec(path)?.[1];
 }
 
-export async function withColdStartFixture({ dist, running = false }, drive) {
+export async function withColdStartFixture({ dist, running = false, files = false }, drive) {
   const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
   try {
     // A null board disables the dev entry's local fallback session. The rows
@@ -187,7 +194,7 @@ export async function withColdStartFixture({ dist, running = false }, drive) {
     await writeFile(board, 'null');
     const fixture = await startFixture({ dist, board });
     try {
-      await seedStreams(fixture.origin, running);
+      await seedStreams(fixture.origin, running, files);
       return await drive(fixture.origin);
     } finally {
       await fixture.stop();
@@ -338,7 +345,12 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets, ent
   });
 }
 
-export async function measureColdStartFixture({ dist, screenshot, firstTap = false }) {
+export async function measureColdStartFixture({
+  dist,
+  screenshot,
+  firstTap = false,
+  immediateTap = false,
+}) {
   return withColdStartFixture({ dist }, async (origin) => {
     const child = spawn(
       process.execPath,
@@ -350,6 +362,7 @@ export async function measureColdStartFixture({ dist, screenshot, firstTap = fal
           VERIFY_LODY_SINGLE_PROCESS: process.env.VERIFY_LODY_SINGLE_PROCESS ?? '',
           LODY_COLD_START_SCREENSHOT: screenshot ?? '',
           LODY_COLD_START_FIRST_TAP: firstTap ? '1' : '',
+          LODY_COLD_START_IMMEDIATE_TAP: immediateTap ? '1' : '',
         },
         stdio: ['ignore', 'pipe', 'inherit'],
         timeout: 60_000,

@@ -15,7 +15,6 @@ import {
   loadDocumentMirrors,
   loadMachineRpc,
   loadMobileChatList,
-  loadSessionDetail,
   loadTasksWorkspace,
 } from '@/lib/workspace-deferred-modules';
 import { MobileHomeDashboard } from './mobile-home-dashboard';
@@ -26,10 +25,12 @@ export function MobileWorkspaceOverview({
   workspaceSlug,
   onOpenTab,
   pendingTab,
+  sessionOpen,
 }: {
   workspaceSlug: string;
   onOpenTab: (selection: MobileHomeViewSelection) => void;
   pendingTab?: MobileHomeViewSelection['tab'];
+  sessionOpen: boolean;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -41,28 +42,38 @@ export function MobileWorkspaceOverview({
   const metaReady = useAtomValue(workspaceMetaReadyAtom);
   const [contentReady, setContentReady] = useState(false);
   const [prefetchReady, setPrefetchReady] = useState(false);
+  const [dashboardVisible, setDashboardVisible] = useState(true);
+  const [openingSession, setOpeningSession] = useState(false);
   useEffect(() => {
-    if (!metaReady || !contentReady || prefetchReady) return;
+    if (
+      !metaReady ||
+      (dashboardVisible && !contentReady) ||
+      prefetchReady ||
+      sessionOpen ||
+      openingSession
+    )
+      return;
     let cancelled = false;
     let frame = 0;
     let idle = 0;
     const load = () => {
       if (cancelled) return;
+      const options = { prefetch: true } as const;
       void Promise.all([
-        loadChatLanding(),
-        loadMobileChatList(),
-        loadMachineRpc(),
-        loadDocumentMirrors(),
-        loadSessionDetail(),
-        ...(showTasksTab ? [loadTasksWorkspace()] : []),
-      ]).then(
-        () => {
-          if (!cancelled) setPrefetchReady(true);
-        },
-        () => {
-          /* On-demand callers still receive errors and may retry. */
-        }
-      );
+        loadChatLanding(options),
+        loadMobileChatList(options),
+        loadMachineRpc(options),
+        loadDocumentMirrors(options),
+      ])
+        .then(() => (cancelled || !showTasksTab ? undefined : loadTasksWorkspace()))
+        .then(
+          () => {
+            if (!cancelled) setPrefetchReady(true);
+          },
+          () => {
+            /* On-demand callers still receive errors and may retry. */
+          }
+        );
     };
     void (async () => {
       const icon = document.querySelector<HTMLImageElement>('[data-workspace-identity] > img');
@@ -72,7 +83,7 @@ export function MobileWorkspaceOverview({
         frame = requestAnimationFrame(() => {
           idle =
             typeof requestIdleCallback === 'function'
-              ? requestIdleCallback(load)
+              ? requestIdleCallback(load, { timeout: 800 })
               : window.setTimeout(load);
         });
       });
@@ -83,7 +94,18 @@ export function MobileWorkspaceOverview({
       if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idle);
       else clearTimeout(idle);
     };
-  }, [contentReady, metaReady, prefetchReady, showTasksTab]);
+  }, [
+    contentReady,
+    dashboardVisible,
+    metaReady,
+    openingSession,
+    prefetchReady,
+    sessionOpen,
+    showTasksTab,
+  ]);
+  useEffect(() => {
+    if (sessionOpen) setOpeningSession(false);
+  }, [sessionOpen]);
   const { sessions } = useVisibleSessionMetas({ includeBackgroundMeta: false });
   const { addSessionHistory, recordComposerSend } = useSessionActions();
   const { openChat, handToBrain } = useMobileHomeBrain({
@@ -105,6 +127,7 @@ export function MobileWorkspaceOverview({
       }
       pendingTab={pendingTab}
       prefetchReady={prefetchReady}
+      onDashboardVisibilityChange={setDashboardVisible}
       quickCompose={{
         value: command,
         onChange: setCommand,
@@ -139,11 +162,16 @@ export function MobileWorkspaceOverview({
           loading: t('chat.mobileHome.connectionBanner.loading', '连接中…'),
           reconnecting: t('chat.mobileHome.connectionBanner.reconnecting', '正在重连…'),
           offline: t('chat.mobileHome.connectionBanner.offline', '离线'),
+          offlineHint: t('chat.mobileHome.connectionBanner.offlineHint', '已离线'),
           recovered: t('chat.mobileHome.connectionBanner.recovered', '已连接'),
           refreshing: t('chat.mobileHome.connectionBanner.refreshing', '刷新中…'),
         },
       }}
-      onOpenChatTab={openChat}
+      onOpenChatTab={() => {
+        const opened = openChat();
+        if (opened) setOpeningSession(true);
+        return opened;
+      }}
       onTabSelect={(tab, query) => onOpenTab({ tab, query, command })}
       onArchiveOpen={() => void navigate({ to: '/$workspaceName/archive', params })}
       onJiangongOpen={() => void navigate({ to: '/$workspaceName/jiangong', params })}

@@ -84,6 +84,69 @@ function showLogin(root: HTMLElement): void {
   });
 }
 
+const DEFERRED_RECOVERY_KEY = 'lody:deferred-recovery';
+
+async function installDeferredRecovery(
+  url: string,
+  signal: AbortSignal,
+  useStartupRetry: boolean
+): Promise<boolean> {
+  let lane: string | null = null;
+  try {
+    lane = sessionStorage.getItem(DEFERRED_RECOVERY_KEY);
+    sessionStorage.removeItem(DEFERRED_RECOVERY_KEY);
+  } catch {
+    // Reload still clears the document's failed module map without storage.
+  }
+  if (lane === '1' && !useStartupRetry) {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error(`Could not load recovery graph (HTTP ${response.status})`);
+    const map = document.createElement('script');
+    map.type = 'importmap';
+    map.textContent = await response.text();
+    document.head.append(map);
+    globalThis.__lodyDeferredAssetSuffix = '?lody-deferred-retry=1';
+  }
+
+  globalThis.__lodyDeferredLoadFailed = (error) => {
+    if (document.querySelector('[data-deferred-download-failure]')) return;
+    const zh = !navigator.language.toLowerCase().startsWith('en');
+    const overlay = document.createElement('div');
+    overlay.dataset.deferredDownloadFailure = '';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;overflow:auto;';
+    document.body.append(overlay);
+    renderBootFailure(overlay, error, {
+      message: zh
+        ? '连接恢复后点「重试」，继续打开当前页面。'
+        : 'When your connection returns, try again to open this page.',
+      labels: {
+        kicker: zh ? '下载中断' : 'Download interrupted',
+        title: zh ? '页面资源未下载完成' : 'Page resources did not finish downloading',
+        copy: zh ? '复制错误' : 'Copy error',
+        reload: zh ? '重试' : 'Try again',
+        diagnostics: zh ? '诊断信息' : 'Diagnostics',
+        copied: zh ? '已复制错误信息。' : 'Error copied.',
+        copyFailed: zh ? '请打开诊断信息手动复制。' : 'Open diagnostics to copy the error.',
+        reloading: zh ? '正在重新加载…' : 'Reloading…',
+      },
+      onReload() {
+        globalThis.__lodyDeferredBeforeReload?.();
+        try {
+          sessionStorage.setItem(
+            DEFERRED_RECOVERY_KEY,
+            globalThis.__lodyDeferredAssetSuffix ? '0' : '1'
+          );
+        } catch {
+          // A normal reload is still available when storage is blocked.
+        }
+        location.reload();
+      },
+    });
+    overlay.querySelector<HTMLButtonElement>('[data-action="reload"]')?.focus();
+  };
+  return lane !== null;
+}
+
 async function boot(root: HTMLElement): Promise<void> {
   const started = Date.now();
   const abort = new AbortController();
@@ -189,6 +252,18 @@ async function boot(root: HTMLElement): Promise<void> {
         .catch(() => null);
     }
     const assets = document.querySelector<HTMLTemplateElement>('#boot-assets');
+    let startupRetryCount = 0;
+    try {
+      startupRetryCount = Number(sessionStorage.getItem(DOWNLOAD_RETRY_KEY) ?? 0);
+    } catch {
+      // Storage may be unavailable even though the app can start.
+    }
+    const recoveryUrl = assets?.content.querySelector<HTMLElement>('[data-deferred-recovery]')
+      ?.dataset.deferredRecovery;
+    const recovering = recoveryUrl
+      ? await installDeferredRecovery(recoveryUrl, abort.signal, startupRetryCount > 1)
+      : false;
+    if (stopped) return;
     const wasm = new Map<string, Promise<ArrayBuffer>>();
     if (assets) {
       const links = assets.content.querySelectorAll<HTMLLinkElement>('link[data-lody-boot-wasm]');
@@ -202,13 +277,13 @@ async function boot(root: HTMLElement): Promise<void> {
     globalThis.__lodyStartupWasm = wasm;
     const app = import('./main');
     // Keep the optional hints off the cache-busting retry's module graph.
-    let retrying = false;
-    try {
-      retrying = Boolean(sessionStorage.getItem(DOWNLOAD_RETRY_KEY));
-    } catch {
-      // A browser that blocks storage can still use its native module loader.
-    }
-    if (home && !retrying && window.innerWidth < MOBILE_LAYOUT_BREAKPOINT && assets) {
+    if (
+      home &&
+      !startupRetryCount &&
+      !recovering &&
+      window.innerWidth < MOBILE_LAYOUT_BREAKPOINT &&
+      assets
+    ) {
       for (const link of assets.content.querySelectorAll('link[data-lody-home]')) {
         document.head.append(link.cloneNode());
       }

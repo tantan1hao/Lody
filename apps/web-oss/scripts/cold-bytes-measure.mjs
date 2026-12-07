@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { brotliCompress, constants as zlib } from 'node:zlib';
 import { measureColdStartFixture } from '../cold-start-session-browser.mjs';
+import { assertDeferredDownloadRecovery } from '../cold-start-deferred-browser.mjs';
 import { assertColdRpcRecovery } from '../cold-start-rpc-browser.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -81,13 +82,13 @@ function summarize(ref, samples) {
   };
 }
 
-async function measureRun({ side, dist, index, proof }) {
-  const name = `${side}-${index}`;
+async function measureRun({ side, dist, index, proof, warm = false }) {
+  const name = `${warm ? 'warm-' : ''}${side}-${index}`;
   const { code, result } = await measureColdStartFixture({
     dist,
-    screenshot:
-      side === 'after' && index === sampleCount ? join(proof, 'cold-home.png') : undefined,
-    firstTap: side === 'after',
+    screenshot: warm && index === sampleCount ? join(proof, 'cold-home.png') : undefined,
+    firstTap: warm,
+    immediateTap: !warm,
   });
   await writeFile(join(proof, `${name}.json`), JSON.stringify({ code, ...result }, null, 2) + '\n');
   assert.ok(result.homeContentMs > 0, `${name}: ${result.outcome}`);
@@ -156,22 +157,59 @@ try {
   const homeComplete = afterSamples.every(
     (sample) => sample.homeComplete && sample.home === 'task-rows'
   );
-  const taps = afterSamples.map((sample) => sample.firstTap);
+  const warmSamples = [];
+  for (let index = 1; index <= sampleCount; index++) {
+    warmSamples.push(
+      await measureRun({ side: 'after', dist: currentDist, index, proof, warm: true })
+    );
+  }
   const median = (values) => [...values].sort((left, right) => left - right)[2];
-  const firstTap = {
-    ms: median(taps.map((tap) => tap.ms)),
-    kb: median(taps.map((tap) => tap.kb)),
+  const taps = warmSamples.map((sample) => sample.firstTap);
+  assert.ok(taps.every(({ files }) => files.every(({ path }) => !path.endsWith('.js'))));
+  const firstTap = { ms: median(taps.map(({ ms }) => ms)), kb: median(taps.map(({ kb }) => kb)) };
+  const prefetch = taps
+    .map(({ prefetch }) => ({
+      kb: prefetch.reduce((sum, file) => sum + file.bytes, 0) / 1000,
+      files: prefetch,
+    }))
+    .sort((left, right) => left.kb - right.kb)[2];
+  assert.ok(prefetch.files.every(({ path }) => !/\/session-detail-/.test(path)));
+  const immediate = (samples) => {
+    const taps = samples.map(({ immediateTap }) => immediateTap);
+    assert.ok(taps.every((tap) => tap.afterHomeMs < 250 && !tap.prefetchReadyAtClick));
+    const runs_ms = taps.map(({ ms }) => ms);
+    return { ms: median(runs_ms), runs_ms, kb: median(taps.map(({ kb }) => kb)) };
   };
+  const immediateTap = { baseline: immediate(baselineSamples), after: immediate(afterSamples) };
   await writeFile(
     join(proof, 'cold.json'),
-    JSON.stringify({ baseline, after, home_complete: homeComplete, first_tap: firstTap }, null, 2) +
-      '\n'
+    JSON.stringify(
+      {
+        baseline,
+        after,
+        home_complete: homeComplete,
+        first_tap: firstTap,
+        immediate_tap: immediateTap,
+        prefetch,
+      },
+      null,
+      2
+    ) + '\n'
   );
   await writeFile(
     join(proof, 'brotli.json'),
     JSON.stringify(await compareBrotli(currentDist, after.files_before_home), null, 2) + '\n'
   );
+  console.log('Immediate chat tap:', JSON.stringify(immediateTap));
+  assert.ok(
+    immediateTap.after.ms <= immediateTap.baseline.ms,
+    'Immediate chat tap is slower than release'
+  );
   await assertColdRpcRecovery({ dist: currentDist, log: join(proof, 'rpc-recovery.jsonl') });
+  await assertDeferredDownloadRecovery({
+    dist: currentDist,
+    log: join(proof, 'deferred-recovery.json'),
+  });
 } finally {
   await rm(checkout, { recursive: true, force: true });
 }

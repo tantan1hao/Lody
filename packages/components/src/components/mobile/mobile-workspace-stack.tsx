@@ -1,5 +1,5 @@
 import { loadChatLanding, loadSessionDetail } from '@/lib/workspace-deferred-modules';
-import { lazy, Suspense, useRef, useState, useTransition } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useTransition } from 'react';
 import { useAtomValue } from 'jotai';
 import { useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { SessionId } from '@lody/shared';
@@ -15,6 +15,43 @@ import { mobileWorkspaceBaseContextAtom, type MobileWorkspaceBaseContext } from 
 import { isNativeAppShell } from '@/lib/native-platform';
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
+
+const retryViewKey = 'lody:deferred-mobile-view';
+
+function recoverMobileView(): MobileHomeViewSelection | undefined {
+  try {
+    const saved = sessionStorage.getItem(retryViewKey);
+    sessionStorage.removeItem(retryViewKey);
+    if (!saved) return;
+    const { path, selection } = JSON.parse(saved);
+    if (
+      path === location.pathname &&
+      ['inbox', 'chat', 'projects', 'tasks'].includes(selection?.tab)
+    ) {
+      return selection;
+    }
+  } catch {
+    // Invalid or unavailable storage leaves the usual route selection in place.
+  }
+}
+
+function rememberMobileRetryView(selection: MobileHomeViewSelection) {
+  const path = location.pathname;
+  globalThis.__lodyDeferredBeforeReload = () => {
+    if (location.pathname !== path) return;
+    try {
+      sessionStorage.setItem(
+        retryViewKey,
+        JSON.stringify({
+          path,
+          selection: { ...selection, command: '' },
+        })
+      );
+    } catch {
+      // The active route is still preserved by the reload.
+    }
+  };
+}
 
 const CHAT_ROUTE_ID = '/$workspaceName/_auth/chat';
 const SESSION_ROUTE_ID = '/$workspaceName/_auth/sessions/$sessionId';
@@ -98,9 +135,13 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
   // Live chat search when on `/chat`; undefined on a session route.
   const liveChatSearch = useSearch({ from: CHAT_ROUTE_ID, shouldThrow: false });
   const base = liveChatSearch ?? rememberedBase;
-  const selfHostedWeb =
-    Boolean(useSelfHostedConfig()) && !isElectronRenderer() && !nativeShell;
-  const [openedView, setOpenedView] = useState<MobileHomeViewSelection>();
+  const selfHostedWeb = Boolean(useSelfHostedConfig()) && !isElectronRenderer() && !nativeShell;
+  const [openedView, setOpenedView] = useState<MobileHomeViewSelection | undefined>(
+    recoverMobileView
+  );
+  useEffect(() => {
+    if (openedView && selfHostedWeb) rememberMobileRetryView(openedView);
+  }, [openedView, selfHostedWeb]);
   const [pendingTab, setPendingTab] = useState<MobileHomeViewSelection['tab']>();
   const [isPending, startTransition] = useTransition();
   const showOverview =
@@ -150,8 +191,10 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
       {showOverview ? (
         <MobileWorkspaceOverview
           workspaceSlug={workspaceName}
+          sessionOpen={open}
           pendingTab={isPending ? pendingTab : undefined}
           onOpenTab={(selection) => {
+            rememberMobileRetryView(selection);
             setPendingTab(selection.tab);
             startTransition(() => setOpenedView(selection));
           }}
