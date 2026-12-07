@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useLocation, useRouter } from '@tanstack/react-router';
+import { useElementScrollRestoration, useLocation, useRouter } from '@tanstack/react-router';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   Archive,
@@ -20,8 +20,15 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { usePreloadSessionDetailForTasks } from '@/components/sessions/session-detail-preload';
 import { useTranslation } from 'react-i18next';
-import { getMachineRoomId, type MachineId, type WfCardMeta, type WfHoldInfo, type WfStepItem } from '@lody/shared';
+import {
+  getMachineRoomId,
+  type MachineId,
+  type WfCardMeta,
+  type WfHoldInfo,
+  type WfStepItem,
+} from '@lody/shared';
 import { currentWorkspaceSlugAtom, setMobileDrawerOpenAtom } from '@/atoms';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
 import { machineMetaCacheAtom } from '@/atoms/doc-meta';
@@ -54,7 +61,12 @@ import {
 import { JiangongBoardSummary } from './board-summary';
 import { BrainLane, BrainLaneContent, BrainTaskCard } from './brain-lane';
 import { useBrainTaskDetails } from './brain-task-detail';
-import { brainLaneCounts, brainLedgerStaleDays, brainTaskIsArchived, pickBrainTasks } from './brain-tasks';
+import {
+  brainLaneCounts,
+  brainLedgerStaleDays,
+  brainTaskIsArchived,
+  pickBrainTasks,
+} from './brain-tasks';
 import { BoardFreshness, BoardSyncingText, boardSyncingAtom } from './board-freshness';
 import { pruneArchived, useBoardArchive } from './board-archive';
 import { hasRecentWfOutput, isShelvedFailure } from './wf-card-activity';
@@ -78,7 +90,12 @@ import { mobileJiangongStatus } from '../mobile/mobile-patch-1202';
 const ALL_PROJECTS = '__all__';
 const PROJECT_ACTIVITY_SECONDS = 7 * 86400;
 
-function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], nowSec: number, archived?: ReadonlySet<string>) {
+function useBoardProjects(
+  projectGroups: ProjectGroup[],
+  holds: WfHoldInfo[],
+  nowSec: number,
+  archived?: ReadonlySet<string>
+) {
   const { t } = useTranslation();
   const shelvedLabel = t('jiangong.shelved', 'Shelved');
   const [selectedProject, setSelectedProject] = useState(ALL_PROJECTS);
@@ -87,10 +104,12 @@ function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], no
   const allGroups = useMemo(() => {
     const holdByProject = new Map(holds.map((hold) => [hold.project.trim().toLowerCase(), hold]));
     const have = new Set(projectGroups.map((group) => group.project.toLowerCase()));
-    const extra = DEFAULT_PROJECTS.filter((project) => !have.has(project.toLowerCase())).map((project) => ({
-      project,
-      cards: [],
-    }));
+    const extra = DEFAULT_PROJECTS.filter((project) => !have.has(project.toLowerCase())).map(
+      (project) => ({
+        project,
+        cards: [],
+      })
+    );
 
     function withOutputStatus(card: CardItem): CardItem {
       const children = card.children.map(withOutputStatus);
@@ -109,12 +128,15 @@ function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], no
     return [...projectGroups, ...extra]
       .map((group) => {
         const cards = group.cards.map(withOutputStatus);
-        const flat = flattenCards(cards).filter((card) => !card.main.wf.stub && !archived?.has(card.card));
+        const flat = flattenCards(cards).filter(
+          (card) => !card.main.wf.stub && !archived?.has(card.card)
+        );
         const running = flat.filter((card) => card.running).length;
         const latest = flat.reduce((time, card) => Math.max(time, card.updatedAt), 0);
         const hold = holdByProject.get(group.project.toLowerCase());
         const inactive = latest < nowSec - PROJECT_ACTIVITY_SECONDS;
-        const active = running > 0 || flat.some((card) => card.tone === 'wait' || card.tone === 'run');
+        const active =
+          running > 0 || flat.some((card) => card.tone === 'wait' || card.tone === 'run');
         const rank = hold ? 4 : flat.length === 0 ? 3 : active ? 0 : inactive ? 2 : 1;
         return { ...group, cards, flat, running, latest, hold, rank };
       })
@@ -128,9 +150,10 @@ function useBoardProjects(projectGroups: ProjectGroup[], holds: WfHoldInfo[], no
       .map((group) => ({
         ...group,
         showHistory: group.rank > 0,
-        collapsed: all && (group.hold || (group.rank >= 2 && group.cards.length > 0))
-          ? !expandedProjects.has(group.project)
-          : undefined,
+        collapsed:
+          all && (group.hold || (group.rank >= 2 && group.cards.length > 0))
+            ? !expandedProjects.has(group.project)
+            : undefined,
       }));
   }, [allGroups, expandedProjects, selectedProject]);
 
@@ -160,7 +183,9 @@ function ProjectTabs({
   const tabClass = (project: string) =>
     cn(
       'flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[13px] transition-colors',
-      selected === project ? 'bg-selection font-medium text-foreground' : 'hover:bg-hover hover:text-foreground'
+      selected === project
+        ? 'bg-selection font-medium text-foreground'
+        : 'hover:bg-hover hover:text-foreground'
     );
   return (
     <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -183,9 +208,13 @@ function ProjectTabs({
             onClick={() => onSelect(group.project)}
           >
             <span>{group.project}</span>
-            {group.hold ? <span className="text-[11px] opacity-65">{t('jiangong.pausedShort', '停')}</span> : null}
+            {group.hold ? (
+              <span className="text-[11px] opacity-65">{t('jiangong.pausedShort', '停')}</span>
+            ) : null}
             {look || group.running ? (
-              <span className={cn('text-[11px] tabular-nums', look ? RED_TEXT : 'opacity-75')}>{look || group.running}</span>
+              <span className={cn('text-[11px] tabular-nums', look ? RED_TEXT : 'opacity-75')}>
+                {look || group.running}
+              </span>
             ) : null}
           </button>
         );
@@ -369,10 +398,11 @@ function sessionDoingText(s: CardItem['main'], c: CardItem): string {
     return c.running ? `正在并行处理「${name}」` : `分块「${name}」已结束`;
   }
   if (isWriterRole(role)) return c.running ? '正在读仓库并写施工指令' : '已写好施工指令';
-  if (role.startsWith('验收')) return c.running ? '正在独立验收本轮改动' : (wfOf(c).label || '验收已完成');
+  if (role.startsWith('验收'))
+    return c.running ? '正在独立验收本轮改动' : wfOf(c).label || '验收已完成';
   const title = (wfOf(c).title || wfOf(c).goal || '').trim();
   if (title) return c.running ? `正在推进：${title}` : title;
-  return c.running ? '正在执行任务' : (wfOf(c).label || '已结束');
+  return c.running ? '正在执行任务' : wfOf(c).label || '已结束';
 }
 
 function fmtDur(sec: number | undefined): string {
@@ -427,24 +457,40 @@ function needsYouCards(
   nowSec: number
 ) {
   const rows = groups.flatMap((group) =>
-    flattenCards(group.cards).filter((item) => !item.main.wf.stub).map((item) => ({
-      id: item.card,
-      of: item.main.wf.of || item.main.wf.from,
-      item,
-      group,
-    }))
+    flattenCards(group.cards)
+      .filter((item) => !item.main.wf.stub)
+      .map((item) => ({
+        id: item.card,
+        of: item.main.wf.of || item.main.wf.from,
+        item,
+        group,
+      }))
   );
   return latestWfCards(rows, (row) => row.item.updatedAt).filter(({ group, item }) => {
     const { status, label, autoFix, unverified } = item.main.wf;
     const activity = Math.max(item.updatedAt, item.main.wf.lastOutputAt ?? 0);
-    if (archived.has(item.card) || group.hold || item.running ||
-      isShelvedFailure(item.main.wf, activity, nowSec)) return false;
+    if (
+      archived.has(item.card) ||
+      group.hold ||
+      item.running ||
+      isShelvedFailure(item.main.wf, activity, nowSec)
+    )
+      return false;
     if ((status === 'needs_input' || status === 'waiting') && item.tone === 'wait') return true;
-    if (item.updatedAt < nowSec - 86400 || item.tone !== 'bad' || unverified || autoFix === 'done') {
+    if (
+      item.updatedAt < nowSec - 86400 ||
+      item.tone !== 'bad' ||
+      unverified ||
+      autoFix === 'done'
+    ) {
       return false;
     }
-    return status === 'fail' || status === 'failed' || status === 'review_fail' ||
-      (status === 'pass' && label === '验收没过');
+    return (
+      status === 'fail' ||
+      status === 'failed' ||
+      status === 'review_fail' ||
+      (status === 'pass' && label === '验收没过')
+    );
   });
 }
 
@@ -460,7 +506,9 @@ function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCa
       ? '结果没送到 cc'
       : item.main.wf.status === 'running' && !item.running
         ? raw
-        : raw.includes('排队') ? '排队' : mobileJiangongStatus(item.tone),
+        : raw.includes('排队')
+          ? '排队'
+          : mobileJiangongStatus(item.tone),
     tone: item.tone,
     updatedAt: item.updatedAt > 0 ? item.updatedAt : undefined,
     sessionId: item.sessionIds.find((id) => !id.startsWith('wf-card-')) ?? null,
@@ -470,7 +518,12 @@ function toMobileJiangongCard(project: string, item: CardItem): MobileJiangongCa
 function cardBadge(c: CardItem): { label: string; isRed: boolean; isRun: boolean; isOk: boolean } {
   const w = wfOf(c);
   if (c.running) {
-    return { label: w.rounds && w.rounds > 1 ? `在跑·R${w.rounds}` : '在跑', isRed: false, isRun: true, isOk: false };
+    return {
+      label: w.rounds && w.rounds > 1 ? `在跑·R${w.rounds}` : '在跑',
+      isRed: false,
+      isRun: true,
+      isOk: false,
+    };
   }
   if (w.cbFail) return { label: '结果没送到', isRed: true, isRun: false, isOk: false };
   if (w.unverified) return { label: '没验全', isRed: true, isRun: false, isOk: false };
@@ -498,7 +551,9 @@ function isReviewCard(c: CardItem): boolean {
   return w.kind === '验收' || w.kind === 'review' || c.rel === '验收';
 }
 
-function reviewSummaryPill(reviews: CardItem[]): { text: string; isRun: boolean; isOk: boolean; isRed: boolean } | null {
+function reviewSummaryPill(
+  reviews: CardItem[]
+): { text: string; isRun: boolean; isOk: boolean; isRed: boolean } | null {
   if (reviews.length === 0) return null;
   const running = reviews.find((r) => r.running);
   const countSuffix = reviews.length > 1 ? `×${reviews.length}` : '';
@@ -530,7 +585,11 @@ function pickTrackTitle(iterations: CardItem[]): string {
   const latestTitle = (wfOf(latest).title || wfOf(latest).goal || latest.card).trim();
   if (iterations.length <= 1) return latestTitle;
   const firstTitle = (wfOf(first).title || wfOf(first).goal || first.card).trim();
-  if (/^(补上验收|接替|换通道|修掉剩余)/.test(latestTitle) && firstTitle && firstTitle !== latestTitle) {
+  if (
+    /^(补上验收|接替|换通道|修掉剩余)/.test(latestTitle) &&
+    firstTitle &&
+    firstTitle !== latestTitle
+  ) {
     return firstTitle;
   }
   return latestTitle;
@@ -609,7 +668,9 @@ function dayLabelOf(key: string, nowSec: number): { label: string; isToday: bool
 function BreathingDot({ size = 'md', className }: { size?: 'sm' | 'md'; className?: string }) {
   const cls = size === 'sm' ? 'h-1.5 w-1.5' : 'h-2 w-2';
   return (
-    <span className={cn('relative inline-flex shrink-0 items-center justify-center', cls, className)}>
+    <span
+      className={cn('relative inline-flex shrink-0 items-center justify-center', cls, className)}
+    >
       <span className={cn('relative inline-flex rounded-full bg-status-running', cls)} />
     </span>
   );
@@ -668,11 +729,13 @@ function layoutDAG(
 
     const cardTs = (c: CardItem) => wfOf(c).startedAt || c.updatedAt;
     const recentCutoff = nowSec - PROJECT_ACTIVITY_SECONDS;
-    const allCards = entry.showHistory ? rawAll : rawAll.filter((c) => {
-      const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
-      if (wfOf(c).status === 'running' || c.tone === 'wait' || isCur) return true;
-      return c.updatedAt >= recentCutoff && !/-(1112|1113|1114|1115|1116)-/.test(c.card);
-    });
+    const allCards = entry.showHistory
+      ? rawAll
+      : rawAll.filter((c) => {
+          const isCur = Boolean(currentSessionId && c.sessionIds.includes(currentSessionId));
+          if (wfOf(c).status === 'running' || c.tone === 'wait' || isCur) return true;
+          return c.updatedAt >= recentCutoff && !/-(1112|1113|1114|1115|1116)-/.test(c.card);
+        });
     const allById = new Map<string, CardItem>(allCards.map((c) => [c.card, c]));
     if (allCards.length === 0) continue;
 
@@ -728,13 +791,23 @@ function layoutDAG(
         }
       }
     }
-    const normGoal = (c: CardItem) => (wfOf(c).goal || wfOf(c).title || '').replace(/\s+/g, '').slice(0, 18);
+    const normGoal = (c: CardItem) =>
+      (wfOf(c).goal || wfOf(c).title || '').replace(/\s+/g, '').slice(0, 18);
     for (const c of nonReview) {
       if (deadRemoved.has(c.card)) continue;
-      if (!c.running && c.tone !== 'ok' && (rawChildren.get(c.card)?.length ?? 0) === 0 && !c.parent) {
+      if (
+        !c.running &&
+        c.tone !== 'ok' &&
+        (rawChildren.get(c.card)?.length ?? 0) === 0 &&
+        !c.parent
+      ) {
         const g = normGoal(c);
         const survivor = nonReview.find(
-          (o) => o.card !== c.card && !deadRemoved.has(o.card) && normGoal(o) === g && (o.running || o.tone === 'ok')
+          (o) =>
+            o.card !== c.card &&
+            !deadRemoved.has(o.card) &&
+            normGoal(o) === g &&
+            (o.running || o.tone === 'ok')
         );
         if (survivor) {
           deadRemoved.add(c.card);
@@ -875,7 +948,10 @@ function layoutDAG(
               if (otherId === tid) continue;
               const otherMembers = trackMembers.get(otherId)!;
               const otherEnd = cardTs(otherMembers[otherMembers.length - 1]!);
-              if (otherEnd <= endTs && otherMembers.some((om) => (wfOf(om).goal || '').includes(kw))) {
+              if (
+                otherEnd <= endTs &&
+                otherMembers.some((om) => (wfOf(om).goal || '').includes(kw))
+              ) {
                 addTrackEdge(otherId, tid, '合入', true);
               }
             }
@@ -901,7 +977,18 @@ function layoutDAG(
     }
 
     // 补全漏填 from 的显式续查/第二轮/前两轮卡片（如 agentCPM 查 bug 线的第二轮细审与前两轮复核，绝不混入 Mint 工具包线）
-    const SUBJECT_TOKENS = ['kernel', 'crate', 'review', '审查', 'Mint', 'minihub', '危机', '隔日', '口气', '陪伴'];
+    const SUBJECT_TOKENS = [
+      'kernel',
+      'crate',
+      'review',
+      '审查',
+      'Mint',
+      'minihub',
+      '危机',
+      '隔日',
+      '口气',
+      '陪伴',
+    ];
     const sortedTracksByTime = [...trackIds].sort(
       (a, b) => cardTs(trackMembers.get(a)![0]!) - cardTs(trackMembers.get(b)![0]!)
     );
@@ -1043,10 +1130,18 @@ function layoutDAG(
         const ids = byDepth.get(d)!;
         maxColsInTask = Math.max(maxColsInTask, ids.length);
         ids.sort((a, b) => {
-          const pa = (inEdges.get(a) ?? []).map((e) => xById.get(e.fromId)).filter((v): v is number => v !== undefined);
-          const pb = (inEdges.get(b) ?? []).map((e) => xById.get(e.fromId)).filter((v): v is number => v !== undefined);
-          const xa = pa.length ? pa.reduce((s, v) => s + v, 0) / pa.length : Number.MAX_SAFE_INTEGER;
-          const xb = pb.length ? pb.reduce((s, v) => s + v, 0) / pb.length : Number.MAX_SAFE_INTEGER;
+          const pa = (inEdges.get(a) ?? [])
+            .map((e) => xById.get(e.fromId))
+            .filter((v): v is number => v !== undefined);
+          const pb = (inEdges.get(b) ?? [])
+            .map((e) => xById.get(e.fromId))
+            .filter((v): v is number => v !== undefined);
+          const xa = pa.length
+            ? pa.reduce((s, v) => s + v, 0) / pa.length
+            : Number.MAX_SAFE_INTEGER;
+          const xb = pb.length
+            ? pb.reduce((s, v) => s + v, 0) / pb.length
+            : Number.MAX_SAFE_INTEGER;
           if (Math.abs(xa - xb) > 1) return xa - xb;
           return cardTs(trackMembers.get(a)![0]!) - cardTs(trackMembers.get(b)![0]!);
         });
@@ -1097,7 +1192,8 @@ function layoutDAG(
           stepMaxH = Math.max(stepMaxH, h);
         });
 
-        const taskW = TASK_PAD * 2 + STEP_RAIL_W + maxColsInTask * NODE_W + (maxColsInTask - 1) * COL_GAP;
+        const taskW =
+          TASK_PAD * 2 + STEP_RAIL_W + maxColsInTask * NODE_W + (maxColsInTask - 1) * COL_GAP;
         stepBands.push({
           key: `${entry.project}:task-${tIdx}:step-${sIdx}`,
           stepNum: sIdx + 1,
@@ -1115,7 +1211,8 @@ function layoutDAG(
         innerY += Math.max(stepMaxH, 48) + STEP_GAP;
       });
 
-      const taskW = TASK_PAD * 2 + STEP_RAIL_W + maxColsInTask * NODE_W + (maxColsInTask - 1) * COL_GAP;
+      const taskW =
+        TASK_PAD * 2 + STEP_RAIL_W + maxColsInTask * NODE_W + (maxColsInTask - 1) * COL_GAP;
       const taskH = innerY - STEP_GAP + TASK_PAD - tasksStartY;
       // 修正本大任务内所有 stepBand 的宽度为统一的 taskW - TASK_PAD * 2
       for (let i = stepBands.length - sortedDepths.length; i < stepBands.length; i++) {
@@ -1129,7 +1226,8 @@ function layoutDAG(
       const tipCard = trackById.get(tipIds[0]!)!;
       const rootTitle = (wfOf(rootCard).title || wfOf(rootCard).goal || rootCard.card).trim();
       const tipTitle = (wfOf(tipCard).title || wfOf(tipCard).goal || tipCard.card).trim();
-      const taskTitle = sortedDepths.length > 1 && rootTitle !== tipTitle ? `${rootTitle}` : tipTitle;
+      const taskTitle =
+        sortedDepths.length > 1 && rootTitle !== tipTitle ? `${rootTitle}` : tipTitle;
 
       const taskNum = stableTaskNum.get(comp) ?? tIdx + 1;
       taskBoxes.push({
@@ -1200,13 +1298,17 @@ function layoutDAG(
 function useSendCommand() {
   const runtime = useAtomValue(activeWorkspaceRuntimeAtom);
   const machines = useAtomValue(machineMetaCacheAtom);
-  const [pending, setPending] = useState<Record<string, { label: string; toastId: string | number }>>({});
+  const [pending, setPending] = useState<
+    Record<string, { label: string; toastId: string | number }>
+  >({});
   useEffect(() => {
     if (Object.keys(pending).length === 0) return;
     const metas = Object.values(machines) as unknown as Array<Record<string, unknown>>;
     const done: string[] = [];
     for (const [id, p] of Object.entries(pending)) {
-      const raw = metas.map((m) => m[`wfCmdDone:${id}`]).find((v) => typeof v === 'string') as string | undefined;
+      const raw = metas.map((m) => m[`wfCmdDone:${id}`]).find((v) => typeof v === 'string') as
+        | string
+        | undefined;
       if (!raw) continue;
       let res: { ok?: boolean; msg?: string } = {};
       try {
@@ -1214,7 +1316,8 @@ function useSendCommand() {
       } catch {
         res = { ok: false, msg: raw };
       }
-      if (res.ok) toast.success(`${p.label}：${res.msg || '已执行'}`, { id: p.toastId, duration: 6000 });
+      if (res.ok)
+        toast.success(`${p.label}：${res.msg || '已执行'}`, { id: p.toastId, duration: 6000 });
       else toast.error(`${p.label}：${res.msg || '没成功'}`, { id: p.toastId, duration: 10000 });
       done.push(id);
     }
@@ -1227,7 +1330,11 @@ function useSendCommand() {
     }
   }, [machines, pending]);
   return useCallback(
-    async (machineId: string | undefined, label: string, cmd: { action: Action; card?: string; text?: string }) => {
+    async (
+      machineId: string | undefined,
+      label: string,
+      cmd: { action: Action; card?: string; text?: string }
+    ) => {
       if (!runtime) {
         toast.error('Lody 还没连上');
         return;
@@ -1293,8 +1400,14 @@ function SayBox({
         placeholder={placeholder}
         className="h-8 min-w-0 flex-1 rounded-xl border border-border/75 bg-background px-3 text-[12px] outline-none transition-colors focus:border-primary/50"
       />
-      <Button size="sm" className="h-8 gap-1 rounded-xl px-3 text-xs" disabled={!text.trim() || sending} onClick={send}>
-        <Send className="h-3.5 w-3.5" />{sendLabel ?? '发'}
+      <Button
+        size="sm"
+        className="h-8 gap-1 rounded-xl px-3 text-xs"
+        disabled={!text.trim() || sending}
+        onClick={send}
+      >
+        <Send className="h-3.5 w-3.5" />
+        {sendLabel ?? '发'}
       </Button>
     </div>
   );
@@ -1381,11 +1494,18 @@ function NodeInspector({
             <span>·</span>
             <span>{stageName(w)}</span>
             <span>·</span>
-            <span className={cn('font-semibold', badge.isRed ? RED_TEXT : badge.isRun ? 'text-status-running ' : 'text-foreground')}>
+            <span
+              className={cn(
+                'font-semibold',
+                badge.isRed ? RED_TEXT : badge.isRun ? 'text-status-running ' : 'text-foreground'
+              )}
+            >
               {badge.label}
             </span>
           </div>
-          <h3 className="mt-1 text-[14px] font-semibold leading-snug text-foreground">{w.title || w.goal || card.card}</h3>
+          <h3 className="mt-1 text-[14px] font-semibold leading-snug text-foreground">
+            {w.title || w.goal || card.card}
+          </h3>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {onSendToMainBrain ? (
@@ -1413,13 +1533,26 @@ function NodeInspector({
       {/* 主体滚动区 */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3 text-[12px]">
         {/* 暗红核心结论 */}
-        {red ? <div className={cn('rounded-md border border-status-fail/25 bg-status-fail/[0.04] px-2.5 py-2 text-[12.5px] font-semibold leading-snug', RED_TEXT)}>{red}</div> : null}
+        {red ? (
+          <div
+            className={cn(
+              'rounded-md border border-status-fail/25 bg-status-fail/[0.04] px-2.5 py-2 text-[12.5px] font-semibold leading-snug',
+              RED_TEXT
+            )}
+          >
+            {red}
+          </div>
+        ) : null}
 
         {/* 一键控制 */}
         {!w.stub ? (
           <div className="flex flex-wrap items-center gap-1.5">
             {sessions[0] ? (
-              <Button size="sm" className="h-7 gap-1 rounded-lg px-2.5 text-xs" onClick={() => onOpen(sessions[0].session.id)}>
+              <Button
+                size="sm"
+                className="h-7 gap-1 rounded-lg px-2.5 text-xs"
+                onClick={() => onOpen(sessions[0].session.id)}
+              >
                 <MessageSquare className="h-3 w-3" />
                 打开主会话
               </Button>
@@ -1431,23 +1564,40 @@ function NodeInspector({
                   size="sm"
                   className="h-7 gap-1 rounded-lg px-2.5 text-xs"
                   onClick={() => {
-                    if (window.confirm(`停下${label}？`)) void send(mid, `停 ${label}`, { action: 'stop', card: card.card });
+                    if (window.confirm(`停下${label}？`))
+                      void send(mid, `停 ${label}`, { action: 'stop', card: card.card });
                   }}
                 >
                   <Square className="h-3 w-3" />停
                 </Button>
-                <Button variant="outline" size="sm" className="h-7 rounded-lg px-2.5 text-xs" onClick={() => setSaying((v) => !v)}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 rounded-lg px-2.5 text-xs"
+                  onClick={() => setSaying((v) => !v)}
+                >
                   改方向
                 </Button>
               </>
             ) : (
               <>
-                <Button variant="outline" size="sm" className="h-7 rounded-lg px-2.5 text-xs" onClick={() => setSaying((v) => !v)}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 rounded-lg px-2.5 text-xs"
+                  onClick={() => setSaying((v) => !v)}
+                >
                   续跑
                 </Button>
                 {canArchive(card.card) ? (
-                  <Button variant="ghost" size="sm" className="h-7 gap-1 rounded-lg px-2 text-xs text-muted-foreground" onClick={() => archiveOne(card)}>
-                    <Archive className="h-3 w-3" />{t('jiangong.archiveCard', '归档')}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 gap-1 rounded-lg px-2 text-xs text-muted-foreground"
+                    onClick={() => archiveOne(card)}
+                  >
+                    <Archive className="h-3 w-3" />
+                    {t('jiangong.archiveCard', '归档')}
                   </Button>
                 ) : null}
               </>
@@ -1482,31 +1632,46 @@ function NodeInspector({
           </div>
           <div className="rounded-xl border border-border/40 bg-muted/35 px-3 py-2.5">
             <div className="text-[11px] text-muted-foreground">模型</div>
-            <div className="mt-0.5 truncate font-semibold text-foreground" title={w.modelId || w.model}>
+            <div
+              className="mt-0.5 truncate font-semibold text-foreground"
+              title={w.modelId || w.model}
+            >
               {[w.harness, w.model].filter(Boolean).join(' ') || '—'}
             </div>
           </div>
           <div className="rounded-xl border border-border/40 bg-muted/35 px-3 py-2.5">
             <div className="text-[11px] text-muted-foreground">Token 成本</div>
             <div className="mt-0.5 truncate font-semibold tabular-nums text-foreground">
-              {w.inputTokens ? `${fmtTok(w.inputTokens)}入 / ${fmtTok(w.outputTokens)}出` : w.usage || '—'}
+              {w.inputTokens
+                ? `${fmtTok(w.inputTokens)}入 / ${fmtTok(w.outputTokens)}出`
+                : w.usage || '—'}
             </div>
-            {cacheRate !== null ? <div className="text-[11px] text-muted-foreground">缓存 {cacheRate}%</div> : null}
+            {cacheRate !== null ? (
+              <div className="text-[11px] text-muted-foreground">缓存 {cacheRate}%</div>
+            ) : null}
           </div>
           <div className="rounded-xl border border-border/40 bg-muted/35 px-3 py-2.5">
             <div className="text-[11px] text-muted-foreground">卡号 / 提交</div>
-            <div className="mt-0.5 truncate font-mono text-[11px] font-semibold text-foreground">{card.card}</div>
-            {w.head ? <div className="font-mono text-[11px] text-muted-foreground">{w.head}</div> : null}
+            <div className="mt-0.5 truncate font-mono text-[11px] font-semibold text-foreground">
+              {card.card}
+            </div>
+            {w.head ? (
+              <div className="font-mono text-[11px] text-muted-foreground">{w.head}</div>
+            ) : null}
           </div>
         </div>
 
         {/* 具体会话列表 */}
         <div>
-          <div className="mb-1.5 text-[11px] font-semibold text-muted-foreground">具体会话（点击直达）</div>
+          <div className="mb-1.5 text-[11px] font-semibold text-muted-foreground">
+            具体会话（点击直达）
+          </div>
           {sessions.length > 0 ? (
             <div className="space-y-2">
               {sessions.map((s) => {
-                const doneWriter = Boolean(s.wf.writerDone || (isWriterRole(s.wf.role) && sessions.length > 1));
+                const doneWriter = Boolean(
+                  s.wf.writerDone || (isWriterRole(s.wf.role) && sessions.length > 1)
+                );
                 return (
                   <div
                     key={s.session.id}
@@ -1522,8 +1687,12 @@ function NodeInspector({
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                           <span>{roleShort(s.wf.role)}</span>
-                          {s.wf.model || s.wf.harness ? <span>· {s.wf.model || s.wf.harness}</span> : null}
-                          {s.wf.sessionAt ? <span className="tabular-nums">· {hm(s.wf.sessionAt, now)}</span> : null}
+                          {s.wf.model || s.wf.harness ? (
+                            <span>· {s.wf.model || s.wf.harness}</span>
+                          ) : null}
+                          {s.wf.sessionAt ? (
+                            <span className="tabular-nums">· {hm(s.wf.sessionAt, now)}</span>
+                          ) : null}
                         </div>
                       </div>
                       <button
@@ -1541,7 +1710,9 @@ function NodeInspector({
             </div>
           ) : w.cardSteps?.length ? (
             <div className="rounded-xl border border-border/50 bg-background/85 px-3 py-2">
-              <div className="text-[11px] font-semibold text-foreground">{w.harness || '执行器'} 轮次记录</div>
+              <div className="text-[11px] font-semibold text-foreground">
+                {w.harness || '执行器'} 轮次记录
+              </div>
               <StepList steps={w.cardSteps} now={now} />
             </div>
           ) : (
@@ -1563,24 +1734,41 @@ function NodeInspector({
                 const rMain = rSessions[0];
                 const rDoing = rMain ? sessionDoingText(rMain, rv) : wfOf(rv).label || rb.label;
                 return (
-                  <div key={rv.card} className="rounded-xl border border-border/50 bg-background/85 px-3 py-2">
+                  <div
+                    key={rv.card}
+                    className="rounded-xl border border-border/50 bg-background/85 px-3 py-2"
+                  >
                     <div className="flex items-start gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-[11px]">
                           <span
                             className={cn(
                               'font-semibold',
-                              rb.isRed ? RED_TEXT : rb.isRun ? 'text-status-running ' : rb.isOk ? 'text-status-pass ' : 'text-foreground'
+                              rb.isRed
+                                ? RED_TEXT
+                                : rb.isRun
+                                  ? 'text-status-running '
+                                  : rb.isOk
+                                    ? 'text-status-pass '
+                                    : 'text-foreground'
                             )}
                           >
                             {rb.label}
                           </span>
-                          <span className="font-mono text-[11px] text-muted-foreground">{rv.card}</span>
-                          <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">{hm(rv.updatedAt, now)}</span>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {rv.card}
+                          </span>
+                          <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">
+                            {hm(rv.updatedAt, now)}
+                          </span>
                         </div>
-                        <div className="mt-0.5 text-[12px] leading-snug text-foreground/90">{rDoing}</div>
+                        <div className="mt-0.5 text-[12px] leading-snug text-foreground/90">
+                          {rDoing}
+                        </div>
                         {rRed && rRed !== rDoing ? (
-                          <div className={cn('mt-0.5 text-[11px] leading-snug', RED_TEXT)}>{rRed}</div>
+                          <div className={cn('mt-0.5 text-[11px] leading-snug', RED_TEXT)}>
+                            {rRed}
+                          </div>
                         ) : null}
                       </div>
                       {canArchive(rv.card) ? (
@@ -1616,18 +1804,29 @@ function NodeInspector({
                 const rb = cardBadge(rt);
                 const rRed = cardCritical(rt, nowSec);
                 return (
-                  <div key={rt.card} className="rounded-xl border border-border/45 bg-muted/30 px-3 py-2 text-[11px]">
+                  <div
+                    key={rt.card}
+                    className="rounded-xl border border-border/45 bg-muted/30 px-3 py-2 text-[11px]"
+                  >
                     <div className="flex items-center gap-1.5">
                       <span className="font-medium text-muted-foreground">{rb.label}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground/80">{rt.card}</span>
-                      <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">{hm(rt.updatedAt, now)}</span>
+                      <span className="font-mono text-[11px] text-muted-foreground/80">
+                        {rt.card}
+                      </span>
+                      <span className="ml-auto tabular-nums text-[11px] text-muted-foreground">
+                        {hm(rt.updatedAt, now)}
+                      </span>
                       {canArchive(rt.card) ? (
                         <Button variant="ghost" size="sm" onClick={() => archiveOne(rt)}>
                           {t('jiangong.archiveCard', '归档')}
                         </Button>
                       ) : null}
                     </div>
-                    {rRed ? <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{rRed}</div> : null}
+                    {rRed ? (
+                      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                        {rRed}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -1642,7 +1841,11 @@ function NodeInspector({
               <span className="font-semibold text-muted-foreground">验收场景</span>
               {sc ? (
                 <span className="tabular-nums text-muted-foreground">
-                  过{sc.pass} · <span className={sc.fail ? cn('font-semibold', RED_TEXT) : undefined}>挂{sc.fail}</span> · 未验{sc.unverified}
+                  过{sc.pass} ·{' '}
+                  <span className={sc.fail ? cn('font-semibold', RED_TEXT) : undefined}>
+                    挂{sc.fail}
+                  </span>{' '}
+                  · 未验{sc.unverified}
                 </span>
               ) : null}
             </div>
@@ -1650,12 +1853,24 @@ function NodeInspector({
               {scenarios.map((it, i) => {
                 const bad = it.result === '没过' || it.result === 'fail';
                 return (
-                  <div key={i} className={cn('px-2.5 py-1.5 text-[11.5px]', bad && 'bg-status-fail/[0.04]')}>
+                  <div
+                    key={i}
+                    className={cn('px-2.5 py-1.5 text-[11.5px]', bad && 'bg-status-fail/[0.04]')}
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-foreground">{it.name}</span>
-                      <span className={cn('shrink-0 font-semibold', bad ? RED_TEXT : 'text-muted-foreground')}>{it.result}</span>
+                      <span
+                        className={cn(
+                          'shrink-0 font-semibold',
+                          bad ? RED_TEXT : 'text-muted-foreground'
+                        )}
+                      >
+                        {it.result}
+                      </span>
                     </div>
-                    {it.actual ? <div className="mt-0.5 text-[11px] text-muted-foreground">{it.actual}</div> : null}
+                    {it.actual ? (
+                      <div className="mt-0.5 text-[11px] text-muted-foreground">{it.actual}</div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -1670,7 +1885,9 @@ function NodeInspector({
             {w.goal}
           </div>
         ) : null}
-        {w.detail && w.detail !== red ? <div className="text-[12px] text-muted-foreground">{w.detail}</div> : null}
+        {w.detail && w.detail !== red ? (
+          <div className="text-[12px] text-muted-foreground">{w.detail}</div>
+        ) : null}
       </div>
     </aside>
   );
@@ -1706,7 +1923,9 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
   );
 
   const currentProject = currentSessionId
-    ? allGroups.find((group) => group.flat.some((card) => card.sessionIds.includes(currentSessionId)))?.project
+    ? allGroups.find((group) =>
+        group.flat.some((card) => card.sessionIds.includes(currentSessionId))
+      )?.project
     : undefined;
   useEffect(() => {
     if (currentProject) setSelectedProject(currentProject);
@@ -1721,11 +1940,16 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
     }
     for (const n of layout.nodes) {
       const tb = layout.taskBoxes.find(
-        (b) => b.project === n.project && n.x >= b.x && n.x < b.x + b.w && n.y >= b.y && n.y < b.y + b.h
+        (b) =>
+          b.project === n.project && n.x >= b.x && n.x < b.x + b.w && n.y >= b.y && n.y < b.y + b.h
       );
       if (!tb) continue;
       const sb = layout.stepBands.find(
-        (s) => s.key.startsWith(`${n.project}:`) && Math.abs(s.y - n.y) < 8 && n.x >= s.x && n.x < s.x + s.w
+        (s) =>
+          s.key.startsWith(`${n.project}:`) &&
+          Math.abs(s.y - n.y) < 8 &&
+          n.x >= s.x &&
+          n.x < s.x + s.w
       );
       const stepNum = sb?.stepNum ?? 1;
       const map = byTask.get(tb.id)!;
@@ -1744,7 +1968,9 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
       <div ref={listContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3">
         <BrainLane variant="panel" />
         {layout.pmNodes.length === 0 ? (
-          <div className="py-10 text-center text-[12px] text-muted-foreground">暂无在跑或需处理的任务</div>
+          <div className="py-10 text-center text-[12px] text-muted-foreground">
+            暂无在跑或需处理的任务
+          </div>
         ) : null}
 
         {layout.pmNodes.map((pm) => {
@@ -1753,16 +1979,20 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
           const isNodeCur = (n: GraphNode) =>
             Boolean(
               currentSessionId &&
-                (n.card.sessionIds.includes(currentSessionId) ||
-                  n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
-                  n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId)))
+              (n.card.sessionIds.includes(currentSessionId) ||
+                n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
+                n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId)))
             );
           const tasks = layout.taskBoxes
             .filter((tb) => tb.project === pm.project)
             .sort((a, b) => {
               if (!currentSessionId) return 0;
-              const aCur = [...(grouped.get(a.id)?.values() ?? [])].some((ns) => ns.some(isNodeCur));
-              const bCur = [...(grouped.get(b.id)?.values() ?? [])].some((ns) => ns.some(isNodeCur));
+              const aCur = [...(grouped.get(a.id)?.values() ?? [])].some((ns) =>
+                ns.some(isNodeCur)
+              );
+              const bCur = [...(grouped.get(b.id)?.values() ?? [])].some((ns) =>
+                ns.some(isNodeCur)
+              );
               return (bCur ? 1 : 0) - (aCur ? 1 : 0);
             });
           return (
@@ -1781,14 +2011,18 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                   <span className="text-[13px] font-semibold text-foreground">{pm.project}</span>
                 </div>
                 <div className="flex items-center gap-2 text-[11px] tabular-nums">
-                  {held ? <span className={RED_TEXT}>{t('jiangong.pausedShort', '停')}</span> : null}
+                  {held ? (
+                    <span className={RED_TEXT}>{t('jiangong.pausedShort', '停')}</span>
+                  ) : null}
                   {pm.runCount > 0 ? (
                     <span className={cn('inline-flex items-center gap-1 font-semibold', RUN_TEXT)}>
                       <BreathingDot size="sm" />
                       {pm.runCount} 在跑
                     </span>
                   ) : null}
-                  {pm.lookCount > 0 ? <span className={cn('font-semibold', RED_TEXT)}>{pm.lookCount} 需看</span> : null}
+                  {pm.lookCount > 0 ? (
+                    <span className={cn('font-semibold', RED_TEXT)}>{pm.lookCount} 需看</span>
+                  ) : null}
                 </div>
               </Header>
 
@@ -1806,14 +2040,14 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                 });
                 const taskHasCurrent = Boolean(
                   currentSessionId &&
-                    [...stepsMap.values()].some((nodes) =>
-                      nodes.some(
-                        (n) =>
-                          n.card.sessionIds.includes(currentSessionId) ||
-                          n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
-                          n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId))
-                      )
+                  [...stepsMap.values()].some((nodes) =>
+                    nodes.some(
+                      (n) =>
+                        n.card.sessionIds.includes(currentSessionId) ||
+                        n.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
+                        n.reviews.some((rv) => rv.sessionIds.includes(currentSessionId))
                     )
+                  )
                 );
                 return (
                   <div
@@ -1853,10 +2087,15 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                       >
                         任务 {tb.taskNum}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground" title={tb.title}>
+                      <span
+                        className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground"
+                        title={tb.title}
+                      >
                         {tb.title}
                       </span>
-                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{tb.stepCount} 步</span>
+                      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                        {tb.stepCount} 步
+                      </span>
                     </div>
 
                     {/* 步骤纵向推进：第 1 步 → 第 K 步 */}
@@ -1881,9 +2120,13 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                 const rvPill = reviewSummaryPill(node.reviews);
                                 const isCurrent = Boolean(
                                   currentSessionId &&
-                                    (c.sessionIds.includes(currentSessionId) ||
-                                      node.iterations.some((it) => it.sessionIds.includes(currentSessionId)) ||
-                                      node.reviews.some((rv) => rv.sessionIds.includes(currentSessionId)))
+                                  (c.sessionIds.includes(currentSessionId) ||
+                                    node.iterations.some((it) =>
+                                      it.sessionIds.includes(currentSessionId)
+                                    ) ||
+                                    node.reviews.some((rv) =>
+                                      rv.sessionIds.includes(currentSessionId)
+                                    ))
                                 );
                                 const isExpanded =
                                   expandedNodeId === node.id ||
@@ -1906,7 +2149,11 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                       );
                                     }}
                                     onDragEnd={clearWfCardDrag}
-                                    onClick={() => setExpandedNodeId((prev) => (prev === node.id ? null : node.id))}
+                                    onClick={() =>
+                                      setExpandedNodeId((prev) =>
+                                        prev === node.id ? null : node.id
+                                      )
+                                    }
                                     className={cn(
                                       'relative cursor-pointer overflow-hidden rounded-xl border px-3 py-2 transition-colors hover:border-border',
                                       isCurrent
@@ -1919,10 +2166,18 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                     )}
                                   >
                                     {isCurrent ? (
-                                      <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden />
+                                      <span
+                                        className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75"
+                                        aria-hidden
+                                      />
                                     ) : null}
                                     {/* 第一行：状态指示 + 标题 + 迭代轮次 + 验收胶囊 */}
-                                    <div className={cn('flex items-center gap-1.5', isCurrent && 'pl-1.5')}>
+                                    <div
+                                      className={cn(
+                                        'flex items-center gap-1.5',
+                                        isCurrent && 'pl-1.5'
+                                      )}
+                                    >
                                       {badge.isRun || rvPill?.isRun ? (
                                         <BreathingDot size="sm" />
                                       ) : (
@@ -1960,9 +2215,15 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                             rvPill.isRun
                                               ? cn('bg-[#2E628E]/10 dark:bg-[#7EB5DF]/15', RUN_TEXT)
                                               : rvPill.isRed && !node.isHistorical
-                                                ? cn('bg-[#9E3530]/10 dark:bg-[#E8847E]/15', RED_TEXT)
+                                                ? cn(
+                                                    'bg-[#9E3530]/10 dark:bg-[#E8847E]/15',
+                                                    RED_TEXT
+                                                  )
                                                 : rvPill.isOk
-                                                  ? cn('bg-[#2F6F55]/10 dark:bg-[#7AC4A4]/15', OK_TEXT)
+                                                  ? cn(
+                                                      'bg-[#2F6F55]/10 dark:bg-[#7AC4A4]/15',
+                                                      OK_TEXT
+                                                    )
                                                   : 'bg-muted text-muted-foreground'
                                           )}
                                         >
@@ -2000,9 +2261,20 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
 
                                     {/* 点击或正在跑时展开：具体会话按钮 + 内嵌独立验收 */}
                                     {isExpanded ? (
-                                      <div className={cn('mt-2 space-y-1.5 border-t border-border/45 pt-2', isCurrent && 'pl-1.5')} onClick={(e) => e.stopPropagation()}>
+                                      <div
+                                        className={cn(
+                                          'mt-2 space-y-1.5 border-t border-border/45 pt-2',
+                                          isCurrent && 'pl-1.5'
+                                        )}
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
                                         {red ? (
-                                          <div className={cn('line-clamp-2 rounded-lg bg-[#9E3530]/[0.06] px-2 py-1 text-[11px] font-medium dark:bg-[#E8847E]/[0.08]', RED_TEXT)}>
+                                          <div
+                                            className={cn(
+                                              'line-clamp-2 rounded-lg bg-[#9E3530]/[0.06] px-2 py-1 text-[11px] font-medium dark:bg-[#E8847E]/[0.08]',
+                                              RED_TEXT
+                                            )}
+                                          >
                                             {red}
                                           </div>
                                         ) : null}
@@ -2021,8 +2293,15 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                                   : 'bg-muted/45 text-foreground/90 hover:bg-muted/85 hover:text-foreground'
                                               )}
                                             >
-                                              <MessageSquare className={cn('mt-[2px] h-3 w-3 shrink-0', activeSess ? 'text-primary' : 'opacity-60')} />
-                                              <span className="min-w-0 flex-1 line-clamp-2 break-words leading-snug">{doing}</span>
+                                              <MessageSquare
+                                                className={cn(
+                                                  'mt-[2px] h-3 w-3 shrink-0',
+                                                  activeSess ? 'text-primary' : 'opacity-60'
+                                                )}
+                                              />
+                                              <span className="min-w-0 flex-1 line-clamp-2 break-words leading-snug">
+                                                {doing}
+                                              </span>
                                               {activeSess ? (
                                                 <span className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
                                                   当前
@@ -2034,8 +2313,13 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                         {node.reviews.slice(0, 3).map((rv) => {
                                           const rb = cardBadge(rv);
                                           const rvMain = faceSessionsOf(rv)[0];
-                                          const rvText = rvMain ? sessionDoingText(rvMain, rv) : wfOf(rv).label || rb.label;
-                                          const activeRv = Boolean(currentSessionId && rv.sessionIds.includes(currentSessionId));
+                                          const rvText = rvMain
+                                            ? sessionDoingText(rvMain, rv)
+                                            : wfOf(rv).label || rb.label;
+                                          const activeRv = Boolean(
+                                            currentSessionId &&
+                                            rv.sessionIds.includes(currentSessionId)
+                                          );
                                           return (
                                             <button
                                               key={rv.card}
@@ -2050,7 +2334,9 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                                 );
                                               }}
                                               onDragEnd={clearWfCardDrag}
-                                              onClick={() => rvMain && openSession(rvMain.session.id)}
+                                              onClick={() =>
+                                                rvMain && openSession(rvMain.session.id)
+                                              }
                                               className={cn(
                                                 'flex w-full items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] transition-colors',
                                                 activeRv
@@ -2059,7 +2345,9 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
                                               )}
                                             >
                                               <span className="shrink-0 font-semibold">[验]</span>
-                                              <span className="min-w-0 flex-1 line-clamp-2 break-words leading-snug">{rvText}</span>
+                                              <span className="min-w-0 flex-1 line-clamp-2 break-words leading-snug">
+                                                {rvText}
+                                              </span>
                                               {activeRv ? (
                                                 <span className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
                                                   当前
@@ -2091,9 +2379,28 @@ export function JiangongSidebarPanel({ currentSessionId }: { currentSessionId?: 
 
 export function JiangongView() {
   const syncing = useAtomValue(boardSyncingAtom);
-  const { projectGroups, hiddenGroups, holds, openSession } = useJiangong();
+  const { projectGroups, hiddenGroups, holds, openSession, sessions } = useJiangong();
   const { t } = useTranslation();
-  const location = useLocation({ select: (l) => ({ search: l.search, href: l.href }) });
+  const location = useLocation();
+  const router = useRouter();
+  const sidebarDetail = location.state.brainTaskDetailFromSidebar;
+  const requestedDetail = useMemo(
+    () =>
+      typeof sidebarDetail === 'string'
+        ? { taskId: sidebarDetail, close: () => router.history.back() }
+        : undefined,
+    [router, sidebarDetail]
+  );
+  const overviewScroll = useElementScrollRestoration({ id: 'jiangong-overview' });
+  const restoreOverviewScroll = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element && overviewScroll) {
+        element.scrollLeft = overviewScroll.scrollX;
+        element.scrollTop = overviewScroll.scrollY;
+      }
+    },
+    [overviewScroll]
+  );
   const workspaceSlug = useAtomValue(currentWorkspaceSlugAtom);
   const isStandaloneWindow = isStandaloneJiangongSearch(location.search, location.href);
   const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
@@ -2120,7 +2427,8 @@ export function JiangongView() {
   );
   const [isLeftSidebarCollapsed, setLeftSidebarCollapsed] = useAtom(sidebarCollapsedAtom);
   const isElectronFullscreen = useElectronFullscreen();
-  const hasMacOSTitlebarInset = !isNativeAppShell() && isMacOSElectronRenderer() && !isElectronFullscreen;
+  const hasMacOSTitlebarInset =
+    !isNativeAppShell() && isMacOSElectronRenderer() && !isElectronFullscreen;
   const send = useSendCommand();
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [restoreCount, setRestoreCount] = useState(0);
@@ -2146,10 +2454,16 @@ export function JiangongView() {
   } | null>(null);
   const suppressBgClickRef = useRef(false);
 
-  const clampZoom = useCallback((z: number) => Math.max(0.25, Math.min(2, Math.round(z * 100) / 100)), []);
-  const stepZoom = useCallback((delta: number) => {
-    setZoom((z) => clampZoom(Math.round((z + delta) * 10) / 10));
-  }, [clampZoom]);
+  const clampZoom = useCallback(
+    (z: number) => Math.max(0.25, Math.min(2, Math.round(z * 100) / 100)),
+    []
+  );
+  const stepZoom = useCallback(
+    (delta: number) => {
+      setZoom((z) => clampZoom(Math.round((z + delta) * 10) / 10));
+    },
+    [clampZoom]
+  );
 
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -2161,14 +2475,30 @@ export function JiangongView() {
   const machines = useAtomValue(machineMetaCacheAtom);
 
   const archive = useBoardArchive(projectGroups, nowSec, hiddenGroups);
-  const { allGroups, visibleGroups, selectedProject, setSelectedProject } =
-    useBoardProjects(projectGroups, holds, nowSec, archive.archived);
+  const { allGroups, visibleGroups, selectedProject, setSelectedProject } = useBoardProjects(
+    projectGroups,
+    holds,
+    nowSec,
+    archive.archived
+  );
   const showOverview = selectedProject === ALL_PROJECTS && !needsYouOnly;
   const brain = useMemo(() => pickBrainTasks(Object.values(machines)), [machines]);
   const staleDays = brainLedgerStaleDays(brain, now.getTime());
   const laneCounts = brainLaneCounts(brain, now.getTime());
-  const archivedBrainTasks = brain?.tasks.filter((task) => brainTaskIsArchived(task, now.getTime())) ?? [];
-  const details = useBrainTaskDetails(brain, brain?.machineId ? machines[getMachineRoomId(brain.machineId as MachineId)] : undefined, now);
+  const archivedBrainTasks =
+    brain?.tasks.filter((task) => brainTaskIsArchived(task, now.getTime())) ?? [];
+  const hasOwnerSession = useCallback(
+    (id: string) => sessions.some((session) => session.id === id),
+    [sessions]
+  );
+  usePreloadSessionDetailForTasks(brain?.tasks ?? [], hasOwnerSession);
+  const details = useBrainTaskDetails(
+    brain,
+    brain?.machineId ? machines[getMachineRoomId(brain.machineId as MachineId)] : undefined,
+    now,
+    { hasSession: hasOwnerSession, open: openSession },
+    requestedDetail
+  );
   const focusRunning = (location.search as { glance?: string }).glance === 'run' && showOverview;
   const brainLane = brain ? (
     <BrainLaneContent
@@ -2176,8 +2506,9 @@ export function JiangongView() {
       data={brain}
       now={now}
       variant="board"
-      onOpen={details.open}
-      focusRunning={focusRunning}
+      onOpen={details.visit}
+      opensSession={details.hasOwnerSession}
+      focusRunning={focusRunning && !overviewScroll}
     />
   ) : null;
   const archivedCount = archive.archivedRows.length + archivedBrainTasks.length;
@@ -2282,7 +2613,8 @@ export function JiangongView() {
   const onCanvasMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
-    if (target.closest('[data-dag-node="true"]') || target.closest('button, input, textarea, a')) return;
+    if (target.closest('[data-dag-node="true"]') || target.closest('button, input, textarea, a'))
+      return;
     const el = canvasRef.current;
     if (!el) return;
     panStateRef.current = {
@@ -2350,14 +2682,16 @@ export function JiangongView() {
     return set;
   }, [hoveredId, selectedNodeId, layout.edges, boxMap]);
 
-  const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
+  const selectedNode = selectedNodeId ? (nodeMap.get(selectedNodeId) ?? null) : null;
 
   const fallbackMachine = useMemo(() => {
     for (const n of layout.nodes) {
       const m = machineOfCard(n.card);
       if (m) return m;
     }
-    const m = (Object.values(machines) as unknown as Array<{ id: string; wfBoard?: unknown }>).find((x) => x.wfBoard);
+    const m = (Object.values(machines) as unknown as Array<{ id: string; wfBoard?: unknown }>).find(
+      (x) => x.wfBoard
+    );
     return m?.id;
   }, [layout.nodes, machines]);
 
@@ -2373,13 +2707,16 @@ export function JiangongView() {
         if (changed > 0) {
           toast.success(
             changed === 1
-              ? t('jiangong.archivedOne', '已归档 {{title}}', { title: items[0].main.wf.title || items[0].card })
+              ? t('jiangong.archivedOne', '已归档 {{title}}', {
+                  title: items[0].main.wf.title || items[0].card,
+                })
               : t('jiangong.archivedMany', '已归档 {{count}} 张卡', { count: changed })
           );
         }
       } else {
         setRestoreCount((count) => count + 1);
-        if (selectedProject !== ALL_PROJECTS && restoredProject) setSelectedProject(restoredProject);
+        if (selectedProject !== ALL_PROJECTS && restoredProject)
+          setSelectedProject(restoredProject);
         setShowDone(true);
         if (changed > 0) {
           toast.success(
@@ -2402,7 +2739,10 @@ export function JiangongView() {
         size="sm"
         className="min-h-11 shrink-0 gap-1 whitespace-nowrap px-2 text-xs md:min-h-0"
         disabled={!cards.length}
-        title={t('jiangong.archiveFinishedHint', '把已结束的卡一键归档，减轻看板噪音；在「已归档」里能恢复')}
+        title={t(
+          'jiangong.archiveFinishedHint',
+          '把已结束的卡一键归档，减轻看板噪音；在「已归档」里能恢复'
+        )}
         onClick={() => void changeArchive(cards, true)}
       >
         <Archive className="h-3 w-3" />
@@ -2439,7 +2779,9 @@ export function JiangongView() {
     <>
       {archive.archivedRows.length ? (
         <MobileJiangongCardList
-          cards={archive.archivedRows.map(({ project, item }) => toMobileJiangongCard(project, item))}
+          cards={archive.archivedRows.map(({ project, item }) =>
+            toMobileJiangongCard(project, item)
+          )}
           nowMs={now.getTime()}
           onOpen={openSession}
           archiveAction={(card) => (
@@ -2458,15 +2800,22 @@ export function JiangongView() {
           )}
         />
       ) : null}
-      {archivedBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} compact />)}
+      {archivedBrainTasks.map((task) => (
+        <BrainTaskCard key={task.id} task={task} now={now} compact />
+      ))}
       {!archivedCount ? (
-        <p className="py-10 text-center text-sm text-muted-foreground">{t('jiangong.archiveEmpty', '暂无归档卡片')}</p>
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          {t('jiangong.archiveEmpty', '暂无归档卡片')}
+        </p>
       ) : null}
     </>
   );
   // 手机：顶部展开的一段
   const archivePanel = archiveOpen ? (
-    <section aria-label={t('jiangong.archiveTitle', '已归档')} className="max-h-[45vh] shrink-0 overflow-y-auto border-b px-3 py-2">
+    <section
+      aria-label={t('jiangong.archiveTitle', '已归档')}
+      className="max-h-[45vh] shrink-0 overflow-y-auto border-b px-3 py-2"
+    >
       {archiveList}
     </section>
   ) : null;
@@ -2514,9 +2863,7 @@ export function JiangongView() {
       status: item.main.wf.label || mobileJiangongStatus(item.tone),
     }));
   const needsYouBrainTasks =
-    selectedProject === ALL_PROJECTS && laneCounts
-      ? laneCounts.needsYou
-      : [];
+    selectedProject === ALL_PROJECTS && laneCounts ? laneCounts.needsYou : [];
   const needsYouCount =
     selectedProject === ALL_PROJECTS && laneCounts
       ? needsYouBrainTasks.length
@@ -2573,15 +2920,21 @@ export function JiangongView() {
 
   const needsYouList = needsYouOnly ? (
     <div className="mx-auto w-full max-w-3xl space-y-2">
-      {needsYouBrainTasks.map((task) => <BrainTaskCard key={task.id} task={task} now={now} />)}
+      {needsYouBrainTasks.map((task) => (
+        <BrainTaskCard key={task.id} task={task} now={now} />
+      ))}
       {selectedProject === ALL_PROJECTS && laneCounts ? null : (
-        <MobileJiangongCardList cards={selectedNeedsYouCards} onOpen={openSession} nowMs={now.getTime()} archiveAction={mobileArchiveAction} />
+        <MobileJiangongCardList
+          cards={selectedNeedsYouCards}
+          onOpen={openSession}
+          nowMs={now.getTime()}
+          archiveAction={mobileArchiveAction}
+        />
       )}
     </div>
   ) : null;
 
   const isMobile = useIsMobile();
-  const router = useRouter();
   const openMobileDrawer = useSetAtom(setMobileDrawerOpenAtom);
   const continuedFrom = new Set<string>();
   for (const group of visibleGroups) {
@@ -2641,7 +2994,11 @@ export function JiangongView() {
             <PanelLeft className="h-4 w-4" />
           </Button>
         ) : null}
-        {isMobile ? <Button variant="ghost" onClick={goBack}>{t('common.back', 'Back')}</Button> : null}
+        {isMobile ? (
+          <Button variant="ghost" onClick={goBack}>
+            {t('common.back', 'Back')}
+          </Button>
+        ) : null}
         <BoardSyncingText />
       </section>
     );
@@ -2649,53 +3006,86 @@ export function JiangongView() {
   if (showOverview) {
     return (
       <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background">
-        <header className={cn(
-          'flex min-h-12 shrink-0 items-center gap-2 border-b border-border/50 px-3',
-          hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
-        )}>
+        <header
+          className={cn(
+            'flex min-h-12 shrink-0 items-center gap-2 border-b border-border/50 px-3',
+            hasMacOSTitlebarInset && (isLeftSidebarCollapsed || isStandaloneWindow) && 'pl-20'
+          )}
+        >
           {isMobile ? (
             <>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-11 w-11 shrink-0 rounded-xl"
+                aria-label={t('sidebar.open', '打开侧栏')}
+                onClick={() => openMobileDrawer(true)}
+              >
+                <PanelLeft className="h-4 w-4" />
+              </Button>
+              <Button variant="ghost" className="min-h-11" onClick={goBack}>
+                {t('common.back', '返回')}
+              </Button>
+            </>
+          ) : !isStandaloneWindow && isLeftSidebarCollapsed ? (
             <Button
               variant="ghost"
               size="icon"
-              className="h-11 w-11 shrink-0 rounded-xl"
-              aria-label={t('sidebar.open', '打开侧栏')}
-              onClick={() => openMobileDrawer(true)}
+              onClick={() => setLeftSidebarCollapsed(false)}
+              aria-label={t('jiangong.openSidebar', '打开侧栏')}
             >
-              <PanelLeft className="h-4 w-4" />
-            </Button>
-            <Button variant="ghost" className="min-h-11" onClick={goBack}>{t('common.back', '返回')}</Button>
-            </>
-          ) : !isStandaloneWindow && isLeftSidebarCollapsed ? (
-            <Button variant="ghost" size="icon" onClick={() => setLeftSidebarCollapsed(false)} aria-label={t('jiangong.openSidebar', '打开侧栏')}>
               <PanelLeft className="size-4" />
             </Button>
           ) : null}
           <h1 className="mr-auto text-base font-semibold">{t('sidebar.jiangong', '监工')}</h1>
           {archiveControls}
           {!isMobile && !isStandaloneWindow ? (
-            <Button variant="ghost" size="icon" onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? '')} aria-label={t('jiangong.newWindow', '新窗口')}>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? '')}
+              aria-label={t('jiangong.newWindow', '新窗口')}
+            >
               <ExternalLink className="size-4" />
             </Button>
           ) : null}
         </header>
         {freshness}
         <div className="flex min-h-0 flex-1">
-          <div className="min-w-0 flex-1 overflow-y-auto">
+          <div
+            ref={restoreOverviewScroll}
+            data-scroll-restoration-id="jiangong-overview"
+            className="min-w-0 flex-1 overflow-y-auto"
+          >
             {isMobile ? archivePanel : null}
             <JiangongBoardSummary
               groups={allGroups.map((group) => ({
                 ...group,
-                hasCards: group.cards.length > 0 || hiddenGroups.some(
-                  (hidden) => hidden.project.toLowerCase() === group.project.toLowerCase() && hidden.cards.length > 0
-                ),
+                hasCards:
+                  group.cards.length > 0 ||
+                  hiddenGroups.some(
+                    (hidden) =>
+                      hidden.project.toLowerCase() === group.project.toLowerCase() &&
+                      hidden.cards.length > 0
+                  ),
               }))}
               attention={attention}
               counts={
-                laneCounts ? { attention: laneCounts.needsYou.length, running: laneCounts.running.length } : null
+                laneCounts
+                  ? { attention: laneCounts.needsYou.length, running: laneCounts.running.length }
+                  : null
               }
               freshLedger={staleDays && !focusRunning ? null : brainLane}
-              brainOwners={brain ? { tasks: brain.tasks, live: details.live, open: details.open } : undefined}
+              brainOwners={
+                brain
+                  ? {
+                      tasks: brain.tasks,
+                      live: details.live,
+                      open: details.visit,
+                      opensSession: details.hasOwnerSession,
+                    }
+                  : undefined
+              }
               now={now}
               onProject={setSelectedProject}
               onAttention={() => setNeedsYouOnly(true)}
@@ -2716,7 +3106,16 @@ export function JiangongView() {
         key={selectedProject}
         cards={needsYouOnly ? [] : mobileCards}
         beforeCards={!needsYouOnly && !staleDays ? brainLane : null}
-        afterCards={!needsYouOnly && staleDays ? <>{brainLane}{details.dialog}</> : details.dialog}
+        afterCards={
+          !needsYouOnly && staleDays ? (
+            <>
+              {brainLane}
+              {details.dialog}
+            </>
+          ) : (
+            details.dialog
+          )
+        }
         archiveControls={
           <>
             {freshness}
@@ -2736,7 +3135,9 @@ export function JiangongView() {
                 <Button variant="ghost" className="min-h-11" onClick={() => setMobileGraph(true)}>
                   {t('jiangong.summary.graph', '查看流程图')}
                 </Button>
-                {archive.visibleFinished(selectedProject).length ? archiveFinishedButton(selectedProject) : null}
+                {archive.visibleFinished(selectedProject).length
+                  ? archiveFinishedButton(selectedProject)
+                  : null}
               </div>
             ) : null}
             <div className="py-1">{needsYouSummary}</div>
@@ -2764,7 +3165,14 @@ export function JiangongView() {
       >
         <PanelLeft className="h-4 w-4" />
       </Button>
-      <Button variant="ghost" className="min-h-11" onClick={() => { setMobileGraph(false); setSelectedNodeId(null); }}>
+      <Button
+        variant="ghost"
+        className="min-h-11"
+        onClick={() => {
+          setMobileGraph(false);
+          setSelectedNodeId(null);
+        }}
+      >
         {t('jiangong.summary.backToCards', '返回卡片')}
       </Button>
       <span className="truncate text-sm font-medium">{selectedProject}</span>
@@ -2825,7 +3233,11 @@ export function JiangongView() {
                   showDone ? 'text-foreground' : 'text-muted-foreground'
                 )}
               >
-                {showDone ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                {showDone ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
                 已完成 ({doneCount})
               </button>
             ) : null}
@@ -2833,7 +3245,7 @@ export function JiangongView() {
             <span className="inline-flex items-center text-[12px] text-muted-foreground">
               <button
                 type="button"
-                onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? "")}
+                onClick={() => void openJiangongPanoramaWindow(workspaceSlug ?? '')}
                 className="inline-flex items-center gap-1 rounded-full border border-border/60 px-2.5 py-1 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted/60 hover:text-foreground"
                 title="在独立窗口打开监工全景图（不占主窗口侧栏，可与主脑并排对照）"
               >
@@ -2894,7 +3306,12 @@ export function JiangongView() {
 
       {/* 项目冻结提示条（仅冻结时出现一行） */}
       {activeHold ? (
-        <div className={cn('flex shrink-0 items-center gap-1.5 border-b border-border/45 bg-muted/30 px-4 py-1.5 text-[12px] font-medium', RED_TEXT)}>
+        <div
+          className={cn(
+            'flex shrink-0 items-center gap-1.5 border-b border-border/45 bg-muted/30 px-4 py-1.5 text-[12px] font-medium',
+            RED_TEXT
+          )}
+        >
           <PauseCircle className="h-3.5 w-3.5" />
           {activeHold.project} 已暂停（{activeHold.why || '停项目'}）
         </div>
@@ -2946,544 +3363,638 @@ export function JiangongView() {
                     transformOrigin: '0 0',
                   }}
                 >
-                {/* 左侧步骤标尺 + 横向步骤底带（从上到下：第 1 步 → 最新一步；同行左右并排 = 并行任务） */}
-                {layout.taskBoxes.map((tb) => (
-                  <div
-                    key={tb.id}
-                    style={{
-                      left: tb.x,
-                      top: tb.y,
-                      width: tb.w,
-                      height: tb.h,
-                    }}
-                    className={cn(
-                      'pointer-events-none absolute overflow-hidden rounded-card border border-border bg-card transition-colors',
-                      tb.hasRunning && 'border-l-2 border-l-status-running'
-                    )}
-                  >
+                  {/* 左侧步骤标尺 + 横向步骤底带（从上到下：第 1 步 → 最新一步；同行左右并排 = 并行任务） */}
+                  {layout.taskBoxes.map((tb) => (
                     <div
-                      style={{ height: TASK_HEADER_H }}
+                      key={tb.id}
+                      style={{
+                        left: tb.x,
+                        top: tb.y,
+                        width: tb.w,
+                        height: tb.h,
+                      }}
                       className={cn(
-                        'flex items-center gap-2 border-b border-border/60 px-3.5'
+                        'pointer-events-none absolute overflow-hidden rounded-card border border-border bg-card transition-colors',
+                        tb.hasRunning && 'border-l-2 border-l-status-running'
                       )}
                     >
-                      {tb.hasRunning ? <BreathingDot size="md" /> : null}
-                      <span
-                        className={cn(
-                          'shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground'
-                        )}
+                      <div
+                        style={{ height: TASK_HEADER_H }}
+                        className={cn('flex items-center gap-2 border-b border-border/60 px-3.5')}
                       >
-                        任务 {tb.taskNum}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={tb.title}>
-                        {tb.title}
-                      </span>
-                      {tb.hasRunning ? (
-                        <span className="shrink-0 text-[11px] text-status-running">
-                          在跑
-                        </span>
-                      ) : null}
-                      <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
-                        共 {tb.stepCount} 步
-                      </span>
-                    </div>
-                  </div>
-                ))}
-
-                {layout.stepBands.map((band) => (
-                  <div
-                    key={band.key}
-                    style={{
-                      left: band.x,
-                      top: band.y - 4,
-                      width: band.w,
-                      height: band.h + 8,
-                    }}
-                    className={cn(
-                      'pointer-events-none absolute rounded-lg border border-transparent',
-                      'border-t-border/35'
-                    )}
-                  >
-                    <div
-                      style={{ width: STEP_RAIL_W - 6 }}
-                      className="flex h-full flex-col justify-center px-1.5"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        {band.hasRunning ? <BreathingDot size="sm" /> : null}
+                        {tb.hasRunning ? <BreathingDot size="md" /> : null}
                         <span
                           className={cn(
-                            'rounded-full bg-muted px-1.5 py-px text-[10.5px] font-medium text-muted-foreground'
+                            'shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground'
                           )}
                         >
-                          第 {band.stepNum} 步
+                          任务 {tb.taskNum}
+                        </span>
+                        <span
+                          className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground"
+                          title={tb.title}
+                        >
+                          {tb.title}
+                        </span>
+                        {tb.hasRunning ? (
+                          <span className="shrink-0 text-[11px] text-status-running">在跑</span>
+                        ) : null}
+                        <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
+                          共 {tb.stepCount} 步
                         </span>
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-                        <span>{band.dateLabel}</span>
-                        {band.parallelCount > 1 ? (
-                          <span className="rounded bg-muted px-1 py-px text-[11px] font-medium text-foreground/75">
-                            {band.parallelCount} 并行
-                          </span>
-                        ) : null}
-                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
 
-                {/* SVG 向下因果连线层（从上一步卡片底部连到下一步卡片顶部） */}
-                <svg
-                  className="pointer-events-none absolute inset-0 overflow-visible"
-                  width={layout.width}
-                  height={layout.height}
-                  aria-hidden
-                >
-                  <defs>
-                    <marker id="wf-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
-                      <path d="M0,1 L7,4 L0,7 z" className="fill-muted-foreground/50" />
-                    </marker>
-                    <marker id="wf-arrow-red" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
-                      <path d="M0,1 L7,4 L0,7 z" className="fill-status-fail" />
-                    </marker>
-                  </defs>
-
-                  {layout.edges.map((e) => {
-                    const a = boxMap.get(e.fromId);
-                    const b = boxMap.get(e.toId);
-                    if (!a || !b) return null;
-                    const x1 = a.x + a.w / 2;
-                    const y1 = a.y + a.h;
-                    const x2 = b.x + b.w / 2;
-                    const y2 = b.y;
-                    const dy = Math.max(18, Math.abs(y2 - y1) * 0.45);
-                    const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
-                    const midX = (x1 + x2) / 2;
-                    const midY = (y1 + y2) / 2;
-                    const lit = !highlightedIds || (highlightedIds.has(e.fromId) && highlightedIds.has(e.toId));
-                    const lw = Math.max(36, e.label.length * 11 + 14);
-
-                    return (
-                      <g key={e.id} className={cn('transition-opacity', !lit && 'opacity-10')}>
-                        <path
-                          d={d}
-                          fill="none"
-                          strokeWidth={e.critical ? 1.8 : 1.3}
-                          strokeDasharray={e.dashed ? '4 3' : undefined}
-                          markerEnd={e.critical ? 'url(#wf-arrow-red)' : 'url(#wf-arrow)'}
-                          className={e.critical ? RED_STROKE : 'stroke-muted-foreground/30'}
-                        />
-                        {e.label && e.label !== '续做' ? (
-                          <g transform={`translate(${midX}, ${midY})`}>
-                            <rect
-                              x={-lw / 2}
-                              y={-9}
-                              width={lw}
-                              height={18}
-                              rx={6}
-                              className="fill-background stroke-border/65"
-                              strokeWidth={0.8}
-                            />
-                            <text
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              className="fill-muted-foreground text-[11px] font-medium"
-                            >
-                              {e.label}
-                            </text>
-                          </g>
-                        ) : null}
-                      </g>
-                    );
-                  })}
-                </svg>
-
-                {/* 每个项目顶部：项目横条 */}
-                {layout.pmNodes.map((pm) => {
-                  const held = allGroups.find((group) => group.project === pm.project)?.hold;
-                  return (
-                    <div key={pm.id} className="absolute flex items-center gap-1" style={{ left: pm.x, top: pm.y, width: pm.w, height: pm.h }}>
-                    <button
-                      type="button"
-                      data-dag-node="true"
-                      data-jg-project={pm.project}
-                      aria-expanded={pm.collapsed === undefined ? undefined : !pm.collapsed}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedProject(pm.project);
-                        setSelectedNodeId(null);
-                      }}
-                      title={pm.collapsed === undefined ? `点击聚焦「${pm.project}」` : undefined}
-                      className={cn(
-                        'flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
-                      )}
-                    >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-button text-muted-foreground">
-                        {pm.collapsed === undefined ? (
-                          <User className="h-3.5 w-3.5" />
-                        ) : pm.collapsed ? (
-                          <ChevronRight aria-hidden className="size-4" />
-                        ) : (
-                          <ChevronDown aria-hidden className="size-4" />
-                        )}
-                      </span>
-                      <span className="min-w-0 truncate text-[13px] font-medium text-foreground">{pm.project}</span>
-                      <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/80">
-                        {!pm.collapsed && pm.totalCount > 0 ? <span>{pm.totalCount} 条任务线</span> : null}
-                        {pm.runCount > 0 ? <span className="text-status-running">{pm.runCount} 在跑</span> : null}
-                        {(lookCounts.get(pm.project) ?? 0) > 0 ? (
-                          <span className={RED_TEXT}>{t('jiangong.needsYouCount', {
-                            defaultValue: `${lookCounts.get(pm.project)} 要你看`,
-                            count: lookCounts.get(pm.project),
-                          })}</span>
-                        ) : null}
-                        {held ? <span className={RED_TEXT}>已暂停</span> : null}
-                      </div>
-                    </button>
-                    {archive.visibleFinished(pm.project).length ? archiveFinishedButton(pm.project) : null}
-                    </div>
-                  );
-                })}
-
-                {/* DAG 任务节点层 */}
-                {layout.nodes.map((node) => {
-                  const c = node.card;
-                  const w = wfOf(c);
-                  const badge = cardBadge(c);
-                  const red = cardCritical(c, nowSec);
-                  const dur = fmtDur(cardDur(c, nowSec));
-                  const faceSessions = faceSessionsOf(c);
-                  const selected = selectedNodeId === node.id;
-                  const isHovered = hoveredId === node.id;
-                  const showFull = !node.compact || isHovered;
-                  const shownSessions = faceSessions.slice(0, isHovered ? 6 : 4);
-                  const hiddenCount = Math.max(0, faceSessions.length - shownSessions.length);
-                  const dimmed = highlightedIds && !highlightedIds.has(node.id);
-                  const parentNode = c.parent ? nodeMap.get(c.parent) : undefined;
-                  const curTitle = (node.trackTitle || w.title || w.goal || c.card).trim();
-                  const parentTitle = parentNode ? (parentNode.trackTitle || wfOf(parentNode.card).title || wfOf(parentNode.card).goal || parentNode.card.card).trim() : '';
-                  const sameAsParent = Boolean(parentTitle && curTitle === parentTitle);
-                  const displayTitle = showFull && w.goal && curTitle.endsWith('…') ? w.goal : curTitle;
-                  const rPill = reviewSummaryPill(node.reviews);
-                  const shownReviews = node.reviews.slice(0, isHovered ? 4 : 2);
-                  const isNodeRunning = c.running || node.reviews.some((r) => r.running);
-                  const mutedHist = node.isHistorical && !selected && !isHovered && !isNodeRunning;
-
-                  return (
+                  {layout.stepBands.map((band) => (
                     <div
-                      key={node.id}
-                      data-dag-node="true"
-                      data-wf-card-id={c.card}
-                      draggable
-                      onDragStart={(e) => {
-                        e.stopPropagation();
-                        setHoveredId(null);
-                        writeWfCardDragData(
-                          e.dataTransfer,
-                          buildWfCardDragPayload(c, node.project)
-                        );
-                      }}
-                      onDragEnd={clearWfCardDrag}
-                      onMouseEnter={() => setHoveredId(node.id)}
-                      onMouseLeave={() => setHoveredId((cur) => (cur === node.id ? null : cur))}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedNodeId((cur) => (cur === node.id ? null : node.id));
-                      }}
+                      key={band.key}
                       style={{
-                        left: node.x,
-                        top: node.y,
-                        width: node.w,
-                        height: node.h,
+                        left: band.x,
+                        top: band.y - 4,
+                        width: band.w,
+                        height: band.h + 8,
                       }}
-                      className={cn('absolute', isHovered ? 'z-30' : isNodeRunning || selected ? 'z-10' : 'z-0')}
-                    >
-                      {archiveCardButton(
-                        c,
-                        cn(
-                          'absolute right-1 top-1 z-10 h-7 bg-card px-2 text-xs focus-visible:opacity-100',
-                          !isHovered && 'pointer-events-none opacity-0'
-                        )
+                      className={cn(
+                        'pointer-events-none absolute rounded-lg border border-transparent',
+                        'border-t-border/35'
                       )}
-                      {/* 悬停触发面积严格等于真实面积（node.w × node.h）；展开浮层挂 pointer-events-none，鼠标一离开真实面积立刻收起，绝不扩大命中区挡住下方第 2 步 */}
+                    >
                       <div
-                        style={{
-                          width: isHovered ? Math.max(node.w, 336) : node.w,
-                          height: isHovered ? 'auto' : node.h,
-                          minHeight: node.h,
-                        }}
-                        className={cn(
-                          'flex cursor-pointer flex-col rounded-[10px] border bg-card transition-shadow',
-                          isHovered && node.compact ? 'pointer-events-none' : '',
-                          showFull ? 'px-3 py-2.5' : 'justify-center px-3 py-1.5',
-                          isHovered
-                            ? 'overflow-visible border-foreground/30 shadow-card'
-                            : 'overflow-hidden',
-                          isNodeRunning && !isHovered && 'border-border border-l-2 border-l-status-running',
-                          w.stub && !selected && !isHovered && 'border-dashed bg-muted/40 opacity-75',
-                          mutedHist && !w.stub && 'bg-background/80 opacity-80',
-                          selected && !isHovered
-                            ? 'border-foreground/45'
-                            : !isHovered && !isNodeRunning && 'border-border',
-                          red && !w.stub && !mutedHist && 'border-l-2 border-l-status-fail',
-                          dimmed && 'opacity-20'
-                        )}
+                        style={{ width: STEP_RAIL_W - 6 }}
+                        className="flex h-full flex-col justify-center px-1.5"
                       >
-                      {/* 顶行：状态点/呼吸灯 + 任务标题 + 耗时 */}
-                      <div className="flex items-start gap-2">
-                        {isNodeRunning ? (
-                          <BreathingDot size="md" className="mt-[4px]" />
-                        ) : (
+                        <div className="flex items-center gap-1.5">
+                          {band.hasRunning ? <BreathingDot size="sm" /> : null}
                           <span
                             className={cn(
-                              'mt-[5px] h-2 w-2 shrink-0 rounded-full',
-                              mutedHist
-                                ? badge.isOk
-                                  ? 'bg-status-pass/60 '
-                                  : 'bg-muted-foreground/45'
-                                : badge.isRed
-                                  ? 'bg-status-fail'
-                                  : badge.isOk
-                                    ? 'bg-status-pass '
-                                    : 'bg-muted-foreground/40'
-                            )}
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className={cn(
-                              'break-words text-[12px] font-medium leading-[1.3]',
-                              isHovered ? 'whitespace-normal' : showFull ? 'line-clamp-4' : 'line-clamp-2',
-                              mutedHist
-                                  ? 'text-foreground/70'
-                                  : !showFull
-                                    ? 'text-foreground/85'
-                                    : 'text-foreground'
+                              'rounded-full bg-muted px-1.5 py-px text-[10.5px] font-medium text-muted-foreground'
                             )}
                           >
-                            {sameAsParent ? (
-                              <span className={cn('mr-1 inline-block rounded px-1 py-px text-[9.5px] font-medium align-middle', !mutedHist && badge.isRed ? 'bg-status-fail/10 text-status-fail' : 'bg-muted text-muted-foreground')}>
-                                {c.rel ? `${c.rel}·` : ''}{badge.label}
-                              </span>
-                            ) : null}
-                            {displayTitle}
-                          </div>
+                            第 {band.stepNum} 步
+                          </span>
                         </div>
-                        <div className="ml-1 flex shrink-0 flex-col items-end gap-0.5 pt-[1px]">
-                          <div className="flex items-center gap-1">
-                            {c.running ? (
-                              <span className="text-[10px] leading-tight text-status-running">在跑</span>
-                            ) : w.status === 'running' ? (
-                              <span className="text-[10px] leading-tight text-muted-foreground">{badge.label}</span>
-                            ) : null}
-                            <span
-                              className={cn(
-                                'text-[10px] tabular-nums',
-                                'text-muted-foreground'
-                              )}
-                            >
-                              {dur || hm(c.updatedAt, now)}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                          <span>{band.dateLabel}</span>
+                          {band.parallelCount > 1 ? (
+                            <span className="rounded bg-muted px-1 py-px text-[11px] font-medium text-foreground/75">
+                              {band.parallelCount} 并行
                             </span>
-                            {!node.compact ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSendToMainBrain(c, node.project);
-                                }}
-                                title={`发给主脑（也可直接把 ${c.card} 拖到对话区或左上角「主脑」）`}
-                                aria-label={`发给主脑 ${c.card}`}
-                                className="rounded p-0.5 text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground"
-                              >
-                                <Brain className="h-3 w-3" />
-                              </button>
-                            ) : null}
-                          </div>
-                          <div className="flex items-center gap-1">
-                            {node.iterations.length > 1 ? (
-                              <span className="rounded-md bg-muted px-1.5 py-px text-[11px] font-medium leading-tight text-muted-foreground">
-                                迭代×{node.iterations.length}
-                              </span>
-                            ) : node.retries.length > 0 ? (
-                              <span className="rounded-md bg-muted px-1.5 py-px text-[11px] font-medium leading-tight text-muted-foreground">
-                                重试×{node.retries.length}
-                              </span>
-                            ) : null}
-                            {rPill ? (
-                              <span
-                                className={cn(
-                                  'rounded-md px-1.5 py-px text-[11px] font-medium leading-tight',
-                                  mutedHist
-                                    ? rPill.isOk
-                                      ? 'bg-status-pass/10 text-status-pass/75 '
-                                      : 'bg-muted text-muted-foreground'
-                                    : rPill.isRun
-                                      ? 'bg-status-running-bg text-status-running'
-                                      : rPill.isOk
-                                        ? 'bg-status-pass/10 text-status-pass '
-                                        : rPill.isRed
-                                          ? 'bg-status-fail/10 text-status-fail'
-                                          : 'bg-muted text-muted-foreground'
-                                )}
-                              >
-                                {rPill.text}
-                              </span>
-                            ) : null}
-                          </div>
+                          ) : null}
                         </div>
-                      </div>
-
-                      {showFull ? (
-                        <>
-                          {/* 陶土红关键卡点 */}
-                          {red ? (
-                            <div
-                              className={cn(
-                                'mt-1.5 break-words text-[11px] font-medium leading-[1.35]',
-                                isHovered ? 'whitespace-normal' : 'line-clamp-3',
-                                RED_TEXT
-                              )}
-                            >
-                              {red}
-                            </div>
-                          ) : null}
-
-                          {/* 会话「它在干嘛」直达列表 */}
-                          <div className="mt-2 flex flex-col gap-1.5 border-t border-border/45 pt-2" onClick={(e) => e.stopPropagation()}>
-                            {shownSessions.length > 0 ? (
-                              <>
-                                {shownSessions.map((s) => {
-                                  const doing = sessionDoingText(s, c);
-                                  const sessAt = s.wf.sessionAt;
-                                  const sessActive = c.running && (!sessAt || nowSec - sessAt < 300 || shownSessions.length === 1);
-                                  return (
-                                    <button
-                                      key={s.session.id}
-                                      type="button"
-                                      onClick={() => openSession(s.session.id)}
-                                      title="点击直达该会话"
-                                      className={cn(
-                                        'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-hover',
-                                        sessActive
-                                          ? 'bg-muted font-medium text-foreground'
-                                          : 'text-foreground/90'
-                                      )}
-                                    >
-                                      {sessActive ? (
-                                        <BreathingDot size="sm" className="mt-[4px]" />
-                                      ) : (
-                                        <span
-                                          className={cn(
-                                            'mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full',
-                                            badge.isRed
-                                              ? 'bg-status-fail'
-                                              : badge.isOk
-                                                ? 'bg-status-pass '
-                                                : 'bg-muted-foreground/50'
-                                          )}
-                                        />
-                                      )}
-                                      <span className={cn('min-w-0 flex-1 break-words leading-[1.35]', isHovered ? 'whitespace-normal' : 'line-clamp-3')}>{doing}</span>
-                                      <MessageSquare className="mt-[3px] h-2.5 w-2.5 shrink-0 opacity-45 group-hover:opacity-100" />
-                                    </button>
-                                  );
-                                })}
-                                {hiddenCount > 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedNodeId(node.id)}
-                                    className="px-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-                                  >
-                                    还有 {hiddenCount} 个会话，点此在右侧查看
-                                  </button>
-                                ) : null}
-                              </>
-                            ) : (
-                              <div className="px-1 py-0.5 text-[11px] text-muted-foreground">
-                                {w.stub ? '历史前置任务' : badge.label}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* 内嵌独立验收区：不再在画布上另起节点，直接放在对应实施卡里 */}
-                          {shownReviews.length > 0 ? (
-                            <div className="mt-2 flex flex-col gap-1.5 border-t border-dashed border-border/50 pt-2" onClick={(e) => e.stopPropagation()}>
-                              <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-                                <span>独立验收（{node.reviews.length} 轮）</span>
-                              </div>
-                              {shownReviews.map((rv) => {
-                                const rb = cardBadge(rv);
-                                const rvSessions = faceSessionsOf(rv);
-                                const rvMain = rvSessions[0];
-                                const rvText = rvMain
-                                  ? sessionDoingText(rvMain, rv)
-                                  : cardCritical(rv, nowSec) || wfOf(rv).label || rb.label;
-                                const canOpen = Boolean(rvMain);
-                                return (
-                                  <div key={rv.card} className="flex min-w-0 items-center">
-                                  <button
-                                    type="button"
-                                    draggable
-                                    data-wf-card-id={rv.card}
-                                    onDragStart={(e) => {
-                                      e.stopPropagation();
-                                      setHoveredId(null);
-                                      writeWfCardDragData(
-                                        e.dataTransfer,
-                                        buildWfCardDragPayload(rv, node.project)
-                                      );
-                                    }}
-                                    onDragEnd={clearWfCardDrag}
-                                    onClick={() => (rvMain ? openSession(rvMain.session.id) : setSelectedNodeId(node.id))}
-                                    title={canOpen ? '点击直达该验收会话' : '点击在右侧查看验收详情'}
-                                    className={cn(
-                                      'group flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-hover',
-                                      rb.isRun
-                                        ? 'bg-muted font-medium text-foreground'
-                                        : 'bg-muted/35 text-foreground/90'
-                                    )}
-                                  >
-                                    {rb.isRun ? (
-                                      <BreathingDot size="sm" className="mt-[3px]" />
-                                    ) : (
-                                      <span
-                                        className={cn(
-                                          'mt-[4px] h-1.5 w-1.5 shrink-0 rounded-full',
-                                          rb.isRed
-                                            ? 'bg-status-fail'
-                                            : rb.isOk
-                                              ? 'bg-status-pass '
-                                              : 'bg-muted-foreground/50'
-                                        )}
-                                      />
-                                    )}
-                                    <span className="min-w-0 flex-1 line-clamp-3 break-words leading-[1.35]">
-                                      {rvText}
-                                    </span>
-                                    {canOpen ? (
-                                      <MessageSquare className="mt-[2px] h-2.5 w-2.5 shrink-0 opacity-45 group-hover:opacity-100" />
-                                    ) : null}
-                                  </button>
-                                  {archiveCardButton(rv, 'pointer-events-auto h-7 shrink-0 px-2 text-xs')}
-                                  </div>
-                                );
-                              })}
-                              {node.reviews.length > shownReviews.length ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedNodeId(node.id)}
-                                  className="px-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-                                >
-                                  还有 {node.reviews.length - shownReviews.length} 轮验收，点此在右侧查看
-                                </button>
-                              ) : null}
-                            </div>
-                          ) : null}
-
-                        </>
-                      ) : null}
                       </div>
                     </div>
-                  );
-                })}
+                  ))}
+
+                  {/* SVG 向下因果连线层（从上一步卡片底部连到下一步卡片顶部） */}
+                  <svg
+                    className="pointer-events-none absolute inset-0 overflow-visible"
+                    width={layout.width}
+                    height={layout.height}
+                    aria-hidden
+                  >
+                    <defs>
+                      <marker
+                        id="wf-arrow"
+                        viewBox="0 0 8 8"
+                        refX="7"
+                        refY="4"
+                        markerWidth="5"
+                        markerHeight="5"
+                        orient="auto"
+                      >
+                        <path d="M0,1 L7,4 L0,7 z" className="fill-muted-foreground/50" />
+                      </marker>
+                      <marker
+                        id="wf-arrow-red"
+                        viewBox="0 0 8 8"
+                        refX="7"
+                        refY="4"
+                        markerWidth="5"
+                        markerHeight="5"
+                        orient="auto"
+                      >
+                        <path d="M0,1 L7,4 L0,7 z" className="fill-status-fail" />
+                      </marker>
+                    </defs>
+
+                    {layout.edges.map((e) => {
+                      const a = boxMap.get(e.fromId);
+                      const b = boxMap.get(e.toId);
+                      if (!a || !b) return null;
+                      const x1 = a.x + a.w / 2;
+                      const y1 = a.y + a.h;
+                      const x2 = b.x + b.w / 2;
+                      const y2 = b.y;
+                      const dy = Math.max(18, Math.abs(y2 - y1) * 0.45);
+                      const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+                      const midX = (x1 + x2) / 2;
+                      const midY = (y1 + y2) / 2;
+                      const lit =
+                        !highlightedIds ||
+                        (highlightedIds.has(e.fromId) && highlightedIds.has(e.toId));
+                      const lw = Math.max(36, e.label.length * 11 + 14);
+
+                      return (
+                        <g key={e.id} className={cn('transition-opacity', !lit && 'opacity-10')}>
+                          <path
+                            d={d}
+                            fill="none"
+                            strokeWidth={e.critical ? 1.8 : 1.3}
+                            strokeDasharray={e.dashed ? '4 3' : undefined}
+                            markerEnd={e.critical ? 'url(#wf-arrow-red)' : 'url(#wf-arrow)'}
+                            className={e.critical ? RED_STROKE : 'stroke-muted-foreground/30'}
+                          />
+                          {e.label && e.label !== '续做' ? (
+                            <g transform={`translate(${midX}, ${midY})`}>
+                              <rect
+                                x={-lw / 2}
+                                y={-9}
+                                width={lw}
+                                height={18}
+                                rx={6}
+                                className="fill-background stroke-border/65"
+                                strokeWidth={0.8}
+                              />
+                              <text
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                className="fill-muted-foreground text-[11px] font-medium"
+                              >
+                                {e.label}
+                              </text>
+                            </g>
+                          ) : null}
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  {/* 每个项目顶部：项目横条 */}
+                  {layout.pmNodes.map((pm) => {
+                    const held = allGroups.find((group) => group.project === pm.project)?.hold;
+                    return (
+                      <div
+                        key={pm.id}
+                        className="absolute flex items-center gap-1"
+                        style={{ left: pm.x, top: pm.y, width: pm.w, height: pm.h }}
+                      >
+                        <button
+                          type="button"
+                          data-dag-node="true"
+                          data-jg-project={pm.project}
+                          aria-expanded={pm.collapsed === undefined ? undefined : !pm.collapsed}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedProject(pm.project);
+                            setSelectedNodeId(null);
+                          }}
+                          title={
+                            pm.collapsed === undefined ? `点击聚焦「${pm.project}」` : undefined
+                          }
+                          className={cn(
+                            'flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-card border border-border bg-card px-3.5 transition-colors hover:border-foreground/25'
+                          )}
+                        >
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-button text-muted-foreground">
+                            {pm.collapsed === undefined ? (
+                              <User className="h-3.5 w-3.5" />
+                            ) : pm.collapsed ? (
+                              <ChevronRight aria-hidden className="size-4" />
+                            ) : (
+                              <ChevronDown aria-hidden className="size-4" />
+                            )}
+                          </span>
+                          <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+                            {pm.project}
+                          </span>
+                          <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/80">
+                            {!pm.collapsed && pm.totalCount > 0 ? (
+                              <span>{pm.totalCount} 条任务线</span>
+                            ) : null}
+                            {pm.runCount > 0 ? (
+                              <span className="text-status-running">{pm.runCount} 在跑</span>
+                            ) : null}
+                            {(lookCounts.get(pm.project) ?? 0) > 0 ? (
+                              <span className={RED_TEXT}>
+                                {t('jiangong.needsYouCount', {
+                                  defaultValue: `${lookCounts.get(pm.project)} 要你看`,
+                                  count: lookCounts.get(pm.project),
+                                })}
+                              </span>
+                            ) : null}
+                            {held ? <span className={RED_TEXT}>已暂停</span> : null}
+                          </div>
+                        </button>
+                        {archive.visibleFinished(pm.project).length
+                          ? archiveFinishedButton(pm.project)
+                          : null}
+                      </div>
+                    );
+                  })}
+
+                  {/* DAG 任务节点层 */}
+                  {layout.nodes.map((node) => {
+                    const c = node.card;
+                    const w = wfOf(c);
+                    const badge = cardBadge(c);
+                    const red = cardCritical(c, nowSec);
+                    const dur = fmtDur(cardDur(c, nowSec));
+                    const faceSessions = faceSessionsOf(c);
+                    const selected = selectedNodeId === node.id;
+                    const isHovered = hoveredId === node.id;
+                    const showFull = !node.compact || isHovered;
+                    const shownSessions = faceSessions.slice(0, isHovered ? 6 : 4);
+                    const hiddenCount = Math.max(0, faceSessions.length - shownSessions.length);
+                    const dimmed = highlightedIds && !highlightedIds.has(node.id);
+                    const parentNode = c.parent ? nodeMap.get(c.parent) : undefined;
+                    const curTitle = (node.trackTitle || w.title || w.goal || c.card).trim();
+                    const parentTitle = parentNode
+                      ? (
+                          parentNode.trackTitle ||
+                          wfOf(parentNode.card).title ||
+                          wfOf(parentNode.card).goal ||
+                          parentNode.card.card
+                        ).trim()
+                      : '';
+                    const sameAsParent = Boolean(parentTitle && curTitle === parentTitle);
+                    const displayTitle =
+                      showFull && w.goal && curTitle.endsWith('…') ? w.goal : curTitle;
+                    const rPill = reviewSummaryPill(node.reviews);
+                    const shownReviews = node.reviews.slice(0, isHovered ? 4 : 2);
+                    const isNodeRunning = c.running || node.reviews.some((r) => r.running);
+                    const mutedHist =
+                      node.isHistorical && !selected && !isHovered && !isNodeRunning;
+
+                    return (
+                      <div
+                        key={node.id}
+                        data-dag-node="true"
+                        data-wf-card-id={c.card}
+                        draggable
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          setHoveredId(null);
+                          writeWfCardDragData(
+                            e.dataTransfer,
+                            buildWfCardDragPayload(c, node.project)
+                          );
+                        }}
+                        onDragEnd={clearWfCardDrag}
+                        onMouseEnter={() => setHoveredId(node.id)}
+                        onMouseLeave={() => setHoveredId((cur) => (cur === node.id ? null : cur))}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedNodeId((cur) => (cur === node.id ? null : node.id));
+                        }}
+                        style={{
+                          left: node.x,
+                          top: node.y,
+                          width: node.w,
+                          height: node.h,
+                        }}
+                        className={cn(
+                          'absolute',
+                          isHovered ? 'z-30' : isNodeRunning || selected ? 'z-10' : 'z-0'
+                        )}
+                      >
+                        {archiveCardButton(
+                          c,
+                          cn(
+                            'absolute right-1 top-1 z-10 h-7 bg-card px-2 text-xs focus-visible:opacity-100',
+                            !isHovered && 'pointer-events-none opacity-0'
+                          )
+                        )}
+                        {/* 悬停触发面积严格等于真实面积（node.w × node.h）；展开浮层挂 pointer-events-none，鼠标一离开真实面积立刻收起，绝不扩大命中区挡住下方第 2 步 */}
+                        <div
+                          style={{
+                            width: isHovered ? Math.max(node.w, 336) : node.w,
+                            height: isHovered ? 'auto' : node.h,
+                            minHeight: node.h,
+                          }}
+                          className={cn(
+                            'flex cursor-pointer flex-col rounded-[10px] border bg-card transition-shadow',
+                            isHovered && node.compact ? 'pointer-events-none' : '',
+                            showFull ? 'px-3 py-2.5' : 'justify-center px-3 py-1.5',
+                            isHovered
+                              ? 'overflow-visible border-foreground/30 shadow-card'
+                              : 'overflow-hidden',
+                            isNodeRunning &&
+                              !isHovered &&
+                              'border-border border-l-2 border-l-status-running',
+                            w.stub &&
+                              !selected &&
+                              !isHovered &&
+                              'border-dashed bg-muted/40 opacity-75',
+                            mutedHist && !w.stub && 'bg-background/80 opacity-80',
+                            selected && !isHovered
+                              ? 'border-foreground/45'
+                              : !isHovered && !isNodeRunning && 'border-border',
+                            red && !w.stub && !mutedHist && 'border-l-2 border-l-status-fail',
+                            dimmed && 'opacity-20'
+                          )}
+                        >
+                          {/* 顶行：状态点/呼吸灯 + 任务标题 + 耗时 */}
+                          <div className="flex items-start gap-2">
+                            {isNodeRunning ? (
+                              <BreathingDot size="md" className="mt-[4px]" />
+                            ) : (
+                              <span
+                                className={cn(
+                                  'mt-[5px] h-2 w-2 shrink-0 rounded-full',
+                                  mutedHist
+                                    ? badge.isOk
+                                      ? 'bg-status-pass/60 '
+                                      : 'bg-muted-foreground/45'
+                                    : badge.isRed
+                                      ? 'bg-status-fail'
+                                      : badge.isOk
+                                        ? 'bg-status-pass '
+                                        : 'bg-muted-foreground/40'
+                                )}
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className={cn(
+                                  'break-words text-[12px] font-medium leading-[1.3]',
+                                  isHovered
+                                    ? 'whitespace-normal'
+                                    : showFull
+                                      ? 'line-clamp-4'
+                                      : 'line-clamp-2',
+                                  mutedHist
+                                    ? 'text-foreground/70'
+                                    : !showFull
+                                      ? 'text-foreground/85'
+                                      : 'text-foreground'
+                                )}
+                              >
+                                {sameAsParent ? (
+                                  <span
+                                    className={cn(
+                                      'mr-1 inline-block rounded px-1 py-px text-[9.5px] font-medium align-middle',
+                                      !mutedHist && badge.isRed
+                                        ? 'bg-status-fail/10 text-status-fail'
+                                        : 'bg-muted text-muted-foreground'
+                                    )}
+                                  >
+                                    {c.rel ? `${c.rel}·` : ''}
+                                    {badge.label}
+                                  </span>
+                                ) : null}
+                                {displayTitle}
+                              </div>
+                            </div>
+                            <div className="ml-1 flex shrink-0 flex-col items-end gap-0.5 pt-[1px]">
+                              <div className="flex items-center gap-1">
+                                {c.running ? (
+                                  <span className="text-[10px] leading-tight text-status-running">
+                                    在跑
+                                  </span>
+                                ) : w.status === 'running' ? (
+                                  <span className="text-[10px] leading-tight text-muted-foreground">
+                                    {badge.label}
+                                  </span>
+                                ) : null}
+                                <span
+                                  className={cn(
+                                    'text-[10px] tabular-nums',
+                                    'text-muted-foreground'
+                                  )}
+                                >
+                                  {dur || hm(c.updatedAt, now)}
+                                </span>
+                                {!node.compact ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSendToMainBrain(c, node.project);
+                                    }}
+                                    title={`发给主脑（也可直接把 ${c.card} 拖到对话区或左上角「主脑」）`}
+                                    aria-label={`发给主脑 ${c.card}`}
+                                    className="rounded p-0.5 text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground"
+                                  >
+                                    <Brain className="h-3 w-3" />
+                                  </button>
+                                ) : null}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                {node.iterations.length > 1 ? (
+                                  <span className="rounded-md bg-muted px-1.5 py-px text-[11px] font-medium leading-tight text-muted-foreground">
+                                    迭代×{node.iterations.length}
+                                  </span>
+                                ) : node.retries.length > 0 ? (
+                                  <span className="rounded-md bg-muted px-1.5 py-px text-[11px] font-medium leading-tight text-muted-foreground">
+                                    重试×{node.retries.length}
+                                  </span>
+                                ) : null}
+                                {rPill ? (
+                                  <span
+                                    className={cn(
+                                      'rounded-md px-1.5 py-px text-[11px] font-medium leading-tight',
+                                      mutedHist
+                                        ? rPill.isOk
+                                          ? 'bg-status-pass/10 text-status-pass/75 '
+                                          : 'bg-muted text-muted-foreground'
+                                        : rPill.isRun
+                                          ? 'bg-status-running-bg text-status-running'
+                                          : rPill.isOk
+                                            ? 'bg-status-pass/10 text-status-pass '
+                                            : rPill.isRed
+                                              ? 'bg-status-fail/10 text-status-fail'
+                                              : 'bg-muted text-muted-foreground'
+                                    )}
+                                  >
+                                    {rPill.text}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                          </div>
+
+                          {showFull ? (
+                            <>
+                              {/* 陶土红关键卡点 */}
+                              {red ? (
+                                <div
+                                  className={cn(
+                                    'mt-1.5 break-words text-[11px] font-medium leading-[1.35]',
+                                    isHovered ? 'whitespace-normal' : 'line-clamp-3',
+                                    RED_TEXT
+                                  )}
+                                >
+                                  {red}
+                                </div>
+                              ) : null}
+
+                              {/* 会话「它在干嘛」直达列表 */}
+                              <div
+                                className="mt-2 flex flex-col gap-1.5 border-t border-border/45 pt-2"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {shownSessions.length > 0 ? (
+                                  <>
+                                    {shownSessions.map((s) => {
+                                      const doing = sessionDoingText(s, c);
+                                      const sessAt = s.wf.sessionAt;
+                                      const sessActive =
+                                        c.running &&
+                                        (!sessAt ||
+                                          nowSec - sessAt < 300 ||
+                                          shownSessions.length === 1);
+                                      return (
+                                        <button
+                                          key={s.session.id}
+                                          type="button"
+                                          onClick={() => openSession(s.session.id)}
+                                          title="点击直达该会话"
+                                          className={cn(
+                                            'group flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-hover',
+                                            sessActive
+                                              ? 'bg-muted font-medium text-foreground'
+                                              : 'text-foreground/90'
+                                          )}
+                                        >
+                                          {sessActive ? (
+                                            <BreathingDot size="sm" className="mt-[4px]" />
+                                          ) : (
+                                            <span
+                                              className={cn(
+                                                'mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full',
+                                                badge.isRed
+                                                  ? 'bg-status-fail'
+                                                  : badge.isOk
+                                                    ? 'bg-status-pass '
+                                                    : 'bg-muted-foreground/50'
+                                              )}
+                                            />
+                                          )}
+                                          <span
+                                            className={cn(
+                                              'min-w-0 flex-1 break-words leading-[1.35]',
+                                              isHovered ? 'whitespace-normal' : 'line-clamp-3'
+                                            )}
+                                          >
+                                            {doing}
+                                          </span>
+                                          <MessageSquare className="mt-[3px] h-2.5 w-2.5 shrink-0 opacity-45 group-hover:opacity-100" />
+                                        </button>
+                                      );
+                                    })}
+                                    {hiddenCount > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedNodeId(node.id)}
+                                        className="px-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                                      >
+                                        还有 {hiddenCount} 个会话，点此在右侧查看
+                                      </button>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  <div className="px-1 py-0.5 text-[11px] text-muted-foreground">
+                                    {w.stub ? '历史前置任务' : badge.label}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* 内嵌独立验收区：不再在画布上另起节点，直接放在对应实施卡里 */}
+                              {shownReviews.length > 0 ? (
+                                <div
+                                  className="mt-2 flex flex-col gap-1.5 border-t border-dashed border-border/50 pt-2"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                                    <span>独立验收（{node.reviews.length} 轮）</span>
+                                  </div>
+                                  {shownReviews.map((rv) => {
+                                    const rb = cardBadge(rv);
+                                    const rvSessions = faceSessionsOf(rv);
+                                    const rvMain = rvSessions[0];
+                                    const rvText = rvMain
+                                      ? sessionDoingText(rvMain, rv)
+                                      : cardCritical(rv, nowSec) || wfOf(rv).label || rb.label;
+                                    const canOpen = Boolean(rvMain);
+                                    return (
+                                      <div key={rv.card} className="flex min-w-0 items-center">
+                                        <button
+                                          type="button"
+                                          draggable
+                                          data-wf-card-id={rv.card}
+                                          onDragStart={(e) => {
+                                            e.stopPropagation();
+                                            setHoveredId(null);
+                                            writeWfCardDragData(
+                                              e.dataTransfer,
+                                              buildWfCardDragPayload(rv, node.project)
+                                            );
+                                          }}
+                                          onDragEnd={clearWfCardDrag}
+                                          onClick={() =>
+                                            rvMain
+                                              ? openSession(rvMain.session.id)
+                                              : setSelectedNodeId(node.id)
+                                          }
+                                          title={
+                                            canOpen
+                                              ? '点击直达该验收会话'
+                                              : '点击在右侧查看验收详情'
+                                          }
+                                          className={cn(
+                                            'group flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] transition-colors hover:bg-hover',
+                                            rb.isRun
+                                              ? 'bg-muted font-medium text-foreground'
+                                              : 'bg-muted/35 text-foreground/90'
+                                          )}
+                                        >
+                                          {rb.isRun ? (
+                                            <BreathingDot size="sm" className="mt-[3px]" />
+                                          ) : (
+                                            <span
+                                              className={cn(
+                                                'mt-[4px] h-1.5 w-1.5 shrink-0 rounded-full',
+                                                rb.isRed
+                                                  ? 'bg-status-fail'
+                                                  : rb.isOk
+                                                    ? 'bg-status-pass '
+                                                    : 'bg-muted-foreground/50'
+                                              )}
+                                            />
+                                          )}
+                                          <span className="min-w-0 flex-1 line-clamp-3 break-words leading-[1.35]">
+                                            {rvText}
+                                          </span>
+                                          {canOpen ? (
+                                            <MessageSquare className="mt-[2px] h-2.5 w-2.5 shrink-0 opacity-45 group-hover:opacity-100" />
+                                          ) : null}
+                                        </button>
+                                        {archiveCardButton(
+                                          rv,
+                                          'pointer-events-auto h-7 shrink-0 px-2 text-xs'
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                  {node.reviews.length > shownReviews.length ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedNodeId(node.id)}
+                                      className="px-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                                    >
+                                      还有 {node.reviews.length - shownReviews.length}{' '}
+                                      轮验收，点此在右侧查看
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -3550,23 +4061,24 @@ export function JiangongView() {
         </div>
 
         {/* 右侧固定栏：「已归档」抽屉，或点画布节点展开的详情 */}
-        {archiveDrawer ?? (selectedNode ? (
-          <NodeInspector
-            card={selectedNode.card}
-            reviews={selectedNode.reviews}
-            retries={selectedNode.retries}
-            project={selectedNode.project}
-            now={now}
-            nowSec={nowSec}
-            onOpen={openSession}
-            onClose={() => setSelectedNodeId(null)}
-            onSendToMainBrain={handleSendToMainBrain}
-            send={send}
-            archiveOne={(card) => void changeArchive([card], true)}
-            canArchive={archive.canArchive}
-            fallbackMachine={fallbackMachine}
-          />
-        ) : null)}
+        {archiveDrawer ??
+          (selectedNode ? (
+            <NodeInspector
+              card={selectedNode.card}
+              reviews={selectedNode.reviews}
+              retries={selectedNode.retries}
+              project={selectedNode.project}
+              now={now}
+              nowSec={nowSec}
+              onOpen={openSession}
+              onClose={() => setSelectedNodeId(null)}
+              onSendToMainBrain={handleSendToMainBrain}
+              send={send}
+              archiveOne={(card) => void changeArchive([card], true)}
+              canArchive={archive.canArchive}
+              fallbackMachine={fallbackMachine}
+            />
+          ) : null)}
       </div>
       {staleDays ? brainLane : null}
     </div>

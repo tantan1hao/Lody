@@ -92,7 +92,11 @@ import {
   currentWorkspaceSlugAtom,
   setWorkspaceContextAtom,
 } from '@/atoms';
-import { docMetaCacheScopeAtom, machineMetaCacheAtom, sessionMetaAtomFamily } from '@/atoms/doc-meta';
+import {
+  docMetaCacheScopeAtom,
+  machineMetaCacheAtom,
+  sessionMetaAtomFamily,
+} from '@/atoms/doc-meta';
 import { useWorkspaceRouteTargetSlug } from '../providers/workspace-route-target';
 import { resolveWorkspaceDataScope } from '@/lib/workspace-data-scope';
 
@@ -142,6 +146,7 @@ import {
 } from './sidebar-worth-seeing';
 import { localFullCcRulingsAtom } from '@/lib/local-full-board';
 import { brainLaneCounts, pickBrainTasks, timeOf, type BrainTask } from './jiangong/brain-tasks';
+import { brainOwnerState } from './jiangong/brain-owner-navigation';
 import { SidebarBrainTaskSection } from './sidebar-brain-tasks';
 import { SidebarUpdateBanner } from '@/components/sidebar-update-banner';
 import { UpdateChangelogDialog } from '@/components/update-changelog-dialog';
@@ -636,336 +641,353 @@ type LocalProjectSessionItemProps = {
 
 const LOCAL_PROJECT_ROW_DATA_PROPS: ReadonlySet<string> = new Set(['node', 'author', 'sharing']);
 
-const LocalProjectSessionItem = memo(function LocalProjectSessionItem({
-  node,
-  isWorking,
-  isWaitingPermission,
-  hasUnreadMessages,
-  effectiveLatestMessageAt,
-  defaultSessionTitle,
-  projectName,
-  machineName,
-  author,
-  isSelected,
-  onNavigate,
-  onArchive,
-  onRename,
-  onTogglePinned,
-  onCopyUrl,
-  onShareWithTeam,
-  openerSessionId,
-  openerRootSessionId,
-  onToggleOpenedBySessions,
-  sharing,
-  archiveTooltipLabel,
-  archiveActionLabel,
-  archiveConfirmLabel,
-  isMobile,
-  html5MentionDrag = true,
-}: LocalProjectSessionItemProps) {
-  const { t } = useTranslation();
-  const { item: session } = node;
-  const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () => onToggleOpenedBySessions(node.id));
-  const moreActionsLabel = t('sessions.moreActions', 'More actions');
-  const title = displaySessionTitle(session.title, defaultSessionTitle);
-  // Self-ticking on the shared sidebar timer: a tick re-renders only this row's
-  // time label, not every row in the project section.
-  const now = useStableNow(SIDEBAR_RELATIVE_TIME_REFRESH_MS);
-  const relativeTime = formatCompactRelativeTime(effectiveLatestMessageAt, now);
-  const showSelectedState = isSelected && !isMobile;
-  const showInlineArchive = !isMobile;
-  const showWorktreeIcon = session.isWorktree === true;
-  const isPinned = Boolean(session.isPinned);
-  // Local-project sessions linked to a GitHub repo can carry a PR — the repo
-  // identity lives on `session.project`, resolved the same way as the info
-  // bar's `getSessionGitHubState`. Surface it like the GitHub rows do.
-  const prInfo = getLatestPullRequestInfo(session);
-  const prStatus: PrStatus = prInfo.status ?? 'open';
-  const showPr = Boolean(prInfo.url);
-  const prRepoFullName = resolveProjectGitHubRepo(session.project) ?? null;
-  const [renameTarget, setRenameTarget] = useState<RenameSessionDialogTarget | null>(null);
-  const canRename = typeof onRename === 'function';
-  const canTogglePinned = typeof onTogglePinned === 'function';
-  const canCopyUrl = typeof onCopyUrl === 'function';
-  const hasContextMenuActions = !isMobile;
-  const openedByOpener = openedByTree?.kind === 'opener' ? openedByTree : null;
-  const contextMenuLabels = useMemo(
-    () => ({
-      rename: t('sessions.contextMenu.rename', 'Rename'),
-      pin: t('sessions.contextMenu.pin', 'Pin Session'),
-      unpin: t('sessions.contextMenu.unpin', 'Unpin Session'),
-      archive: t('sessions.contextMenu.archive', 'Archive Session'),
-      copyUrl: t('sessions.contextMenu.copyUrl', 'Copy Session URL'),
-      goToOpenerSession: t('sessions.contextMenu.goToOpenerSession', 'Go to Opener Session'),
-      shareWithTeam: t('sessions.sharing.shareWithTeam', 'Share with team…'),
-      onlyOwnerCanShare: t('sessions.sharing.onlyOwnerCanShare', 'Only the device owner can share'),
-      registerDeviceToShare: t(
-        'sessions.sharing.registerDeviceToShare',
-        'Register this device before sharing'
-      ),
-      loadingSharing: t('sessions.sharing.loadingAction', 'Checking sharing…'),
-    }),
-    [t]
-  );
-  const beginRename = useCallback(() => {
-    if (!canRename) return;
-    setRenameTarget({ sessionId: session.id, initialTitle: title });
-  }, [canRename, session.id, title]);
-  const titleContent = <span className="truncate">{title}</span>;
-  // Copy URL is always available (a private link still works for the owner);
-  // sharing is a separate menu item that only appears when the conversation
-  // isn't already team-visible.
-  const shareMenuState = !sharing
-    ? null
-    : sharing.visibility === 'unknown'
-      ? 'loading'
-      : sharing.visibility === 'team'
-        ? null
-        : sharing.privateReason === 'machine-not-registered'
-          ? 'unregistered'
-          : sharing.canManage
-            ? 'share'
-            : 'owner-only';
+const LocalProjectSessionItem = memo(
+  function LocalProjectSessionItem({
+    node,
+    isWorking,
+    isWaitingPermission,
+    hasUnreadMessages,
+    effectiveLatestMessageAt,
+    defaultSessionTitle,
+    projectName,
+    machineName,
+    author,
+    isSelected,
+    onNavigate,
+    onArchive,
+    onRename,
+    onTogglePinned,
+    onCopyUrl,
+    onShareWithTeam,
+    openerSessionId,
+    openerRootSessionId,
+    onToggleOpenedBySessions,
+    sharing,
+    archiveTooltipLabel,
+    archiveActionLabel,
+    archiveConfirmLabel,
+    isMobile,
+    html5MentionDrag = true,
+  }: LocalProjectSessionItemProps) {
+    const { t } = useTranslation();
+    const { item: session } = node;
+    const openedByTree = buildSessionRowOpenedByTreeSlot(node, t, () =>
+      onToggleOpenedBySessions(node.id)
+    );
+    const moreActionsLabel = t('sessions.moreActions', 'More actions');
+    const title = displaySessionTitle(session.title, defaultSessionTitle);
+    // Self-ticking on the shared sidebar timer: a tick re-renders only this row's
+    // time label, not every row in the project section.
+    const now = useStableNow(SIDEBAR_RELATIVE_TIME_REFRESH_MS);
+    const relativeTime = formatCompactRelativeTime(effectiveLatestMessageAt, now);
+    const showSelectedState = isSelected && !isMobile;
+    const showInlineArchive = !isMobile;
+    const showWorktreeIcon = session.isWorktree === true;
+    const isPinned = Boolean(session.isPinned);
+    // Local-project sessions linked to a GitHub repo can carry a PR — the repo
+    // identity lives on `session.project`, resolved the same way as the info
+    // bar's `getSessionGitHubState`. Surface it like the GitHub rows do.
+    const prInfo = getLatestPullRequestInfo(session);
+    const prStatus: PrStatus = prInfo.status ?? 'open';
+    const showPr = Boolean(prInfo.url);
+    const prRepoFullName = resolveProjectGitHubRepo(session.project) ?? null;
+    const [renameTarget, setRenameTarget] = useState<RenameSessionDialogTarget | null>(null);
+    const canRename = typeof onRename === 'function';
+    const canTogglePinned = typeof onTogglePinned === 'function';
+    const canCopyUrl = typeof onCopyUrl === 'function';
+    const hasContextMenuActions = !isMobile;
+    const openedByOpener = openedByTree?.kind === 'opener' ? openedByTree : null;
+    const contextMenuLabels = useMemo(
+      () => ({
+        rename: t('sessions.contextMenu.rename', 'Rename'),
+        pin: t('sessions.contextMenu.pin', 'Pin Session'),
+        unpin: t('sessions.contextMenu.unpin', 'Unpin Session'),
+        archive: t('sessions.contextMenu.archive', 'Archive Session'),
+        copyUrl: t('sessions.contextMenu.copyUrl', 'Copy Session URL'),
+        goToOpenerSession: t('sessions.contextMenu.goToOpenerSession', 'Go to Opener Session'),
+        shareWithTeam: t('sessions.sharing.shareWithTeam', 'Share with team…'),
+        onlyOwnerCanShare: t(
+          'sessions.sharing.onlyOwnerCanShare',
+          'Only the device owner can share'
+        ),
+        registerDeviceToShare: t(
+          'sessions.sharing.registerDeviceToShare',
+          'Register this device before sharing'
+        ),
+        loadingSharing: t('sessions.sharing.loadingAction', 'Checking sharing…'),
+      }),
+      [t]
+    );
+    const beginRename = useCallback(() => {
+      if (!canRename) return;
+      setRenameTarget({ sessionId: session.id, initialTitle: title });
+    }, [canRename, session.id, title]);
+    const titleContent = <span className="truncate">{title}</span>;
+    // Copy URL is always available (a private link still works for the owner);
+    // sharing is a separate menu item that only appears when the conversation
+    // isn't already team-visible.
+    const shareMenuState = !sharing
+      ? null
+      : sharing.visibility === 'unknown'
+        ? 'loading'
+        : sharing.visibility === 'team'
+          ? null
+          : sharing.privateReason === 'machine-not-registered'
+            ? 'unregistered'
+            : sharing.canManage
+              ? 'share'
+              : 'owner-only';
 
-  const row = (
-    <div
-      key={session.id}
-      role="button"
-      tabIndex={0}
-      aria-label={title}
-      data-sidebar-session-id={session.id}
-      draggable={html5MentionDrag}
-      onDragStart={
-        html5MentionDrag
-          ? (event) => startSessionMentionDrag(event, { sessionId: session.id, title })
-          : undefined
-      }
-      className={cn(
-        'group relative w-full rounded-lg px-2.5 text-left transition-[background-color,box-shadow,border-color]',
-        'py-1.5',
-        'border border-transparent bg-transparent',
-        !showSelectedState && !isMobile && 'hover:bg-sidebar-hover',
-        showSelectedState &&
-          'border-border/55 bg-background/95 font-medium text-foreground shadow-[0_1px_2px_rgba(28,24,18,0.05),0_2px_6px_-2px_rgba(28,24,18,0.05)] hover:bg-background dark:border-foreground/[0.08] dark:bg-sidebar-selection dark:text-foreground dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)]',
-        !showSelectedState && 'text-sidebar-foreground dark:text-sidebar-foreground/75'
-      )}
-      onClick={() => {
-        onNavigate(session.id);
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        onNavigate(session.id);
-      }}
-    >
-      {showSelectedState ? (
-        <span className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75" aria-hidden="true" />
-      ) : null}
-      <div className="flex items-center gap-1.5">
-        <SessionRowLeadingSlot
-          isWaitingPermission={isWaitingPermission}
-          isWorking={isWorking}
-          hasUnreadMessages={hasUnreadMessages}
-          showMenuButton={hasContextMenuActions}
-          menuLabel={moreActionsLabel}
-          openedByTree={openedByTree}
-        />
-        <SessionRowReorderHandle />
-        <div
-          className="min-w-0 flex-1 flex items-center gap-1 truncate text-sm text-current"
-          // Double-click to rename is scoped to the title only, so it can't be
-          // triggered by double-clicking the Archive confirm button.
-          onDoubleClick={(event) => {
-            if (!canRename) return;
-            event.preventDefault();
-            event.stopPropagation();
-            beginRename();
-          }}
-        >
-          <SessionRowAuthorAvatar author={author} />
-          {isPinned ? (
-            <Pin aria-hidden="true" className="h-3 w-3 shrink-0 text-sidebar-foreground-muted/80" />
-          ) : null}
-          {titleContent}
-        </div>
-        {/* ③ A relative time on mobile only (no hover info card on touch); on desktop
-            the time / branch live in the hover info card, so nothing sits here. */}
-        {isMobile ? (
-          <span className="ml-auto flex shrink-0 select-none items-center gap-1 text-xs tabular-nums text-muted-foreground">
-            {relativeTime}
-          </span>
+    const row = (
+      <div
+        key={session.id}
+        role="button"
+        tabIndex={0}
+        aria-label={title}
+        data-sidebar-session-id={session.id}
+        draggable={html5MentionDrag}
+        onDragStart={
+          html5MentionDrag
+            ? (event) => startSessionMentionDrag(event, { sessionId: session.id, title })
+            : undefined
+        }
+        className={cn(
+          'group relative w-full rounded-lg px-2.5 text-left transition-[background-color,box-shadow,border-color]',
+          'py-1.5',
+          'border border-transparent bg-transparent',
+          !showSelectedState && !isMobile && 'hover:bg-sidebar-hover',
+          showSelectedState &&
+            'border-border/55 bg-background/95 font-medium text-foreground shadow-[0_1px_2px_rgba(28,24,18,0.05),0_2px_6px_-2px_rgba(28,24,18,0.05)] hover:bg-background dark:border-foreground/[0.08] dark:bg-sidebar-selection dark:text-foreground dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)]',
+          !showSelectedState && 'text-sidebar-foreground dark:text-sidebar-foreground/75'
+        )}
+        onClick={() => {
+          onNavigate(session.id);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          onNavigate(session.id);
+        }}
+      >
+        {showSelectedState ? (
+          <span
+            className="absolute inset-y-2 left-0.5 w-[2.5px] rounded-full bg-primary/75"
+            aria-hidden="true"
+          />
         ) : null}
-        {/* ④ Fixed end slot: the PR status sits here at rest when the session
+        <div className="flex items-center gap-1.5">
+          <SessionRowLeadingSlot
+            isWaitingPermission={isWaitingPermission}
+            isWorking={isWorking}
+            hasUnreadMessages={hasUnreadMessages}
+            showMenuButton={hasContextMenuActions}
+            menuLabel={moreActionsLabel}
+            openedByTree={openedByTree}
+          />
+          <SessionRowReorderHandle />
+          <div
+            className="min-w-0 flex-1 flex items-center gap-1 truncate text-sm text-current"
+            // Double-click to rename is scoped to the title only, so it can't be
+            // triggered by double-clicking the Archive confirm button.
+            onDoubleClick={(event) => {
+              if (!canRename) return;
+              event.preventDefault();
+              event.stopPropagation();
+              beginRename();
+            }}
+          >
+            <SessionRowAuthorAvatar author={author} />
+            {isPinned ? (
+              <Pin
+                aria-hidden="true"
+                className="h-3 w-3 shrink-0 text-sidebar-foreground-muted/80"
+              />
+            ) : null}
+            {titleContent}
+          </div>
+          {/* ③ A relative time on mobile only (no hover info card on touch); on desktop
+            the time / branch live in the hover info card, so nothing sits here. */}
+          {isMobile ? (
+            <span className="ml-auto flex shrink-0 select-none items-center gap-1 text-xs tabular-nums text-muted-foreground">
+              {relativeTime}
+            </span>
+          ) : null}
+          {/* ④ Fixed end slot: the PR status sits here at rest when the session
             has one, with a faint worktree glyph just to its left; the Archive
             button replaces it on desktop hover. */}
-        <SidebarRowEndSlot
-          restIcon={
-            showPr || showWorktreeIcon ? (
-              <span className="flex items-center gap-1.5">
-                <SessionRowWorktreeIndicator isWorktree={showWorktreeIcon} />
-                {showPr ? <SessionPrIcon prStatus={prStatus} prCiState={prInfo.ciState} /> : null}
-              </span>
-            ) : undefined
-          }
-          archive={
-            showInlineArchive ? (
-              <SidebarRowArchiveButton
-                label={archiveTooltipLabel}
-                confirmLabel={archiveConfirmLabel}
-                onConfirm={() => onArchive(session.id)}
-              />
-            ) : undefined
-          }
-        />
+          <SidebarRowEndSlot
+            restIcon={
+              showPr || showWorktreeIcon ? (
+                <span className="flex items-center gap-1.5">
+                  <SessionRowWorktreeIndicator isWorktree={showWorktreeIcon} />
+                  {showPr ? <SessionPrIcon prStatus={prStatus} prCiState={prInfo.ciState} /> : null}
+                </span>
+              ) : undefined
+            }
+            archive={
+              showInlineArchive ? (
+                <SidebarRowArchiveButton
+                  label={archiveTooltipLabel}
+                  confirmLabel={archiveConfirmLabel}
+                  onConfirm={() => onArchive(session.id)}
+                />
+              ) : undefined
+            }
+          />
+        </div>
       </div>
-    </div>
-  );
+    );
 
-  const menuRow = hasContextMenuActions ? (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
-      <ContextMenuContent className="min-w-[180px]">
-        <SessionRowOpenedByMenuItems
-          opener={openedByOpener}
-          goToOpener={
-            openerSessionId
-              ? () => onNavigate(openerRootSessionId ?? openerSessionId, openerSessionId)
-              : undefined
-          }
-          goToOpenerLabel={contextMenuLabels.goToOpenerSession}
-        />
-        {canRename ? (
-          <ContextMenuItem onSelect={beginRename}>
-            <Pencil />
-            {contextMenuLabels.rename}
-          </ContextMenuItem>
-        ) : null}
-        {canTogglePinned ? (
+    const menuRow = hasContextMenuActions ? (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+        <ContextMenuContent className="min-w-[180px]">
+          <SessionRowOpenedByMenuItems
+            opener={openedByOpener}
+            goToOpener={
+              openerSessionId
+                ? () => onNavigate(openerRootSessionId ?? openerSessionId, openerSessionId)
+                : undefined
+            }
+            goToOpenerLabel={contextMenuLabels.goToOpenerSession}
+          />
+          {canRename ? (
+            <ContextMenuItem onSelect={beginRename}>
+              <Pencil />
+              {contextMenuLabels.rename}
+            </ContextMenuItem>
+          ) : null}
+          {canTogglePinned ? (
+            <ContextMenuItem
+              onSelect={() => {
+                onTogglePinned?.(session.id, !isPinned);
+              }}
+            >
+              {isPinned ? <PinOff /> : <Pin />}
+              {isPinned ? contextMenuLabels.unpin : contextMenuLabels.pin}
+            </ContextMenuItem>
+          ) : null}
           <ContextMenuItem
             onSelect={() => {
-              onTogglePinned?.(session.id, !isPinned);
+              onArchive(session.id);
             }}
           >
-            {isPinned ? <PinOff /> : <Pin />}
-            {isPinned ? contextMenuLabels.unpin : contextMenuLabels.pin}
+            <Archive />
+            {contextMenuLabels.archive}
           </ContextMenuItem>
-        ) : null}
-        <ContextMenuItem
-          onSelect={() => {
-            onArchive(session.id);
-          }}
-        >
-          <Archive />
-          {contextMenuLabels.archive}
-        </ContextMenuItem>
-        {canCopyUrl || shareMenuState ? <ContextMenuSeparator /> : null}
-        {canCopyUrl ? (
-          <ContextMenuItem
-            onSelect={() => {
-              onCopyUrl?.(session.id);
-            }}
-          >
-            <Link2 />
-            {contextMenuLabels.copyUrl}
-          </ContextMenuItem>
-        ) : null}
-        {shareMenuState ? (
-          <ContextMenuItem
-            disabled={shareMenuState !== 'share'}
-            onSelect={() => {
-              onShareWithTeam?.(session.id);
-            }}
-          >
-            {shareMenuState === 'share' ? (
-              <Users />
-            ) : shareMenuState === 'loading' ? (
-              <Loader2 className="animate-spin" />
-            ) : (
-              <LockKeyhole />
-            )}
-            {shareMenuState === 'share'
-              ? contextMenuLabels.shareWithTeam
-              : shareMenuState === 'unregistered'
-                ? contextMenuLabels.registerDeviceToShare
-                : shareMenuState === 'owner-only'
-                  ? contextMenuLabels.onlyOwnerCanShare
-                  : contextMenuLabels.loadingSharing}
-          </ContextMenuItem>
-        ) : null}
-      </ContextMenuContent>
-    </ContextMenu>
-  ) : (
-    row
-  );
+          {canCopyUrl || shareMenuState ? <ContextMenuSeparator /> : null}
+          {canCopyUrl ? (
+            <ContextMenuItem
+              onSelect={() => {
+                onCopyUrl?.(session.id);
+              }}
+            >
+              <Link2 />
+              {contextMenuLabels.copyUrl}
+            </ContextMenuItem>
+          ) : null}
+          {shareMenuState ? (
+            <ContextMenuItem
+              disabled={shareMenuState !== 'share'}
+              onSelect={() => {
+                onShareWithTeam?.(session.id);
+              }}
+            >
+              {shareMenuState === 'share' ? (
+                <Users />
+              ) : shareMenuState === 'loading' ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <LockKeyhole />
+              )}
+              {shareMenuState === 'share'
+                ? contextMenuLabels.shareWithTeam
+                : shareMenuState === 'unregistered'
+                  ? contextMenuLabels.registerDeviceToShare
+                  : shareMenuState === 'owner-only'
+                    ? contextMenuLabels.onlyOwnerCanShare
+                    : contextMenuLabels.loadingSharing}
+            </ContextMenuItem>
+          ) : null}
+        </ContextMenuContent>
+      </ContextMenu>
+    ) : (
+      row
+    );
 
-  const renameDialog = (
-    <RenameSessionDialogView
-      target={renameTarget}
-      onClose={() => setRenameTarget(null)}
-      onRename={(sessionId, nextTitle) => onRename?.(sessionId, nextTitle)}
-    />
-  );
+    const renameDialog = (
+      <RenameSessionDialogView
+        target={renameTarget}
+        onClose={() => setRenameTarget(null)}
+        onRename={(sessionId, nextTitle) => onRename?.(sessionId, nextTitle)}
+      />
+    );
 
-  if (!isMobile) {
-    // Desktop hover info card (right side) carries the time / branch pulled out of
-    // the single-line row. Mobile has no hover, so it keeps the inline time instead.
+    if (!isMobile) {
+      // Desktop hover info card (right side) carries the time / branch pulled out of
+      // the single-line row. Mobile has no hover, so it keeps the inline time instead.
+      return (
+        <>
+          <SessionInfoHoverCard
+            kind="local"
+            author={author ?? undefined}
+            title={title}
+            isWorktree={showWorktreeIcon}
+            latestMessageAt={effectiveLatestMessageAt}
+            repoFullName={prRepoFullName}
+            folderName={projectName}
+            machineName={machineName}
+            branchName={session.branchName}
+            prStatus={showPr ? prStatus : undefined}
+            prCiState={prInfo.ciState}
+            prNumber={prInfo.number}
+            prUrl={prInfo.url}
+            sharing={sharing}
+          >
+            {menuRow}
+          </SessionInfoHoverCard>
+          {renameDialog}
+        </>
+      );
+    }
+
     return (
       <>
-        <SessionInfoHoverCard
-          kind="local"
-          author={author ?? undefined}
-          title={title}
-          isWorktree={showWorktreeIcon}
-          latestMessageAt={effectiveLatestMessageAt}
-          repoFullName={prRepoFullName}
-          folderName={projectName}
-          machineName={machineName}
-          branchName={session.branchName}
-          prStatus={showPr ? prStatus : undefined}
-          prCiState={prInfo.ciState}
-          prNumber={prInfo.number}
-          prUrl={prInfo.url}
-          sharing={sharing}
+        <SwipeActionRow
+          enabled={isMobile}
+          className="rounded-md"
+          contentClassName="bg-sidebar"
+          actions={[
+            {
+              key: 'archive',
+              label: archiveActionLabel,
+              ariaLabel: archiveTooltipLabel,
+              icon: <Archive className="h-4 w-4" />,
+              hideLabel: true,
+              className: 'bg-sidebar-hover text-sidebar-hover-foreground',
+              onClick: () => onArchive(session.id),
+            },
+          ]}
+          onCommit={() => onArchive(session.id)}
         >
-          {menuRow}
-        </SessionInfoHoverCard>
+          {row}
+        </SwipeActionRow>
         {renameDialog}
       </>
     );
-  }
-
-  return (
-    <>
-      <SwipeActionRow
-        enabled={isMobile}
-        className="rounded-md"
-        contentClassName="bg-sidebar"
-        actions={[
-          {
-            key: 'archive',
-            label: archiveActionLabel,
-            ariaLabel: archiveTooltipLabel,
-            icon: <Archive className="h-4 w-4" />,
-            hideLabel: true,
-            className: 'bg-sidebar-hover text-sidebar-hover-foreground',
-            onClick: () => onArchive(session.id),
-          },
-        ]}
-        onCommit={() => onArchive(session.id)}
-      >
-        {row}
-      </SwipeActionRow>
-      {renameDialog}
-    </>
-  );
-}, (previous, next) =>
-  shallowEqualExceptKeys(previous, next, LOCAL_PROJECT_ROW_DATA_PROPS) &&
-  previous.node.item === next.node.item &&
-  sidebarTreeGeometryEqual(previous.node, next.node) &&
-  (previous.author === next.author ||
-    (previous.author != null && next.author != null && sidebarRowDataEqual(previous.author, next.author))) &&
-  (previous.sharing === next.sharing ||
-    (previous.sharing != null && next.sharing != null && sidebarRowDataEqual(previous.sharing, next.sharing)))
+  },
+  (previous, next) =>
+    shallowEqualExceptKeys(previous, next, LOCAL_PROJECT_ROW_DATA_PROPS) &&
+    previous.node.item === next.node.item &&
+    sidebarTreeGeometryEqual(previous.node, next.node) &&
+    (previous.author === next.author ||
+      (previous.author != null &&
+        next.author != null &&
+        sidebarRowDataEqual(previous.author, next.author))) &&
+    (previous.sharing === next.sharing ||
+      (previous.sharing != null &&
+        next.sharing != null &&
+        sidebarRowDataEqual(previous.sharing, next.sharing)))
 );
 
 export type LocalProjectItemProps = {
@@ -1095,7 +1117,10 @@ export const LocalProjectItem = memo(function LocalProjectItem({
   const reorderSessionLabel = t('sessions.sidebar.reorder', 'Reorder session');
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, scrollBehavior: 'auto' })
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      scrollBehavior: 'auto',
+    })
   );
   const handleDragStart = useCallback((event: DragStartEvent) => {
     if (event.active.data.current?.type !== 'session') return;
@@ -1335,70 +1360,75 @@ export const LocalProjectItem = memo(function LocalProjectItem({
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
           >
-          <SidebarSessionWindow
-            nodes={sessionNodes}
-            rowPitch={35}
-            selectedId={isMobile ? null : selectedSessionId}
-          >
-            {(node, reorderRootIds) => {
-            const session = node.item;
-            const activity = getEffectiveSessionActivitySummary(
-              session,
-              childSessionsByParent,
-              liveSessionStatuses
-            );
-            const canReorderThisRow =
-              canReorderSessions && node.depth === 0 && reorderRootIds.length > 1;
-            const treeRow = (
-              <SessionOpenedByTreeRow key={session.id} depth={node.depth} gutter={showTreeGutter}>
-                <LocalProjectSessionItem
-                  node={node}
-                  isWorking={activity.isWorking}
-                  isWaitingPermission={activity.isWaitingPermission}
-                  hasUnreadMessages={activity.hasUnreadMessages}
-                  effectiveLatestMessageAt={activity.latestMessageAt}
-                  defaultSessionTitle={defaultSessionTitle}
-                  projectName={project.name}
-                  machineName={trimmedMachineName}
-                  author={resolveSessionAuthor?.(session) ?? null}
-                  isSelected={session.id === selectedSessionId}
-                  workspaceSlug={null}
-                  onNavigate={onNavigateSession}
-                  onArchive={onArchive}
-                  onRename={onRenameSession}
-                  onTogglePinned={onToggleSessionPinned}
-                  onCopyUrl={onCopySessionUrl}
-                  onShareWithTeam={onShareSessionWithTeam}
-                  openerSessionId={session.openedBySessionId ?? null}
-                  openerRootSessionId={
-                    session.openedByRootSessionId ?? resolveOpenerRowId(session.openedBySessionId)
-                  }
-                  onToggleOpenedBySessions={onToggleOpenedBySessions}
-                  sharing={sessionSharingById.get(session.id)}
-                  archiveTooltipLabel={archiveTooltipLabel}
-                  archiveActionLabel={archiveActionLabel}
-                  archiveConfirmLabel={archiveConfirmLabel}
-                  isMobile={isMobile}
-                  html5MentionDrag={!canReorderThisRow}
-                />
-              </SessionOpenedByTreeRow>
-            );
-            if (!canReorderSessions || node.depth !== 0) {
-              return treeRow;
-            }
-            return (
-              <SortableSessionTreeRow
-                key={session.id}
-                sessionId={session.id}
-                disabled={!canReorderThisRow}
-                groupRootIds={reorderRootIds}
-                reorderLabel={reorderSessionLabel}
-              >
-                {treeRow}
-              </SortableSessionTreeRow>
-            );
-          }}
-          </SidebarSessionWindow>
+            <SidebarSessionWindow
+              nodes={sessionNodes}
+              rowPitch={35}
+              selectedId={isMobile ? null : selectedSessionId}
+            >
+              {(node, reorderRootIds) => {
+                const session = node.item;
+                const activity = getEffectiveSessionActivitySummary(
+                  session,
+                  childSessionsByParent,
+                  liveSessionStatuses
+                );
+                const canReorderThisRow =
+                  canReorderSessions && node.depth === 0 && reorderRootIds.length > 1;
+                const treeRow = (
+                  <SessionOpenedByTreeRow
+                    key={session.id}
+                    depth={node.depth}
+                    gutter={showTreeGutter}
+                  >
+                    <LocalProjectSessionItem
+                      node={node}
+                      isWorking={activity.isWorking}
+                      isWaitingPermission={activity.isWaitingPermission}
+                      hasUnreadMessages={activity.hasUnreadMessages}
+                      effectiveLatestMessageAt={activity.latestMessageAt}
+                      defaultSessionTitle={defaultSessionTitle}
+                      projectName={project.name}
+                      machineName={trimmedMachineName}
+                      author={resolveSessionAuthor?.(session) ?? null}
+                      isSelected={session.id === selectedSessionId}
+                      workspaceSlug={null}
+                      onNavigate={onNavigateSession}
+                      onArchive={onArchive}
+                      onRename={onRenameSession}
+                      onTogglePinned={onToggleSessionPinned}
+                      onCopyUrl={onCopySessionUrl}
+                      onShareWithTeam={onShareSessionWithTeam}
+                      openerSessionId={session.openedBySessionId ?? null}
+                      openerRootSessionId={
+                        session.openedByRootSessionId ??
+                        resolveOpenerRowId(session.openedBySessionId)
+                      }
+                      onToggleOpenedBySessions={onToggleOpenedBySessions}
+                      sharing={sessionSharingById.get(session.id)}
+                      archiveTooltipLabel={archiveTooltipLabel}
+                      archiveActionLabel={archiveActionLabel}
+                      archiveConfirmLabel={archiveConfirmLabel}
+                      isMobile={isMobile}
+                      html5MentionDrag={!canReorderThisRow}
+                    />
+                  </SessionOpenedByTreeRow>
+                );
+                if (!canReorderSessions || node.depth !== 0) {
+                  return treeRow;
+                }
+                return (
+                  <SortableSessionTreeRow
+                    key={session.id}
+                    sessionId={session.id}
+                    disabled={!canReorderThisRow}
+                    groupRootIds={reorderRootIds}
+                    reorderLabel={reorderSessionLabel}
+                  >
+                    {treeRow}
+                  </SortableSessionTreeRow>
+                );
+              }}
+            </SidebarSessionWindow>
           </DndContext>
         </div>
       ) : null}
@@ -1579,7 +1609,13 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     )
       return 'home';
     return null;
-  }, [location.pathname, selectedSessionId, mainBrainSession, activeNewSessionGroup, workspaceSlug]);
+  }, [
+    location.pathname,
+    selectedSessionId,
+    mainBrainSession,
+    activeNewSessionGroup,
+    workspaceSlug,
+  ]);
 
   const [chatScope, setChatScope] = useAtom(chatScopeAtom);
   const scope: SessionListScope = chatScope;
@@ -1621,7 +1657,8 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     [setOrganizeMode]
   );
   const sessionSidebarCodeChangesOnly = useAtomValue(sessionSidebarCodeChangesOnlyAtom);
-  const { archiveSession, markSessionRead, setSessionPinned, updateSessionTitle } = useSessionActions();
+  const { archiveSession, markSessionRead, setSessionPinned, updateSessionTitle } =
+    useSessionActions();
   const { removeLocalProject, preflightLocalProjectRemoval, getRemoveLocalProjectImpact } =
     useRemoveLocalProject();
   const liveSessionStatusSessions = useMemo(
@@ -1993,20 +2030,30 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         const bTime = getEffectiveLatestMessageAt(b, childSessionsByParent);
         return bTime - aTime;
       });
-      const ordered = applySavedSessionOrder(sessionsForProject, sessionOrder, (session) => session.id).sort(
-        (a, b) => {
-          if (!selectedSessionId) return 0;
-          const aSel = a.id === selectedSessionId;
-          const bSel = b.id === selectedSessionId;
-          if (aSel !== bSel) return aSel ? -1 : 1;
-          return 0;
-        }
-      );
+      const ordered = applySavedSessionOrder(
+        sessionsForProject,
+        sessionOrder,
+        (session) => session.id
+      ).sort((a, b) => {
+        if (!selectedSessionId) return 0;
+        const aSel = a.id === selectedSessionId;
+        const bSel = b.id === selectedSessionId;
+        if (aSel !== bSel) return aSel ? -1 : 1;
+        return 0;
+      });
       sessionsForProject.splice(0, sessionsForProject.length, ...ordered);
     }
 
     return map;
-  }, [childSessionsByParent, scope, selectedSessionId, sessionOrder, sessions, sessionsListLoading, userId]);
+  }, [
+    childSessionsByParent,
+    scope,
+    selectedSessionId,
+    sessionOrder,
+    sessions,
+    sessionsListLoading,
+    userId,
+  ]);
   const workspaceLocalProjectSessionsByKey = useMemo(() => {
     const map = new Map<string, SessionMeta[]>();
     for (const [projectKey, sessionsForProject] of localProjectSessionsByKey) {
@@ -2022,12 +2069,13 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   // Updated items, keyboard nav). `tabSessionId` restores the precise child Tab
   // that "Go to Opener Session" points at.
   const handleNavigateToSession = useCallback(
-    (sessionId: string, tabSessionId?: string) => {
+    (sessionId: string, tabSessionId?: string, brainTaskId?: string) => {
       if (!workspaceSlug) return;
       closeMobileDrawer();
       void router.navigate({
         to: '/$workspaceName/sessions/$sessionId',
         params: { workspaceName: workspaceSlug, sessionId: sessionId as SessionId },
+        state: brainTaskId ? brainOwnerState(router.history, brainTaskId) : undefined,
         ...(tabSessionId
           ? {
               search: {
@@ -2114,10 +2162,22 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
               const bKey = sidebarProjectKey(machineId, b.id);
               const aSessions = localProjectSessionsByKey.get(aKey) ?? [];
               const bSessions = localProjectSessionsByKey.get(bKey) ?? [];
-              const aLatest = aSessions.length > 0 ? getEffectiveLatestMessageAt(aSessions[0], childSessionsByParent) : 0;
-              const bLatest = bSessions.length > 0 ? getEffectiveLatestMessageAt(bSessions[0], childSessionsByParent) : 0;
-              const aTime = Math.max(aLatest, typeof a.createdAtMs === 'number' ? a.createdAtMs : 0);
-              const bTime = Math.max(bLatest, typeof b.createdAtMs === 'number' ? b.createdAtMs : 0);
+              const aLatest =
+                aSessions.length > 0
+                  ? getEffectiveLatestMessageAt(aSessions[0], childSessionsByParent)
+                  : 0;
+              const bLatest =
+                bSessions.length > 0
+                  ? getEffectiveLatestMessageAt(bSessions[0], childSessionsByParent)
+                  : 0;
+              const aTime = Math.max(
+                aLatest,
+                typeof a.createdAtMs === 'number' ? a.createdAtMs : 0
+              );
+              const bTime = Math.max(
+                bLatest,
+                typeof b.createdAtMs === 'number' ? b.createdAtMs : 0
+              );
               if (aTime !== bTime) return bTime - aTime;
               return a.name.localeCompare(b.name);
             }),
@@ -2332,7 +2392,11 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     return new Set(visibleSidebarItems.map((item) => item.id));
   }, [searchActive, visibleSidebarItems]);
   const pinnedItems = useMemo(
-    () => sortUpdatedItems(visibleSidebarItems.filter((item) => item.isPinned), sessionOrder),
+    () =>
+      sortUpdatedItems(
+        visibleSidebarItems.filter((item) => item.isPinned),
+        sessionOrder
+      ),
     [sessionOrder, visibleSidebarItems]
   );
   const updatedItems = useMemo(
@@ -2619,9 +2683,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   }, [closeMobileDrawer, resetMainBrain]);
 
   const setPendingMainBrainCardDrop = useSetAtom(pendingMainBrainCardDropAtom);
-  const setPendingMainBrainSessionMention = useSetAtom(
-    pendingMainBrainSessionMentionAtom
-  );
+  const setPendingMainBrainSessionMention = useSetAtom(pendingMainBrainSessionMentionAtom);
 
   const handleMainBrainCardDropped = useCallback(
     (payload: WfCardDragPayload) => {
@@ -2898,7 +2960,10 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
   );
   const projectSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, scrollBehavior: 'auto' })
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      scrollBehavior: 'auto',
+    })
   );
   const handleProjectDragEnd = useCallback(
     (event: DragEndEvent) => {
@@ -2972,80 +3037,80 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
                   const projectKeys = section.projects.map((project) =>
                     sidebarProjectKey(section.machineId, project.id)
                   );
-                  const canReorderProjects =
-                    canReorderSidebarSessions && projectKeys.length > 1;
+                  const canReorderProjects = canReorderSidebarSessions && projectKeys.length > 1;
                   const projectItems = section.projects.map((project) => {
-                  const machineId = section.machineId;
-                  const projectKey = sidebarProjectKey(machineId, project.id);
-                  const sessionsForProject =
-                    visibleWorkspaceLocalProjectSessionsByKey.get(projectKey) ?? [];
-                  const hasSelectedSession = Boolean(
-                    selectedSessionId && sessionsForProject.some((s) => s.id === selectedSessionId)
-                  );
-                  const collapsed =
-                    searchActive || hasSelectedSession
-                      ? false
-                      : (localProjectCollapseState[projectKey] ?? false);
-                  const rootPath =
-                    typeof project.rootPath === 'string' ? project.rootPath.trim() : '';
+                    const machineId = section.machineId;
+                    const projectKey = sidebarProjectKey(machineId, project.id);
+                    const sessionsForProject =
+                      visibleWorkspaceLocalProjectSessionsByKey.get(projectKey) ?? [];
+                    const hasSelectedSession = Boolean(
+                      selectedSessionId &&
+                      sessionsForProject.some((s) => s.id === selectedSessionId)
+                    );
+                    const collapsed =
+                      searchActive || hasSelectedSession
+                        ? false
+                        : (localProjectCollapseState[projectKey] ?? false);
+                    const rootPath =
+                      typeof project.rootPath === 'string' ? project.rootPath.trim() : '';
 
-                  return (
-                    <SortableLocalProjectBlock
-                      key={project.id}
-                      projectKey={projectKey}
-                      disabled={!canReorderProjects}
-                      groupRootIds={projectKeys}
-                      label={reorderProjectLabel}
-                    >
-                    <LocalProjectItem
-                      machineId={machineId}
-                      machineName={section.machineDisplayName}
-                      project={project}
-                      canRemoveProject={section.canRemoveProject}
-                      canNavigateProject={section.canNavigateProject}
-                      removalState={
-                        pendingLocalProjectRemovals.has(projectKey)
-                          ? onlineMachineIds.has(machineId)
-                            ? 'removing'
-                            : 'waiting_for_device'
-                          : null
-                      }
-                      collapsed={collapsed}
-                      isSelected={projectKey === selectedLocalProjectKey}
-                      sessionsForProject={sessionsForProject}
-                      preserveIncomingRootOrder={sessionOrderTouchesIds(
-                        sessionOrder,
-                        sessionsForProject.map((session) => session.id)
-                      )}
-                      onMoveSession={canReorderSidebarSessions ? handleMoveSession : undefined}
-                      childSessionsByParent={childSessionsByParent}
-                      liveSessionStatuses={liveSessionStatuses}
-                      resolveSessionAuthor={resolveSessionAuthor}
-                      formattedPath={rootPath || null}
-                      defaultSessionTitle={defaultSessionTitle}
-                      selectedSessionId={selectedSessionId}
-                      removeProjectLabel={removeProjectLabel}
-                      archiveTooltipLabel={archiveTooltipLabel}
-                      archiveActionLabel={archiveActionLabel}
-                      archiveConfirmLabel={archiveConfirmLabel}
-                      isMobile={isMobile}
-                      toggleLabel={toggleLabel}
-                      onNavigateProject={handleNavigateToProject}
-                      onNavigateSession={handleNavigateToSession}
-                      onArchive={handleArchiveSession}
-                      onRenameSession={handleRenameSession}
-                      onToggleSessionPinned={handleTogglePinSession}
-                      onCopySessionUrl={handleCopySessionUrl}
-                      onShareSessionWithTeam={handleRequestShareSession}
-                      sessionSharingById={sessionSharingById}
-                      collapsedOpenedBySessionIds={collapsedOpenedBySessionIds}
-                      onToggleOpenedBySessions={handleToggleOpenedBySessions}
-                      resolveOpenerRowId={resolveOpenerRowId}
-                      onToggleCollapsed={toggleLocalProjectCollapsed}
-                      onRequestRemoval={handleRequestRemoval}
-                    />
-                    </SortableLocalProjectBlock>
-                  );
+                    return (
+                      <SortableLocalProjectBlock
+                        key={project.id}
+                        projectKey={projectKey}
+                        disabled={!canReorderProjects}
+                        groupRootIds={projectKeys}
+                        label={reorderProjectLabel}
+                      >
+                        <LocalProjectItem
+                          machineId={machineId}
+                          machineName={section.machineDisplayName}
+                          project={project}
+                          canRemoveProject={section.canRemoveProject}
+                          canNavigateProject={section.canNavigateProject}
+                          removalState={
+                            pendingLocalProjectRemovals.has(projectKey)
+                              ? onlineMachineIds.has(machineId)
+                                ? 'removing'
+                                : 'waiting_for_device'
+                              : null
+                          }
+                          collapsed={collapsed}
+                          isSelected={projectKey === selectedLocalProjectKey}
+                          sessionsForProject={sessionsForProject}
+                          preserveIncomingRootOrder={sessionOrderTouchesIds(
+                            sessionOrder,
+                            sessionsForProject.map((session) => session.id)
+                          )}
+                          onMoveSession={canReorderSidebarSessions ? handleMoveSession : undefined}
+                          childSessionsByParent={childSessionsByParent}
+                          liveSessionStatuses={liveSessionStatuses}
+                          resolveSessionAuthor={resolveSessionAuthor}
+                          formattedPath={rootPath || null}
+                          defaultSessionTitle={defaultSessionTitle}
+                          selectedSessionId={selectedSessionId}
+                          removeProjectLabel={removeProjectLabel}
+                          archiveTooltipLabel={archiveTooltipLabel}
+                          archiveActionLabel={archiveActionLabel}
+                          archiveConfirmLabel={archiveConfirmLabel}
+                          isMobile={isMobile}
+                          toggleLabel={toggleLabel}
+                          onNavigateProject={handleNavigateToProject}
+                          onNavigateSession={handleNavigateToSession}
+                          onArchive={handleArchiveSession}
+                          onRenameSession={handleRenameSession}
+                          onToggleSessionPinned={handleTogglePinSession}
+                          onCopySessionUrl={handleCopySessionUrl}
+                          onShareSessionWithTeam={handleRequestShareSession}
+                          sessionSharingById={sessionSharingById}
+                          collapsedOpenedBySessionIds={collapsedOpenedBySessionIds}
+                          onToggleOpenedBySessions={handleToggleOpenedBySessions}
+                          resolveOpenerRowId={resolveOpenerRowId}
+                          onToggleCollapsed={toggleLocalProjectCollapsed}
+                          onRequestRemoval={handleRequestRemoval}
+                        />
+                      </SortableLocalProjectBlock>
+                    );
                   });
                   if (projectItems.length === 0) return null;
                   return (
@@ -3287,11 +3352,18 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     (sessionId: string) => allSidebarItems.some((item) => item.id === sessionId),
     [allSidebarItems]
   );
-  const openBrainJiangong = useCallback(() => {
-    if (!workspaceSlug) return;
-    closeMobileDrawer();
-    void router.navigate({ to: '/$workspaceName/jiangong', params: { workspaceName: workspaceSlug } });
-  }, [closeMobileDrawer, router, workspaceSlug]);
+  const openBrainJiangong = useCallback(
+    (task: BrainTask) => {
+      if (!workspaceSlug) return;
+      closeMobileDrawer();
+      void router.navigate({
+        to: '/$workspaceName/jiangong',
+        params: { workspaceName: workspaceSlug },
+        state: { brainTaskDetailFromSidebar: task.id },
+      });
+    },
+    [closeMobileDrawer, router, workspaceSlug]
+  );
   /**
    * 侧栏「要你处理 / 在跑」的来源。主脑泳道有 fresh 台账时，这两组只放主脑的
    * 等长官 / 进行中（kind=digest 不算），和首页、监工页顶上的数字是同一批；
@@ -3308,10 +3380,12 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     const rulings: Record<string, string | null> = { ...localCcRulings };
     const board = [...machineMetaMap.values()].flatMap((machine) => {
       if (!('wfBoard' in machine)) return [];
-      const data = machine.wfBoard as {
-        cards?: WfCardMeta[];
-        ccRulings?: Record<string, string | null>;
-      } | undefined;
+      const data = machine.wfBoard as
+        | {
+            cards?: WfCardMeta[];
+            ccRulings?: Record<string, string | null>;
+          }
+        | undefined;
       if (data?.ccRulings) Object.assign(rulings, data.ccRulings);
       return Array.isArray(data?.cards) ? data.cards : [];
     });
@@ -3320,10 +3394,19 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
         const item = items.get(session.id);
         if (!item || session.id === mainBrainSession?.id) return [];
         const project = session.project;
-        const directory = project?.kind === 'local'
-          ? visibleLocalProjectMap.get(sidebarProjectKey(session.machineId, project.localProjectId))?.project.rootPath
-          : undefined;
-        return [{ ...session, wf: workflowMeta.get(session.id), directory: directory ?? item.subtitle ?? undefined }];
+        const directory =
+          project?.kind === 'local'
+            ? visibleLocalProjectMap.get(
+                sidebarProjectKey(session.machineId, project.localProjectId)
+              )?.project.rootPath
+            : undefined;
+        return [
+          {
+            ...session,
+            wf: workflowMeta.get(session.id),
+            directory: directory ?? item.subtitle ?? undefined,
+          },
+        ];
       }),
       board,
       rulings,
@@ -3365,31 +3448,35 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
           key === 'attention'
             ? (session.awaitingUserSince ?? session.lastMessageAt ?? timeOf(session.createdAt))
             : undefined;
-        return [{
-          ...item,
-          title: row.title,
-          workflowAttentionAt: attentionAt,
-          hasUnreadMessages: hasSidebarUnread(session, {
-            isWorkflowCard: workflowMeta.has(session.id),
-            attentionAt,
-          }),
-          sectionLabel: sectionLabels[key],
-          workflowOwnerSessionId: row.ownerSessionId,
-          workflowStatus: key === 'running'
-            ? t('sidebar.workflow.round', '第 {{round}} 轮 · {{review}}', {
-                round: row.round,
-                review: reviewLabels[row.reviewStatus],
-              })
-            : undefined,
-          workflowReport: row.reportSessionId
-            ? {
-                sessionId: row.reportSessionId,
-                label: row.reportSessionId === row.sessionId
-                  ? t('sidebar.workflow.delivery', '交付会话')
-                  : t('sidebar.workflow.report', '验收报告'),
-              }
-            : undefined,
-        }];
+        return [
+          {
+            ...item,
+            title: row.title,
+            workflowAttentionAt: attentionAt,
+            hasUnreadMessages: hasSidebarUnread(session, {
+              isWorkflowCard: workflowMeta.has(session.id),
+              attentionAt,
+            }),
+            sectionLabel: sectionLabels[key],
+            workflowOwnerSessionId: row.ownerSessionId,
+            workflowStatus:
+              key === 'running'
+                ? t('sidebar.workflow.round', '第 {{round}} 轮 · {{review}}', {
+                    round: row.round,
+                    review: reviewLabels[row.reviewStatus],
+                  })
+                : undefined,
+            workflowReport: row.reportSessionId
+              ? {
+                  sessionId: row.reportSessionId,
+                  label:
+                    row.reportSessionId === row.sessionId
+                      ? t('sidebar.workflow.delivery', '交付会话')
+                      : t('sidebar.workflow.report', '验收报告'),
+                }
+              : undefined,
+          },
+        ];
       }),
     }));
     const other = grouped.other.flatMap((id) => {
@@ -3415,11 +3502,27 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
     return [
       ...brainSections,
       ...sections,
-      { key: 'other' as const, kind: 'sessions' as const, label: t('sidebar.workflow.other', '其他'), items: other },
+      {
+        key: 'other' as const,
+        kind: 'sessions' as const,
+        label: t('sidebar.workflow.other', '其他'),
+        items: other,
+      },
     ];
   }, [
-    allSidebarItems, localCcRulings, machineMetaMap, mainBrainSession?.id, organizeMode,
-    searchActive, sessions, sidebarSessionsById, t, visibleLocalProjectMap, workflowBrain, workflowMeta, workflowNow,
+    allSidebarItems,
+    localCcRulings,
+    machineMetaMap,
+    mainBrainSession?.id,
+    organizeMode,
+    searchActive,
+    sessions,
+    sidebarSessionsById,
+    t,
+    visibleLocalProjectMap,
+    workflowBrain,
+    workflowMeta,
+    workflowNow,
   ]);
 
   const acknowledgeAttention = (id: string, attentionAt?: number) => {
@@ -3439,31 +3542,35 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
             const { key, items } = section;
             return key === 'other' && otherWorkflowCollapsed
               ? []
-              : getVisibleUpdatedItems(sortUpdatedItems(items), false, true, collapsedOpenedBySessionIds)
-                  .map((item) => ({ kind: 'session' as const, sessionId: item.id, groupKey: key }));
+              : getVisibleUpdatedItems(
+                  sortUpdatedItems(items),
+                  false,
+                  true,
+                  collapsedOpenedBySessionIds
+                ).map((item) => ({ kind: 'session' as const, sessionId: item.id, groupKey: key }));
           })
         : buildSidebarNavigationItems({
-        sessionOrder,
-        organizeMode,
-        showFullSessionGroups,
-        collapsedOpenedBySessions: collapsedOpenedBySessionIds,
-        pinnedItems,
-        pinnedSectionCollapsed: searchActive ? false : pinnedSectionCollapsed,
-        workspace: {
-          localSections: keyboardNavLocalSections,
-          githubSectionCollapsed: false,
-          repoSessions: visibleWorkspaceRepoSessions,
-          repos,
-          chatSessions: visibleLocalProjectSections.flatMap((section) => section.chatSessions),
-          chatsCollapsed: searchActive ? false : chatsCollapsed,
-          machineSections: keyboardNavMachineSections,
-        },
-        updated: {
-          items: updatedItems,
-          collapsed: searchActive ? false : (updatedBucketCollapseState.all ?? false),
-          showFull: searchActive ? true : (updatedBucketShowFullState.all ?? false),
-        },
-      }),
+            sessionOrder,
+            organizeMode,
+            showFullSessionGroups,
+            collapsedOpenedBySessions: collapsedOpenedBySessionIds,
+            pinnedItems,
+            pinnedSectionCollapsed: searchActive ? false : pinnedSectionCollapsed,
+            workspace: {
+              localSections: keyboardNavLocalSections,
+              githubSectionCollapsed: false,
+              repoSessions: visibleWorkspaceRepoSessions,
+              repos,
+              chatSessions: visibleLocalProjectSections.flatMap((section) => section.chatSessions),
+              chatsCollapsed: searchActive ? false : chatsCollapsed,
+              machineSections: keyboardNavMachineSections,
+            },
+            updated: {
+              items: updatedItems,
+              collapsed: searchActive ? false : (updatedBucketCollapseState.all ?? false),
+              showFull: searchActive ? true : (updatedBucketShowFullState.all ?? false),
+            },
+          }),
     [
       chatsCollapsed,
       collapsedOpenedBySessionIds,
@@ -3547,7 +3654,7 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
                 if (session && section.key === 'attention') {
                   acknowledgeAttention(id, brainAttentionAt(task, session));
                 }
-                handleNavigateToSession(id);
+                handleNavigateToSession(id, undefined, task.id);
               }}
               onOpenJiangong={openBrainJiangong}
               isMobile={isMobile}
@@ -3557,12 +3664,20 @@ export function LoroAppSidebar({ className }: LoroAppSidebarProps) {
               <SidebarUpdatedSessionList
                 items={section.items}
                 labels={{ heading: section.label }}
-                headerAction={index === 0 ? <span aria-hidden="true" className="block size-6" /> : undefined}
+                headerAction={
+                  index === 0 ? <span aria-hidden="true" className="block size-6" /> : undefined
+                }
                 showEmptyHeading
                 now={workflowNow}
                 isMobile={isMobile}
-                collapsedBuckets={section.key === 'other' ? { all: otherWorkflowCollapsed } : undefined}
-                onToggleBucket={section.key === 'other' ? () => setOtherWorkflowCollapsed((value) => !value) : undefined}
+                collapsedBuckets={
+                  section.key === 'other' ? { all: otherWorkflowCollapsed } : undefined
+                }
+                onToggleBucket={
+                  section.key === 'other'
+                    ? () => setOtherWorkflowCollapsed((value) => !value)
+                    : undefined
+                }
                 toggleBucketLabel={section.label}
                 selectedItemId={updatedSelectedItemId}
                 onSelectItem={(id) => {

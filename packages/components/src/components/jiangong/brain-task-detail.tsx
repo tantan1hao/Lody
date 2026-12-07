@@ -19,17 +19,38 @@ import {
   type BrainLiveEntry,
   type BrainReceipt,
 } from './brain-live';
-import { fmtBrainTime, type BrainTask, type BrainTasksBoard } from './brain-tasks';
+import {
+  fmtBrainTime,
+  resolveBrainOwnerSession,
+  type BrainTask,
+  type BrainTasksBoard,
+} from './brain-tasks';
 
 const DETAIL_HISTORY_KEY = 'lodyBrainTaskDetail';
+const DETAIL_RETURN_KEY = 'lodyBrainTaskReturn';
 
-export function useBrainTaskDetails(board: BrainTasksBoard | null, machine: unknown, now: Date) {
+type OwnerSessionAccess = {
+  hasSession: (sessionId: string) => boolean;
+  open: (sessionId: string, taskId: string) => void;
+  currentSessionId?: string;
+};
+
+type RequestedDetail = { taskId: string; close: () => void };
+
+export function useBrainTaskDetails(
+  board: BrainTasksBoard | null,
+  machine: unknown,
+  now: Date,
+  sessionAccess?: OwnerSessionAccess,
+  requested?: RequestedDetail
+) {
   const meta = machine as Record<string, unknown> | undefined;
   const live = useMemo(() => parseBrainLive(meta?.brainLive), [meta?.brainLive]);
-  const [selectedId, setSelectedId] = useState<string>();
+  const returned = useRef(sessionAccess ? window.history.state?.[DETAIL_RETURN_KEY] : undefined);
+  const [selectedId, setSelectedId] = useState<string | undefined>(() => returned.current?.taskId);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const historyEntry = useRef<string | null>(null);
-  const selected = board?.tasks.find((task) => task.id === selectedId);
+  const historyEntry = useRef<string | null>(returned.current?.entry ?? null);
+  const selected = board?.tasks.find((task) => task.id === (selectedId ?? requested?.taskId));
 
   useEffect(() => {
     const onBack = () => {
@@ -51,17 +72,19 @@ export function useBrainTaskDetails(board: BrainTasksBoard | null, machine: unkn
       window.history.state?.[DETAIL_HISTORY_KEY] === historyEntry.current
     ) {
       window.history.back();
+    } else if (requested) {
+      requested.close();
     }
     historyEntry.current = null;
     setSelectedId(undefined);
-  }, []);
+  }, [requested]);
 
   useEffect(() => {
-    if (selectedId && !selected) close();
-  }, [close, selectedId, selected]);
+    if (board && selectedId && !selected) close();
+  }, [board, close, selectedId, selected]);
 
   const open = (task: BrainTask) => {
-    if (!historyEntry.current) {
+    if (!historyEntry.current && !requested) {
       returnFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const entry = `${Date.now()}-${Math.random()}`;
@@ -78,9 +101,20 @@ export function useBrainTaskDetails(board: BrainTasksBoard | null, machine: unkn
         )
       : [];
 
+  const resolveSession = (task: BrainTask) =>
+    resolveBrainOwnerSession(task, sessionAccess?.hasSession);
+  const visit = (task: BrainTask) => {
+    const sessionId = resolveSession(task);
+    if (sessionId && sessionAccess) sessionAccess.open(sessionId, task.id);
+    else open(task);
+  };
+  const selectedSession = selected && resolveSession(selected);
+
   return {
     live,
     open,
+    visit,
+    hasOwnerSession: (task: BrainTask) => Boolean(resolveSession(task)),
     dialog: selected && (
       <Dialog
         open
@@ -96,6 +130,10 @@ export function useBrainTaskDetails(board: BrainTasksBoard | null, machine: unkn
             event.preventDefault();
             if (event.currentTarget instanceof HTMLElement)
               event.currentTarget.focus({ preventScroll: true });
+            if (returned.current && event.currentTarget instanceof HTMLElement) {
+              event.currentTarget.scrollTop = returned.current.scrollTop;
+              returned.current = undefined;
+            }
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -110,6 +148,26 @@ export function useBrainTaskDetails(board: BrainTasksBoard | null, machine: unkn
             meta={meta}
             now={now}
             peers={peers}
+            noOwnerSession={Boolean(sessionAccess && !selectedSession)}
+            onOpenSession={
+              selectedSession && sessionAccess && selectedSession !== sessionAccess.currentSessionId
+                ? () => {
+                    const dialog = document.activeElement?.closest('[role="dialog"]');
+                    window.history.replaceState(
+                      {
+                        ...window.history.state,
+                        [DETAIL_RETURN_KEY]: {
+                          taskId: selected.id,
+                          entry: historyEntry.current,
+                          scrollTop: dialog?.scrollTop ?? 0,
+                        },
+                      },
+                      ''
+                    );
+                    sessionAccess.open(selectedSession, selected.id);
+                  }
+                : undefined
+            }
             onSelect={(task) => {
               const dialog = document.activeElement?.closest('[role="dialog"]');
               dialog?.scrollTo(0, 0);
@@ -123,6 +181,20 @@ export function useBrainTaskDetails(board: BrainTasksBoard | null, machine: unkn
   };
 }
 
+export function useBrainTaskStatus(status: string) {
+  const { t } = useTranslation();
+  switch (status) {
+    case '等长官':
+      return t('jiangong.ownerDetail.waiting');
+    case '进行中':
+      return t('jiangong.ownerDetail.running');
+    case '已完成':
+      return t('jiangong.ownerDetail.completed');
+    default:
+      return status;
+  }
+}
+
 export function BrainTaskDetail({
   task,
   live,
@@ -131,6 +203,8 @@ export function BrainTaskDetail({
   now,
   peers = [],
   onSelect,
+  noOwnerSession,
+  onOpenSession,
 }: {
   task: BrainTask;
   live?: BrainLiveEntry;
@@ -139,6 +213,8 @@ export function BrainTaskDetail({
   now: Date;
   peers?: BrainTask[];
   onSelect?: (task: BrainTask) => void;
+  noOwnerSession?: boolean;
+  onOpenSession?: () => void;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -156,14 +232,7 @@ export function BrainTaskDetail({
   }, [live?.last, expanded]);
 
   const running = task.status === '进行中';
-  const status =
-    task.status === '等长官'
-      ? t('jiangong.ownerDetail.waiting')
-      : running
-        ? t('jiangong.ownerDetail.running')
-        : task.status === '已完成'
-          ? t('jiangong.ownerDetail.completed')
-          : task.status;
+  const status = useBrainTaskStatus(task.status);
   const activity = brainActivity(task, live);
   const minutes = Math.max(0, Math.floor((now.getTime() - activity) / 60_000));
   const idle = activity > 0 && minutes >= 30;
@@ -200,6 +269,13 @@ export function BrainTaskDetail({
   return (
     <div className="min-w-0 space-y-4" data-brain-task-detail={task.id}>
       <DialogTitle className="pr-8 leading-snug">{task.title}</DialogTitle>
+      {onOpenSession ? (
+        <Button variant="outline" onClick={onOpenSession}>
+          {t('jiangong.ownerDetail.openSession')}
+        </Button>
+      ) : noOwnerSession ? (
+        <p className="text-sm text-muted-foreground">{t('jiangong.ownerDetail.noSession')}</p>
+      ) : null}
       <dl className="grid gap-2 text-sm">
         {fields
           .filter((field) => field.value)
