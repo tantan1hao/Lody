@@ -1886,6 +1886,7 @@
   "sessions.messageQueue.upNext": "接下来",
   "sessions.messageStatus.deliverNow": "重新发送",
   "sessions.messageStatus.deliverNowFailed": "送达失败，请重试",
+  "sessions.messageStatus.acceptedPendingHandoff": "执行端已收下，正在交给 agent。",
   "sessions.messageStatus.notDelivered": "未送达",
   "sessions.messageStatus.pendingApply": "引导中",
   "sessions.messageSendFailed": "消息发送失败，点击重试",

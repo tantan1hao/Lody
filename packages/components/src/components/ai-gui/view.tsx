@@ -34,9 +34,9 @@ import {
 import { useAtomValue } from 'jotai';
 import {
   failedSessionSendsAtom,
-  getRpcDeliveredTurnKey,
+  getRpcAcceptedTurnKey,
   retryingSessionSendsAtom,
-  rpcDeliveredTurnsAtom,
+  rpcAcceptedTurnsAtom,
 } from '@/atoms/session-dispatch-delivery';
 import { selectAtom } from 'jotai/utils';
 import { Virtualizer, type VirtualizerHandle } from 'virtua';
@@ -2947,17 +2947,28 @@ const UserMessageRowView = ({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const { addCommentReference } = useContext(SessionChatActionContext);
-  // The RPC fast-path ACK overlays "delivered" before the entry's CRDT status
-  // flip syncs back (the machine may run the whole turn before it can see the
-  // entry to flip it).
-  const rpcDeliveredTurns = useAtomValue(rpcDeliveredTurnsAtom);
-  const sendKey = getRpcDeliveredTurnKey(sessionId, message.id);
-  const rpcDelivered = rpcDeliveredTurns.has(sendKey);
+  // The dispatch-turn RPC ACK means "the executor stashed the turn", nothing
+  // more: the delivered checkmark follows the entry status the machine syncs
+  // back after the prompt was written to the agent.
+  const rpcAcceptedTurns = useAtomValue(rpcAcceptedTurnsAtom);
+  const sendKey = getRpcAcceptedTurnKey(sessionId, message.id);
+  const rpcAccepted = rpcAcceptedTurns.has(sendKey);
   const storedFailure = useAtomValue(failedSessionSendsAtom)[sendKey];
   const isRetryingSend = useAtomValue(retryingSessionSendsAtom).has(sendKey);
   const retryMessageSend = useContext(RetryMessageSendContext);
-  const isPendingApply = message.status === 'pending_apply' && !rpcDelivered;
-  const isDelivered = !isPendingApply && (isSessionHistoryDelivered(message) || rpcDelivered);
+  const isPendingApply = message.status === 'pending_apply' && !rpcAccepted;
+  // The machine's doc layer auto-marks the latest user entry 'seen' the
+  // moment it syncs (read receipt) — long before the prompt is written to the
+  // agent — so an explicit 'seen' status must not light the sender's delivered
+  // checkmark; it stays in the executor-accepted intermediate state. Legacy
+  // entries without a status field but read=true predate the status system
+  // and keep counting as delivered. A steer the agent applied is confirmed
+  // delivered by its applied ACK; an ordinary message is delivered only by
+  // its synced entry status.
+  const isDelivered =
+    !isPendingApply &&
+    (message.status !== 'seen') &&
+    (isSessionHistoryDelivered(message) || (message.status === 'pending_apply' && rpcAccepted));
   // Missing-history recovery negatively acknowledged this exact turn
   // (`SessionMeta.lastMissingHistoryUserMsgId`): the entry is visible but kept
   // out of every dispatch path permanently, so it renders as a terminal "not
@@ -2970,6 +2981,15 @@ const UserMessageRowView = ({
     message
   );
   const sendFailure = !isDelivered && !isUndelivered && !isPendingApply ? storedFailure : undefined;
+  // "Executor accepted, prompt not yet handed to the agent": the entry status
+  // is still pending and the sender has no failure. An honest intermediate
+  // state — not the checkmark, not a failure.
+  const isAcceptedPendingHandoff =
+    rpcAccepted &&
+    message.status !== 'pending_apply' &&
+    !isDelivered &&
+    !isUndelivered &&
+    !sendFailure;
   const pinCtx = useSessionPin();
   const showSendingSpinner =
     useIsMessageSendingVisible(message.id) && !isDelivered && !isUndelivered && !sendFailure;
@@ -3101,6 +3121,20 @@ const UserMessageRowView = ({
             <span className="inline-flex items-center gap-1 text-muted-foreground">
               <Clock3 className="h-3.5 w-3.5" strokeWidth={2} />
               {!isMobile ? t('sessions.messageStatus.pendingApply', 'Steering') : null}
+            </span>
+          ) : isAcceptedPendingHandoff ? (
+            <span
+              className="inline-flex items-center gap-1 text-muted-foreground"
+              title={t(
+                'sessions.messageStatus.acceptedPendingHandoff',
+                'Accepted by the executor, handing it to the agent'
+              )}
+            >
+              <Clock3 className="h-3.5 w-3.5" strokeWidth={2} />
+              {t(
+                'sessions.messageStatus.acceptedPendingHandoff',
+                'Accepted by the executor, handing it to the agent'
+              )}
             </span>
           ) : (
             <span title={isDelivered ? t('sessions.delivered') : t('sessions.sending')}>

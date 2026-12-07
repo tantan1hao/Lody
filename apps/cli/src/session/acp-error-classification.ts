@@ -183,7 +183,9 @@ export const shouldRecoverStaleACPConnectionPrompt = (args: {
   error: unknown;
   alreadyAttempted: boolean;
   hasPromptOutput: boolean;
+  processShuttingDown?: boolean;
 }): boolean =>
+  !args.processShuttingDown &&
   !args.alreadyAttempted &&
   !args.hasPromptOutput &&
   (isAgentDisconnectedError(args.error) || isAcpSessionNotFoundError(args.error));

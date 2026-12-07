@@ -3157,8 +3157,8 @@ describe('SessionDispatchWatcher', () => {
     }
   });
 
-  it('holds the dispatch-turn ACK until the agent handoff completes', async () => {
-    const sessionId = 'session-handoff-wait' as SessionId;
+  it('returns the dispatch-turn ACK immediately, without waiting for the agent handoff', async () => {
+    const sessionId = 'session-ack-immediate' as SessionId;
     const sessionMeta = {
       id: sessionId,
       machineId: 'machine-1',
@@ -3168,26 +3168,28 @@ describe('SessionDispatchWatcher', () => {
       agentType: 'codex',
       status: { type: 'idle' as const },
     };
-    let resolveHandoff!: (handedOff: boolean) => void;
-    const waitForUserTurnAgentHandoff = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveHandoff = resolve;
-        })
-    );
+    let releaseSessionDoc!: () => void;
+    const sessionDocGate = new Promise<void>((resolve) => {
+      releaseSessionDoc = resolve;
+    });
     const workspaceDocument = {
       repo: {
         getDocMeta: vi.fn(async () => ({ meta: sessionMeta })),
         upsertDocMeta: vi.fn(async () => {}),
         watch: vi.fn(() => ({ unsubscribe: vi.fn() })),
       },
-      getOrCreateSessionDoc: vi.fn(async () => ({
-        mirror: { subscribe: vi.fn(() => vi.fn()) },
-        getMetaState: vi.fn(async () => sessionMeta),
-        getHistory: vi.fn(async () => []),
-        updateHistory: vi.fn(async () => {}),
-        waitForRemoteSync: vi.fn(async () => {}),
-      })),
+      // The dispatch check chain hangs opening the session doc until the test
+      // releases it, proving the ACK is not held behind dispatch or handoff.
+      getOrCreateSessionDoc: vi.fn(async () => {
+        await sessionDocGate;
+        return {
+          mirror: { subscribe: vi.fn(() => vi.fn()) },
+          getMetaState: vi.fn(async () => sessionMeta),
+          getHistory: vi.fn(async () => []),
+          updateHistory: vi.fn(async () => {}),
+          waitForRemoteSync: vi.fn(async () => {}),
+        };
+      }),
       onMetaRoomSynced: vi.fn(() => vi.fn()),
     } as unknown as LoroDocumentManager;
 
@@ -3204,7 +3206,6 @@ describe('SessionDispatchWatcher', () => {
         })),
         getActiveUserTurnId: vi.fn(() => undefined),
         getTerminalUserTurnStatusWithoutEntry: vi.fn(() => undefined),
-        waitForUserTurnAgentHandoff,
         continueSession: vi.fn(async () => {}),
         startSession: vi.fn(async () => {}),
         cancelSession: vi.fn(async () => ({ success: true })),
@@ -3214,31 +3215,22 @@ describe('SessionDispatchWatcher', () => {
 
     const offer = watcher.offerRpcTurn({
       sessionId,
-      userTurnId: 'turn-handoff-1',
+      userTurnId: 'turn-ack-immediate-1',
       userId: 'user-1',
       timestamp: new Date().toISOString(),
-      inputConfig: { prompt: 'held until handoff' },
+      inputConfig: { prompt: 'acked before dispatch' },
     });
     await flushMicrotasks();
-    // The ACK is a delivery claim: it must not settle while the execution end
-    // has not yet written the prompt to the agent.
-    let settled = false;
-    void offer.then(() => {
-      settled = true;
-    });
-    await flushMicrotasks();
-    expect(settled).toBe(false);
-    expect(waitForUserTurnAgentHandoff).toHaveBeenCalledWith(
-      sessionId,
-      'turn-handoff-1',
-      expect.any(Number)
-    );
-    resolveHandoff(true);
+    // The ACK means exactly "this executor stashed the turn": it settles while
+    // the dispatch chain is still hanging, holds no control-channel slot, and
+    // never waits for the prompt to reach the agent.
     await expect(offer).resolves.toBe('accepted');
+    expect(workspaceDocument.getOrCreateSessionDoc).toHaveBeenCalled();
+    releaseSessionDoc();
   });
 
-  it('reports an error disposition when the agent handoff does not happen in time', async () => {
-    const sessionId = 'session-handoff-timeout' as SessionId;
+  it('ACKs a duplicate offer of an active turn immediately as duplicate', async () => {
+    const sessionId = 'session-ack-duplicate-active' as SessionId;
     const sessionMeta = {
       id: sessionId,
       machineId: 'machine-1',
@@ -3275,9 +3267,8 @@ describe('SessionDispatchWatcher', () => {
           hasBlockingPendingCreate: false,
           hasReusableSession: false,
         })),
-        getActiveUserTurnId: vi.fn(() => undefined),
         getTerminalUserTurnStatusWithoutEntry: vi.fn(() => undefined),
-        waitForUserTurnAgentHandoff: vi.fn(async () => false),
+        getActiveUserTurnId: vi.fn(() => 'turn-duplicate-active-1'),
         continueSession: vi.fn(async () => {}),
         startSession: vi.fn(async () => {}),
         cancelSession: vi.fn(async () => ({ success: true })),
@@ -3288,11 +3279,11 @@ describe('SessionDispatchWatcher', () => {
     await expect(
       watcher.offerRpcTurn({
         sessionId,
-        userTurnId: 'turn-handoff-timeout',
+        userTurnId: 'turn-duplicate-active-1',
         userId: 'user-1',
         timestamp: new Date().toISOString(),
-        inputConfig: { prompt: 'never handed off' },
+        inputConfig: { prompt: 'offered twice while active' },
       })
-    ).resolves.toBe('error');
+    ).resolves.toBe('duplicate');
   });
 });

@@ -153,7 +153,7 @@ import { currentWorkspaceSlugAtom } from '@/atoms';
 import { taskIndexRowsAtom } from '@/atoms/tasks';
 import { tasksFeatureEnabledAtom } from '@/atoms/settings';
 import { activeWorkspaceRuntimeAtom } from '@/atoms/runtime';
-import { failedSessionSendsAtom, getRpcDeliveredTurnKey } from '@/atoms/session-dispatch-delivery';
+import { failedSessionSendsAtom, getRpcAcceptedTurnKey } from '@/atoms/session-dispatch-delivery';
 import { browserOnlineAtom } from '@/atoms/control-connection';
 import {
   docMetaCacheReadyAtom,
@@ -2779,7 +2779,7 @@ export const SessionChatInterface = memo(
     // full age immediately after a reload instead of restarting the clock.
     const pendingDispatchAtMs = useMemo(() => {
       const trailing = sessionHistory.at(-1);
-      return trailing && failedSessionSends[getRpcDeliveredTurnKey(session.id, trailing.id)]
+      return trailing && failedSessionSends[getRpcAcceptedTurnKey(session.id, trailing.id)]
         ? null
         : resolveUnstartedTrailingDispatchAtMs(sessionHistory);
     }, [failedSessionSends, session.id, sessionHistory]);
@@ -3867,12 +3867,12 @@ export const SessionChatInterface = memo(
             userTurnId &&
             (!browserOnline || isMachineRemoved || sessionMachineOnlineStatus === 'offline')
           ) {
-            const key = getRpcDeliveredTurnKey(session.id, userTurnId);
+            const key = getRpcAcceptedTurnKey(session.id, userTurnId);
             setFailedSessionSends((previous) => ({ ...previous, [key]: 'offline' }));
             directDispatchInFlightRef.current = false;
             setInputActionState('ready');
           } else if (options?.requestDispatch && userTurnId) {
-            const key = getRpcDeliveredTurnKey(session.id, userTurnId);
+            const key = getRpcAcceptedTurnKey(session.id, userTurnId);
             void requestSessionDispatch(session.id, userTurnId, {
               inputConfig,
               machineId: session.machineId,

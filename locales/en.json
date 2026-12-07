@@ -1885,6 +1885,7 @@
   "sessions.messageQueue.upNext": "Up next",
   "sessions.messageStatus.deliverNow": "Deliver now",
   "sessions.messageStatus.deliverNowFailed": "Failed to deliver the message - please try again",
+  "sessions.messageStatus.acceptedPendingHandoff": "Accepted by the executor, handing it to the agent.",
   "sessions.messageStatus.notDelivered": "Not delivered",
   "sessions.messageStatus.pendingApply": "Steering",
   "sessions.messageSendFailed": "Failed to send message. Click to retry.",

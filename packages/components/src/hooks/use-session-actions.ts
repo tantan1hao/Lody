@@ -54,9 +54,9 @@ import {
   sessionMetaCountAtom,
 } from '@/atoms/doc-meta';
 import {
-  addRpcDeliveredTurn,
-  getRpcDeliveredTurnKey,
-  rpcDeliveredTurnsAtom,
+  addRpcAcceptedTurn,
+  getRpcAcceptedTurnKey,
+  rpcAcceptedTurnsAtom,
   failedSessionSendsAtom,
   retryingSessionSendsAtom,
   type SessionSendFailure,
@@ -545,8 +545,8 @@ function fireSessionDispatchTurnRpc(
     .requestSessionDispatchTurn(machineId, rpcArgs)
     .then((response) => {
       if (response?.accepted) {
-        store.set(rpcDeliveredTurnsAtom, (previous) =>
-          addRpcDeliveredTurn(previous, getRpcDeliveredTurnKey(sessionId, userTurnId))
+        store.set(rpcAcceptedTurnsAtom, (previous) =>
+          addRpcAcceptedTurn(previous, getRpcAcceptedTurnKey(sessionId, userTurnId))
         );
         onDelivery?.();
         return true;
@@ -857,7 +857,7 @@ export function useSessionActions(): SessionActions {
           .getState()
           .history.find((item) => item.id === userTurnId && item.role === 'user')
       );
-      const deliveryKey = getRpcDeliveredTurnKey(sessionId, userTurnId);
+      const deliveryKey = getRpcAcceptedTurnKey(sessionId, userTurnId);
       const updateDelivery = (failure?: SessionSendFailure) => {
         store.set(failedSessionSendsAtom, (previous) => {
           if (failure) return { ...previous, [deliveryKey]: failure };
@@ -871,7 +871,7 @@ export function useSessionActions(): SessionActions {
         options?.delivery === 'retry' &&
         (!entry ||
           isSessionHistoryDelivered(entry) ||
-          store.get(rpcDeliveredTurnsAtom).has(deliveryKey))
+          store.get(rpcAcceptedTurnsAtom).has(deliveryKey))
       ) {
         updateDelivery();
         return;
@@ -948,7 +948,7 @@ export function useSessionActions(): SessionActions {
 
   const retrySessionDispatch = useCallback(
     async (sessionId: SessionId, userTurnId: string, machineId: MachineId) => {
-      const key = getRpcDeliveredTurnKey(sessionId, userTurnId);
+      const key = getRpcAcceptedTurnKey(sessionId, userTurnId);
       const inFlight = store.get(retryingSessionSendsAtom);
       if (inFlight.has(key) || !store.get(failedSessionSendsAtom)[key]) return;
       store.set(retryingSessionSendsAtom, new Set(inFlight).add(key));
@@ -1002,7 +1002,7 @@ export function useSessionActions(): SessionActions {
     async (sessionId: SessionId, userTurnId: string, outcome: 'queue' | 'cancel') => {
       if (!runtime) throw new Error('Runtime not ready');
       const inputConfig = await runtime.withSessionStore(sessionId, (sessionStore) => {
-        if (store.get(rpcDeliveredTurnsAtom).has(getRpcDeliveredTurnKey(sessionId, userTurnId))) {
+        if (store.get(rpcAcceptedTurnsAtom).has(getRpcAcceptedTurnKey(sessionId, userTurnId))) {
           return null;
         }
         let config: SessionTurnInputConfig | undefined;
@@ -1069,8 +1069,8 @@ export function useSessionActions(): SessionActions {
         { timeoutMs: STEER_DELIVERY_TIMEOUT_MS }
       );
       if (response?.applied) {
-        store.set(rpcDeliveredTurnsAtom, (previous) =>
-          addRpcDeliveredTurn(previous, getRpcDeliveredTurnKey(sessionId, userTurnId))
+        store.set(rpcAcceptedTurnsAtom, (previous) =>
+          addRpcAcceptedTurn(previous, getRpcAcceptedTurnKey(sessionId, userTurnId))
         );
         return true;
       }

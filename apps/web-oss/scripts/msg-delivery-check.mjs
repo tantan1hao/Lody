@@ -130,7 +130,7 @@ const cliOrigin = `http://127.0.0.1:${ports.cli}`;
 console.log(`[ports] base=${basePort} web=${ports.web} cli=${ports.cli} streams=${ports.streams} lease=${ports.lease} splits=${ports.browserRpcRes},${ports.browserSession},${ports.browserOther}`);
 
 // ── Web fixture: static dist + well-known + Streams proxy with test gates ────
-const gates = { swallowRpcResponses: false, holdSessionStreams: false };
+const gates = { swallowRpcResponses: false, holdSessionDocReads: false };
 const heldStreams = [];
 const releaseHeldStreams = () => {
   for (const entry of heldStreams.splice(0)) entry.release();
@@ -153,6 +153,10 @@ const ossConfigFor = (origin) => JSON.stringify({
   releaseManifestUrl: 'https://127.0.0.1/1/release.json',
 });
 const socketsByPort = new Map();
+// Sockets currently serving session-room doc reads. The resend-lost scenario
+// cuts exactly these (not the control/meta rooms) so the phone's session-doc
+// stream cannot keep pushing status updates while everything else stays up.
+const sessionRoomSockets = new Set();
 const trackSockets = (server) => {
   const port = server.address().port;
   server.on('connection', (socket) => {
@@ -169,6 +173,17 @@ const cutBrowserStreams = () => {
     for (const socket of socketsByPort.get(port) ?? []) { socket.destroy(); cut++; }
   }
   return cut;
+};
+const trackSessionRoomSocket = (req, pathname) => {
+  if (req.socket.localPort !== ports.cli && pathname.includes(':s:')) {
+    sessionRoomSockets.add(req.socket);
+    req.socket.once('close', () => sessionRoomSockets.delete(req.socket));
+  }
+};
+const cutSessionRoomSockets = () => {
+  const cut = [...sessionRoomSockets];
+  for (const socket of cut) socket.destroy();
+  return cut.length;
 };
 
 const mimeTypes = {
@@ -229,6 +244,7 @@ const holdUpstream = (req, res, corsHeaders) => {
 
 const handleStreams = (req, res, corsHeaders, pathname) => {
   const localPort = req.socket.localPort;
+  trackSessionRoomSocket(req, pathname);
   const startedAtMs = Date.now();
   proxyEvent('ds_request', { method: req.method, path: pathname, port: localPort });
   res.once('finish', () => proxyEvent('ds_done', { method: req.method, path: pathname, port: localPort, status: res.statusCode, durationMs: Date.now() - startedAtMs }));
@@ -246,8 +262,16 @@ const handleStreams = (req, res, corsHeaders, pathname) => {
     res.writeHead(200, { 'content-type': 'application/json', ...corsHeaders });
     return res.end('{}');
   }
-  if (gates.holdSessionStreams && (req.method === 'GET' || req.method === 'HEAD') && localPort === ports.browserSession) {
-    proxyEvent('session_stream_held', { path: pathname });
+  // Hold every browser-side doc read that is not an RPC room, on every origin
+  // port (the phone reconnects across the split ports; a single-port hold leaks
+  // through a new connection). The execution end's own port is never held.
+  if (
+    gates.holdSessionDocReads &&
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    localPort !== ports.cli &&
+    !pathname.includes(':rpc:')
+  ) {
+    proxyEvent('session_doc_read_held', { path: pathname, port: localPort });
     return holdUpstream(req, res, corsHeaders);
   }
   const chunks = [];
@@ -671,11 +695,16 @@ const waitDeliveredByText = async (page, text, timeoutMs) =>
       async () =>
         await page.evaluate(
           (needle) =>
-            [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')].some(
+            [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')]
+              .filter((item) => (item.getAttribute('data-session-turn-id') ?? '').includes('-'))
+              .some(
               (item) =>
                 (item.textContent ?? '').trim() === needle &&
                 Boolean(
-                  item.closest('div[class*="group/usermsg"]')?.querySelector('[title="已送达"]')
+                    (item
+                      .closest('div[class*="group/usermsg"]')
+                      ?.querySelector('[title="已送达"]') ?? { getClientRects: () => [] }
+                    ).getClientRects().length > 0
                 )
             ),
           text
@@ -708,22 +737,65 @@ const armDeliveredTimer = (page, marker) =>
     window.__wfDeliveredAt = null;
     const observer = new MutationObserver(() => {
       if (window.__wfDeliveredAt) return;
-      const rows = [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')];
+      // Only durable history rows count: queue-preview mirror rows carry
+      // numeric ids and can briefly show an unrelated delivered mark.
+      const rows = [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')]
+        .filter((item) => (item.getAttribute('data-session-turn-id') ?? '').includes('-'));
       const row = rows.find(
         (item) =>
           (item.textContent ?? '').includes(window.__wfMarker) &&
-          item
+          (item
             .closest('div[class*="group/usermsg"]')
-            ?.querySelector('[title="已送达"]')
+            ?.querySelector('[title="已送达"]') ?? { getClientRects: () => [] }
+          ).getClientRects().length > 0
       );
       if (row) {
         window.__wfDeliveredAt = Date.now();
+        window.__wfDeliveredRowId = row.getAttribute('data-session-turn-id');
+        window.__wfDeliveredRowText = (row.textContent ?? '').slice(0, 80);
+        const deliveredGroup = row.closest('div[class*="group/usermsg"]');
+        window.__wfDeliveredGroupHtml = deliveredGroup
+          ? deliveredGroup.outerHTML.slice(0, 3000)
+          : null;
+        try {
+          const fiberKey = Object.keys(row).find((key) => key.startsWith('__reactFiber$'));
+          let fiber = fiberKey ? row[fiberKey] : null;
+          for (let depth = 0; fiber && depth < 25; depth += 1) {
+            const message = fiber.memoizedProps?.message ?? fiber.pendingProps?.message;
+            if (message && typeof message === 'object' && 'status' in message) {
+              window.__wfDeliveredEntryState = {
+                status: message.status ?? null,
+                read: message.read ?? null,
+                finished: message.finished ?? null,
+                id: message.id ?? null,
+              };
+              break;
+            }
+            fiber = fiber.return;
+          }
+        } catch (error) {
+          window.__wfDeliveredEntryState = { error: String(error) };
+        }
         observer.disconnect();
       }
     });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
   }, marker);
 const readDeliveredTime = (page) => page.evaluate(() => window.__wfDeliveredAt ?? null);
+const armIntermediateTimer = (page) =>
+  page.evaluate(() => {
+    const title = '执行端已收下，正在交给 agent。';
+    window.__wfIntermediateAt = null;
+    const observer = new MutationObserver(() => {
+      if (window.__wfIntermediateAt) return;
+      if (document.querySelector(`[title="${title}"]`)) {
+        window.__wfIntermediateAt = Date.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+const readIntermediateTime = (page) => page.evaluate(() => window.__wfIntermediateAt ?? null);
 
 // Visible-leaf text scan. Playwright's getByText matches ancestors too, and
 // '.last()' can land on a hidden portal copy of a status string and hang even
@@ -762,14 +834,16 @@ const dumpDiagnostics = async (name) => {
   try {
     dump.url = page.url();
     dump.rows = await page.evaluate(() =>
-      [...document.querySelectorAll('[data-session-turn-id]')].map((row) => ({
-        id: row.getAttribute('data-session-turn-id'),
-        role: row.getAttribute('data-session-turn-role'),
-        text: (row.textContent ?? '').slice(0, 400),
-        delivered: Boolean(
-          row.closest('div[class*="group/usermsg"]')?.querySelector('[title="已送达"]')
-        ),
-      }))
+      [...document.querySelectorAll('[data-session-turn-id]')]
+        .filter((row) => (row.getAttribute('data-session-turn-id') ?? '').includes('-'))
+        .map((row) => ({
+          id: row.getAttribute('data-session-turn-id'),
+          role: row.getAttribute('data-session-turn-role'),
+          text: (row.textContent ?? '').slice(0, 400),
+          delivered: Boolean(
+            row.closest('div[class*="group/usermsg"]')?.querySelector('[title="已送达"]')
+          ),
+        }))
     );
     dump.localStorage = await page.evaluate(() => ({
       sendFailures: localStorage.getItem('lody-session-send-failures'),
@@ -798,7 +872,7 @@ const scenario = async (name, body) => {
     // the phone to online, and bring the execution end back if a scenario
     // stopped it on its failure path.
     gates.swallowRpcResponses = false;
-    gates.holdSessionStreams = false;
+    gates.holdSessionDocReads = false;
     releaseHeldStreams();
     if (browserOffline) await setPhoneOffline(page, false).catch(() => {});
     if (cliChild?.exitCode !== null && cliChild?.exitCode !== undefined) {
@@ -864,6 +938,7 @@ await scenario('normal-send', async (result) => {
   const text = `WFMSG1 ${runId}`;
   result.sentText = text;
   await armDeliveredTimer(page, text);
+  await armIntermediateTimer(page);
   const sentAt = await sendMessage(page, text);
   const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'normal send receipt');
   result.agentReceivedAt = receipt.records[0].ts;
@@ -879,6 +954,20 @@ await scenario('normal-send', async (result) => {
     throw error;
   }
   result.uiDeliveredAt = iso(await readDeliveredTime(page));
+  result.details.deliveredRowId = await page.evaluate(() => window.__wfDeliveredRowId ?? null);
+  const intermediateSeenAt = await readIntermediateTime(page);
+  result.details.intermediateSeenAt = intermediateSeenAt ? iso(intermediateSeenAt) : null;
+  // The dispatch-turn ACK means "the executor stashed the turn": between the
+  // ACK and the synced processing status the bubble must show the honest
+  // intermediate state, never the delivered checkmark and never a failure.
+  if (!intermediateSeenAt) {
+    throw new Error('executor-accepted intermediate state was never rendered');
+  }
+  if (intermediateSeenAt > Date.parse(result.uiDeliveredAt)) {
+    throw new Error(
+      `intermediate state (${iso(intermediateSeenAt)}) appeared after the checkmark (${result.uiDeliveredAt})`
+    );
+  }
   result.details.replyVisibleAt = await page
     .getByText(`Completed ${text}`, { exact: false })
     .first()
@@ -890,6 +979,7 @@ await scenario('normal-send', async (result) => {
   if (agentReceiptMs > Date.parse(result.uiDeliveredAt)) {
     throw new Error(`checkmark (${result.uiDeliveredAt}) appeared before the agent receipt (${result.agentReceivedAt})`);
   }
+  result.details.checkmarkAfterReceiptMs = Date.parse(result.uiDeliveredAt) - agentReceiptMs;
   await sleep(2500);
   const copies = countPromptRecords('request', receipt.records[0].text).length;
   result.copies = copies;
@@ -1069,7 +1159,7 @@ await scenario('send-fail-receipt-lost', async (result) => {
   result.sentText = text;
   await openSession(page, sessionIds.s3);
   gates.swallowRpcResponses = true;
-  gates.holdSessionStreams = true;
+  gates.holdSessionDocReads = true;
   try {
     await sendMessage(page, text);
     await waitUntil(async () => Boolean(await findTurnId(page, text)), 15000, 'receipt-lost bubble');
@@ -1092,7 +1182,7 @@ await scenario('send-fail-receipt-lost', async (result) => {
       .evaluate(() => localStorage.getItem('lody-session-send-failures'))
       .catch(() => null);
     gates.swallowRpcResponses = false;
-    gates.holdSessionStreams = false;
+    gates.holdSessionDocReads = false;
     releaseHeldStreams();
     result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 30000));
     if (sawFailure) {
@@ -1112,10 +1202,91 @@ await scenario('send-fail-receipt-lost', async (result) => {
     result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl', 'shots/03c-receipt-lost-failed.png', 'shots/03c-receipt-lost-recovered.png'];
   } finally {
     gates.swallowRpcResponses = false;
-    gates.holdSessionStreams = false;
+    gates.holdSessionDocReads = false;
     releaseHeldStreams();
   }
 });
+
+
+// 3d) Receipt lost AND the phone cannot see the synced status either: the
+// failure marker is guaranteed to appear for a message the agent already
+// received; triple-clicking resend must still land at exactly one copy.
+await scenario('resend-after-receipt-lost', async (result) => {
+  const text = `WFDEADD ${runId}`;
+  result.sentText = text;
+  await openSession(page, sessionIds.s3);
+  gates.swallowRpcResponses = true;
+  gates.holdSessionDocReads = true;
+  // Sever the already-open session-room streams: the hold only catches new
+  // reads, so without this the phone keeps receiving pushes on its existing
+  // connection and the failure marker never becomes guaranteed.
+  cutSessionRoomSockets();
+  try {
+    await sendMessage(page, text);
+    await waitUntil(async () => Boolean(await findTurnId(page, text)), 15000, 'resend-lost bubble');
+    const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'resend-lost prompt receipt');
+    result.agentReceivedAt = receipt.records[0].ts;
+    result.receivedText = receipt.records[0].text;
+    // No ACK (swallowed) and no status sync (doc reads held): the 15s RPC
+    // timeout must surface an honest failure marker with the real reason.
+    await waitForVisibleText(page, '没发出去', 25000, 'resend-lost failure visible');
+    const statusText = (await page.locator('[role="status"]').last().innerText()).trim();
+    result.details.failureStatus = statusText;
+    if (/执行机器拒绝|rejected/i.test(statusText)) {
+      throw new Error(`resend-lost failure claimed a rejection that never happened: ${statusText}`);
+    }
+    await shot(page, '03d-resend-lost-failed');
+    const recordsBeforeRetry = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text)).length;
+    if (recordsBeforeRetry !== 1) throw new Error(`agent had ${recordsBeforeRetry} copies before resending`);
+    // Let the retry's request through. The phone's response read stays broken
+    // while the doc freeze is on (its doc-pool sockets were cut on purpose
+    // and the response-room live read is a known fragile path), so the
+    // receiver-side evidence below is what counts, not the phone's ACK.
+    gates.swallowRpcResponses = false;
+    const dispatchRequestsBeforeResend = readProxyEvents().filter(
+      (event) => event.event === 'dispatch_turn_request'
+    ).length;
+    const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
+    await retry.waitFor({ state: 'visible', timeout: 20000 });
+    let clicks = 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
+      await sleep(120);
+    }
+    result.details.resendClicks = clicks;
+    if (clicks < 1) throw new Error('no resend click landed on the failed bubble');
+    await sleep(1500);
+    // The resend really reached the executor: at least one new dispatch-turn
+    // request passed the proxy after the failure marker was visible.
+    const dispatchRequestsAfterResend = readProxyEvents().filter(
+      (event) => event.event === 'dispatch_turn_request'
+    ).length;
+    result.details.resendDispatchRequests = dispatchRequestsAfterResend - dispatchRequestsBeforeResend;
+    if (dispatchRequestsAfterResend <= dispatchRequestsBeforeResend) {
+      throw new Error('resend clicks never produced a dispatch-turn request');
+    }
+    // Release the freeze: the buffered session doc data flows, the synced
+    // status (the executor already ran this turn) hides the marker and
+    // lights the delivered checkmark.
+    gates.holdSessionDocReads = false;
+    releaseHeldStreams();
+    result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 45000));
+    await sleep(2500);
+    const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+    result.copies = records.length;
+    if (records.length !== 1) throw new Error(`after triple resend expected exactly 1 copy, found ${records.length}`);
+    if ((await visibleLeafTextCount(page, '没发出去')) > 0) throw new Error('failure marker stuck after resend recovery');
+    const bubbles = await page.getByText(text, { exact: true }).count();
+    if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
+    result.details.dispatchTurnRequestsTotal = readProxyEvents().filter((event) => event.event === 'dispatch_turn_request').length;
+    result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl', 'shots/03d-resend-lost-failed.png'];
+  } finally {
+    gates.swallowRpcResponses = false;
+    gates.holdSessionDocReads = false;
+    releaseHeldStreams();
+  }
+});
+
 
 // 4) Offline catch-up: five segments produced while the phone is away come
 // back exactly once, in order, within ten seconds of reconnection.
@@ -1126,6 +1297,10 @@ await scenario('offline-catchup', async (result) => {
   result.sentText = text;
   await sendMessage(page, text);
   await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'catchup prompt receipt');
+  // The turn is now running on the execution end: the phone must show the
+  // running indicator before it goes offline, so "this round shows as ended"
+  // below is a real transition, not a vacuous absence.
+  await page.getByText(/^(思考中|探索中)$/).first().waitFor({ state: 'visible', timeout: 15000 });
   await setPhoneOffline(page, true);
   const expected = [1, 2, 3, 4, 5].map((index) => `WFCATCHUP ${tag} ${index}/5`);
   await waitUntil(async () => agentRecordsMatching('request', (record) => record.event === 'agent_message_chunk').length >= 5, 30000, 'five segments produced');
@@ -1157,6 +1332,9 @@ await scenario('offline-catchup', async (result) => {
   );
   result.details.catchupMs = Date.now() - onlineAt;
   await shot(page, '04-catchup-recovered');
+  // This round shows as ended: the running indicator is gone and stays gone.
+  await page.getByText(/^(思考中|探索中)$/).first().waitFor({ state: 'hidden', timeout: 10000 });
+  result.details.turnEndedIndicator = 'absent after recovery';
   for (let cycle = 1; cycle <= 3; cycle++) {
     await setPhoneOffline(page, true);
     await sleep(1200);
@@ -1199,9 +1377,20 @@ await scenario('offline-catchup', async (result) => {
     const readerTexts = await readerPage.evaluate(() =>
       [...document.querySelectorAll('[data-session-turn-id]')].map((row) => row.textContent ?? '')
     );
-    const readerPositions = expected.map((segment) => readerTexts.findIndex((t) => t.includes(segment)));
+    const readerJoined = readerTexts.join('\u0000');
+    const readerCounts = Object.fromEntries(
+      expected.map((segment) => [segment, readerJoined.split(segment).length - 1])
+    );
+    result.details.readerSegmentCounts = readerCounts;
+    if (Object.values(readerCounts).some((count) => count !== 1)) {
+      throw new Error(`independent reader segment counts wrong: ${JSON.stringify(readerCounts)}`);
+    }
+    const readerPositions = expected.map((segment) => readerJoined.indexOf(segment));
     result.details.readerSegmentPositions = readerPositions;
     if (readerPositions.some((p) => p < 0)) throw new Error(`independent reader missed segments: ${JSON.stringify(readerPositions)}`);
+    if (readerPositions.some((p, i) => i > 0 && p <= readerPositions[i - 1])) {
+      throw new Error(`independent reader segments out of order: ${JSON.stringify(readerPositions)}`);
+    }
   } finally {
     await readerPage.context().close();
   }
@@ -1293,10 +1482,77 @@ await scenario('ack-then-cli-restart', async (result) => {
   result.copies = records.length;
   result.agentReceivedAt = records[0]?.ts ?? null;
   result.receivedText = records[0]?.text ?? null;
+  // The stale-ACP prompt replay used to duplicate this turn during shutdown
+  // (the prompt was already written to the agent when the connection broke);
+  // replay is now suppressed while the process is shutting down, so the
+  // checkmark-then-restart measurement must land at exactly one copy.
+  if (records.length !== 1) {
+    throw new Error(`checkmark-then-restart delivered ${records.length} copies, expected exactly 1`);
+  }
   result.details.measurement =
-    'checkmark observed, then the execution end was killed and restarted; the receipt-log copy count above is the measured outcome';
+    'checkmark observed, then the execution end was killed and restarted; the receipt log must show exactly one copy';
   result.evidence = ['agent/request.jsonl', 'shots/06-ack-before-kill.png', 'logs/cli.log'];
 });
+
+
+// 7) Cold start after an execution-end restart: the ACK is immediate while
+// the agent respawn + initialize + session restore take real time, so the
+// honest intermediate state must be plainly visible before the checkmark.
+await scenario('cold-start-intermediate-state', async (result) => {
+  const text = `WFCOLD ${runId}`;
+  result.sentText = text;
+  await openSession(page, sessionIds.s1);
+  const slowInitPath = path.join(dirs.control, 'slow-init');
+  await fsp.writeFile(slowInitPath, 'on\n');
+  try {
+    cliChild.kill('SIGTERM');
+    await new Promise((resolve) => cliChild.once('close', resolve));
+    cliChild = await startCli();
+    await sleep(2000);
+    await armDeliveredTimer(page, text);
+    await armIntermediateTimer(page);
+    await sendMessage(page, text);
+    // The ACK means "the executor stashed the turn": it must appear while the
+    // slow agent is still coming up, with no failure marker in sight.
+    await page.getByText('执行端已收下，正在交给 agent', { exact: false }).first().waitFor({ state: 'visible', timeout: 20000 });
+    if ((await visibleLeafTextCount(page, '没发出去')) > 0) {
+      throw new Error('cold start showed a failure marker instead of the intermediate state');
+    }
+    await shot(page, '07-cold-start-intermediate');
+    const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'cold-start prompt receipt');
+    result.agentReceivedAt = receipt.records[0].ts;
+    result.receivedText = receipt.records[0].text;
+    // The processing status the checkmark follows is written after the prompt
+    // reaches the agent, so the checkmark must appear a beat later. Wait for
+    // it instead of reading a not-yet-fired observer (whose null would read
+    // as the epoch).
+    await waitUntil(async () => Boolean(await readDeliveredTime(page)), 30000, 'cold-start delivered check');
+    result.uiDeliveredAt = iso(await readDeliveredTime(page));
+    result.details.deliveredRowId = await page.evaluate(() => window.__wfDeliveredRowId ?? null);
+    result.details.deliveredGroupHtmlHead = await page.evaluate(() =>
+      (window.__wfDeliveredGroupHtml ?? '').slice(0, 1200)
+    );
+    result.details.deliveredEntryState = await page.evaluate(
+      () => window.__wfDeliveredEntryState ?? null
+    );
+    const intermediateSeenAt = await readIntermediateTime(page);
+    result.details.intermediateSeenAt = intermediateSeenAt ? iso(intermediateSeenAt) : null;
+    if (!intermediateSeenAt) throw new Error('cold-start intermediate observer never fired');
+    const agentReceiptMs = Date.parse(result.agentReceivedAt);
+    if (agentReceiptMs > Date.parse(result.uiDeliveredAt)) {
+      throw new Error(`checkmark (${result.uiDeliveredAt}) appeared before the agent receipt (${result.agentReceivedAt})`);
+    }
+    await sleep(2500);
+    const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+    result.copies = records.length;
+    if (records.length !== 1) throw new Error(`cold start delivered ${records.length} copies, expected exactly 1`);
+    await shot(page, '07-cold-start-delivered');
+    result.evidence = ['agent/request.jsonl', 'logs/cli.log', 'shots/07-cold-start-intermediate.png', 'shots/07-cold-start-delivered.png'];
+  } finally {
+    await fsp.rm(slowInitPath, { force: true });
+  }
+});
+
 
 // ── Report ───────────────────────────────────────────────────────────────────
 const finishedAt = Date.now();
@@ -1312,7 +1568,8 @@ const report = {
   scenarios: scenarioResults,
   limits: [
     'The local server and the production nginx both serve /ds/ over HTTP/1.1 (ops/lody-oss/nginx-public-web.inc uses proxy_http_version 1.1 with no http2 on the listener), so the browser per-origin connection budget applies to the real entry too; the product manages inside it and this check only splits test loopback ports so the harness does not starve the pool.',
-    'Scenario 1 additionally asserts the delivered check never precedes the agent receipt log entry; the receipt log timestamp is written by the fake agent on stdin read.',
+    'The dispatch-turn ACK returns immediately (executor stashed the turn) and never occupies a control-channel slot; the delivered checkmark follows the entry status the machine syncs back after the prompt was written to the agent. Scenario 1 and the cold-start scenario assert the executor-accepted intermediate state renders between the ACK and the checkmark, and that the checkmark never precedes the agent receipt log entry (the receipt timestamp is written by the fake agent on stdin read).',
+    'The stale-ACP prompt replay during process shutdown is suppressed (apps/cli/src/lib/cli-process-shutdown-state.ts); the checkmark-then-restart measurement asserts exactly one agent receipt. A stale connection that breaks outside shutdown can still be indistinguishable from a never-delivered prompt; that pre-existing release behavior is a documented limit, not a verified fix.',
   ],
 };
 await fsp.writeFile(path.join(proof, 'delivery.json'), JSON.stringify(report, null, 2) + '\n');

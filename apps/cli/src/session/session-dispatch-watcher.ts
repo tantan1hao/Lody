@@ -405,13 +405,6 @@ export class SessionDispatchWatcher {
   private static readonly RPC_TURN_STASH_TTL_MS = 10 * 60_000;
 
   /**
-   * Upper bound on how long a dispatch-turn ACK waits for the prompt to be
-   * written to the agent. Must stay under the caller's RPC timeout so the
-   * machine still answers before the phone gives up.
-   */
-  private static readonly RPC_TURN_AGENT_HANDOFF_ACK_WAIT_MS = 12_000;
-
-  /**
    * Per-session verify-with-retry fibers for transient access-verification
    * failures. Present only while a turn is being re-verified in the background;
    * interrupted on success, definitive denial, supersession by a newer turn, or
@@ -693,7 +686,7 @@ export class SessionDispatchWatcher {
         return finish('already-terminal');
       }
       if (this.deps.executionService.getActiveUserTurnId?.(sessionId) === userTurnId) {
-        return finish((await this.awaitAgentHandoffForAck(sessionId, userTurnId)) ? 'duplicate' : 'error');
+        return finish('duplicate');
       }
 
       const inputBlocks = normalizeSessionInputBlocks(
@@ -732,11 +725,12 @@ export class SessionDispatchWatcher {
         `[${sessionId}] RPC turn ${userTurnId} stashed for dispatch (duplicate=${wasStashed})`
       );
       this.activateRpcTurn(sessionId);
-      // The ACK is a delivery claim the phone renders as a "delivered"
-      // checkmark: hold it until the prompt was actually written to the
-      // agent. A stashed-but-not-yet-handed-off turn must not look delivered.
-      const handedOff = await this.awaitAgentHandoffForAck(sessionId, userTurnId);
-      return finish(!handedOff ? 'error' : wasStashed ? 'duplicate' : 'accepted');
+      // The ACK means exactly "this executor stashed the turn and will run
+      // it"; it returns immediately and never occupies a control-channel
+      // slot. The phone renders the ACK as an intermediate state and lights
+      // the delivered checkmark only from the entry status this machine
+      // syncs back after the prompt is written to the agent.
+      return finish(wasStashed ? 'duplicate' : 'accepted');
     } catch (error) {
       span.fail(error, { disposition: 'error' });
       this.deps.logger.error(
@@ -744,24 +738,6 @@ export class SessionDispatchWatcher {
       );
       return 'error';
     }
-  }
-
-  /**
-   * Wait for the agent handoff behind an ACK. Returns true when it is safe to
-   * claim delivery (handoff confirmed, unknown on an execution end that does
-   * not report handoffs yet, or the turn is already being tracked elsewhere);
-   * false when the bounded wait expired.
-   */
-  private async awaitAgentHandoffForAck(
-    sessionId: SessionId,
-    userTurnId: string
-  ): Promise<boolean> {
-    const handedOff = await this.deps.executionService.waitForUserTurnAgentHandoff?.(
-      sessionId,
-      userTurnId,
-      SessionDispatchWatcher.RPC_TURN_AGENT_HANDOFF_ACK_WAIT_MS
-    );
-    return handedOff !== false;
   }
 
   hasPendingDispatch(sessionId: SessionId): boolean {

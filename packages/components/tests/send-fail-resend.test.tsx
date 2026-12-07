@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import { act } from 'react';
+import { createStore, Provider } from 'jotai';
 import { createRoot } from 'react-dom/client';
-import { Provider } from 'jotai';
 import { expect, it } from 'vitest';
 import type { SessionHistoryParsed, SessionId } from '@lody/shared';
 
+import { rpcAcceptedTurnsAtom } from '../src/atoms/session-dispatch-delivery';
 import { MessageRowView } from '../src/components/ai-gui/view';
 import { initI18n } from '../src/i18n';
 
@@ -45,7 +46,7 @@ it('restores a failed bubble with its resend action and hides the failure after 
         <Provider>
           <MessageRowView
             sessionId={sessionId}
-            message={{ ...message, status: 'seen', read: true }}
+            message={{ ...message, status: 'processing', read: true }}
           />
         </Provider>
       );
@@ -55,5 +56,70 @@ it('restores a failed bubble with its resend action and hides the failure after 
   } finally {
     await act(async () => root.unmount());
     localStorage.removeItem(storageKey);
+  }
+});
+
+it('shows the executor-accepted state until the entry status confirms handoff', async () => {
+  await initI18n('en');
+  const sessionId = 'session-accepted-pending' as SessionId;
+  const message = {
+    id: 'accepted-turn',
+    role: 'user',
+    userId: 'test-user',
+    items: [{ type: 'text', text: 'Accepted text' }],
+    status: 'pending',
+    timestamp: '2026-12-07T08:00:00.000Z',
+    read: false,
+  } satisfies SessionHistoryParsed;
+  const store = createStore();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      store.set(rpcAcceptedTurnsAtom, new Set([`${sessionId}:${message.id}`]));
+    });
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <MessageRowView sessionId={sessionId} message={message} />
+        </Provider>
+      );
+    });
+    // The dispatch-turn ACK means "the executor stashed the turn": an honest
+    // intermediate state — not the delivered checkmark, not a failure.
+    expect(container.textContent).toContain('Accepted text');
+    expect(container.textContent).toContain(
+      'Accepted by the executor, handing it to the agent.'
+    );
+    expect(container.textContent).not.toContain('Not sent');
+    expect(container.querySelector('[title="Delivered"]')).toBeNull();
+
+    // The machine's doc layer auto-marks the latest user entry 'seen' the
+    // moment it syncs — that read receipt precedes the prompt handoff and must
+    // keep the honest intermediate state, not the delivered checkmark.
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <MessageRowView sessionId={sessionId} message={{ ...message, status: 'seen', read: true }} />
+        </Provider>
+      );
+    });
+    expect(container.textContent).toContain('Accepted by the executor, handing it to the agent.');
+    expect(container.querySelector('[title="Delivered"]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <MessageRowView
+            sessionId={sessionId}
+            message={{ ...message, status: 'processing', read: true }}
+          />
+        </Provider>
+      );
+    });
+    expect(container.textContent).not.toContain('Accepted by the executor');
+    expect(container.querySelector('[title="Delivered"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
   }
 });

@@ -154,12 +154,21 @@ lines.on('line', (line) => {
   }
   const { id, method, params } = message;
   if (method === 'initialize') {
-    reply(id, {
-      protocolVersion: 1,
-      agentCapabilities: { loadSession: true, _meta: steeringMeta },
-      agentInfo: { name: `wf-msg-delivery-${channel}`, version: '1.0.0' },
-      authMethods: [],
-    });
+    void (async () => {
+      // The check script drops a "slow-init" control file to stretch the
+      // executor-accepted -> prompt-written window (cold start) so the honest
+      // intermediate bubble state is observable.
+      if (existsSync(join(controlDir, 'slow-init'))) {
+        record({ event: 'slow_initialize_wait', ms: 1500 });
+        await sleep(1500);
+      }
+      reply(id, {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, _meta: steeringMeta },
+        agentInfo: { name: `wf-msg-delivery-${channel}`, version: '1.0.0' },
+        authMethods: [],
+      });
+    })();
   } else if (method === 'session/new') {
     const sessionId = randomUUID();
     adoptSession(sessionId);
