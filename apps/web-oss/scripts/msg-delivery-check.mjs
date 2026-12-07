@@ -2514,9 +2514,10 @@ await scenario('legacy-processing-after-interruption', async (result) => {
 
 const withMetaRepo = async (inspect) => {
   const load = (name) => import(pathToFileURL(requireFromComponents.resolve(name).replace(/\.cjs$/, '.js')).href);
-  const [{ LoroRepo }, { StreamsTransportAdapter }] = await Promise.all([
+  const [{ LoroRepo }, { StreamsTransportAdapter }, { streamsSnapshotCodec }] = await Promise.all([
     load('loro-repo'),
     load('loro-repo/transport/streams'),
+    import('../../../packages/shared/src/streams-snapshot-codec.ts'),
   ]);
   const repo = await LoroRepo.create({});
   try {
@@ -2526,6 +2527,10 @@ const withMetaRepo = async (inspect) => {
       metaStreamId: 'lw_local:meta',
       docStreamId: (id) => id,
       auth: () => undefined,
+      // lw_local:meta stores a zstd snapshot. Session sync already passes this
+      // codec; without it meta sync throws internal_error and the capability
+      // bit is never readable.
+      snapshotCodec: streamsSnapshotCodec,
       persistence: { mode: 'ephemeral' },
     }));
     return await inspect(repo);
