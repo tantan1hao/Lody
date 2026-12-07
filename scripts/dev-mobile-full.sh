@@ -116,6 +116,19 @@ function configureFixtures(server) {
   server.middlewares.use(async (req, res, next) => {
     const url = req.url?.split('?')[0];
     if (url === '/.well-known/lody-oss.json') {
+      // Acceptance can slow only this 1 KB probe. 190 KB/s does not, by itself,
+      // push it past the slow-network threshold.
+      const delayFile = process.env.LODY_DEV_PROBE_DELAY_FILE;
+      let extraDelay = 0;
+      if (delayFile) {
+        try {
+          const ms = Number(readFileSync(delayFile, 'utf8'));
+          if (ms > 0) extraDelay = ms;
+        } catch {
+          // No file yet: answer immediately.
+        }
+      }
+      if (extraDelay > 0) await delay(extraDelay);
       sendJson(res, ossJson);
       return;
     }

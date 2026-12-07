@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useMatchRoute, useParams } from '@tanstack/react-router';
 import { mobileDrawerOpenAtom, mobileGlassPowerSaveAtom } from '../../atoms';
-import { lodyConnectionUiStateAtom } from '../../atoms/control-connection';
+import { dataSaverAtom, lodyConnectionUiStateAtom } from '../../atoms/control-connection';
 import { mobileSyncPhaseAtom } from '../../atoms/mobile-sync-indicator';
 import { useMobileSyncPhaseDriver } from '../../hooks/use-mobile-sync-phase-driver';
 import { MobileConnectionStatus } from './mobile-connection-status';
@@ -10,6 +10,7 @@ import { watchMobileGlassMode } from './mobile-glass';
 import { ErrorBoundary } from '../error-boundary';
 import { MobileSidebarDrawer } from './mobile-sidebar-drawer';
 import { isElectronRenderer } from '@/lib/electron';
+import { isNativeAppShell } from '@/lib/native-platform';
 import {
   getMobileMainLayoutContentClassName,
   getMobileMainLayoutRootClassName,
@@ -84,6 +85,8 @@ export function MobileWorkspaceLayout({
   }, [mobileGlassPowerSave]);
   const connectionUiState = useAtomValue(lodyConnectionUiStateAtom);
   const syncPhase = useAtomValue(mobileSyncPhaseAtom);
+  const dataSaver = useAtomValue(dataSaverAtom);
+  const showSessionStatus = onSessionRoute && (isNativeAppShell() || !dataSaver);
 
   return (
     <div className={getMobileMainLayoutRootClassName()}>
@@ -127,8 +130,8 @@ export function MobileWorkspaceLayout({
             <TerminalDockHost />
           </Suspense>
         ) : null}
-        {/* The home header has its own pill; the session view gets this one. */}
-        {onSessionRoute ? (
+        {/* The slow-network row takes the session pill's place on web. */}
+        {showSessionStatus ? (
           <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 flex justify-center px-16">
             <MobileConnectionStatus
               className="min-w-0 max-w-[12rem]"

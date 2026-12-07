@@ -48,7 +48,7 @@ export function WebWorkspaceLayout({ children }: { children: ReactNode }) {
     return (
       <div
         className={cn(
-          'flex h-svh w-full overflow-hidden bg-background',
+          'flex h-full w-full overflow-hidden bg-background',
           NATIVE_KEYBOARD_OFFSET_CLASS,
           windowsTitleBarPadding
         )}
@@ -74,7 +74,7 @@ export function WebWorkspaceLayout({ children }: { children: ReactNode }) {
   return (
     <div
       className={cn(
-        'flex h-svh w-full overflow-hidden bg-background',
+        'flex h-full w-full overflow-hidden bg-background',
         NATIVE_KEYBOARD_OFFSET_CLASS,
         windowsTitleBarPadding
       )}

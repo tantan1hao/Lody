@@ -220,12 +220,19 @@ function RootApp() {
               <>
                 <Toaster />
                 <RuntimeProvider>
-                  <SlowNetworkBanner />
-                  {/* Location-driven effects and the Outlet boundary subscribe to
-                      router state in these two small components, so a navigation
-                      no longer re-renders the whole provider stack above. */}
-                  <RootLocationEffects />
-                  <RootOutletBoundary />
+                  {/* The banner is a row in this column, not a fixed overlay.
+                      The outlet then fills whatever height is left, so the bar
+                      can only move page content by its own height. */}
+                  <div className="flex h-full min-h-0 flex-col">
+                    <SlowNetworkBanner />
+                    <div className="flex min-h-0 flex-1 flex-col">
+                      {/* Location-driven effects and the Outlet boundary subscribe to
+                          router state in these two small components, so a navigation
+                          no longer re-renders the whole provider stack above. */}
+                      <RootLocationEffects />
+                      <RootOutletBoundary />
+                    </div>
+                  </div>
                 </RuntimeProvider>
                 {/* <TanStackRouterDevtools /> */}
               </>
