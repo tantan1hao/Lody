@@ -797,6 +797,13 @@ const armIntermediateTimer = (page) =>
   });
 const readIntermediateTime = (page) => page.evaluate(() => window.__wfIntermediateAt ?? null);
 
+// The failure line is a <span role="status"> inside the failed message row,
+// but the merged release added a mobile sync pill that also carries
+// role="status" (「同步中…」/「已是最新」) later in the DOM. Scope the read to
+// the status element that actually reports the send failure.
+const readFailureStatusText = (page) =>
+  page.locator('[role="status"]').filter({ hasText: '没发出去' }).last().innerText();
+
 // Visible-leaf text scan. Playwright's getByText matches ancestors too, and
 // '.last()' can land on a hidden portal copy of a status string and hang even
 // though the visible one is on screen, so the checks below scan leaf elements
@@ -1078,7 +1085,7 @@ await scenario('send-fail-cli-down', async (result) => {
   await sleep(1500);
   await sendMessage(page, text);
   await waitForVisibleText(page, '没发出去', 25000, 'send failure visible');
-  const statusText = await page.locator('[role="status"]').last().innerText();
+  const statusText = await readFailureStatusText(page);
   await shot(page, '03a-cli-down-failed');
   const turnId = await findTurnId(page, text);
   if (!turnId) throw new Error('failed bubble has no turn id');
@@ -1118,7 +1125,7 @@ await scenario('send-fail-phone-offline', async (result) => {
   await setPhoneOffline(page, true);
   await sendMessage(page, text);
   await waitForVisibleText(page, '没发出去', 25000, 'send failure visible');
-  const statusText = await page.locator('[role="status"]').last().innerText();
+  const statusText = await readFailureStatusText(page);
   await shot(page, '03b-offline-failed');
   const recordsBefore = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
   if (recordsBefore.length !== 0) throw new Error(`agent received ${recordsBefore.length} copies while the phone was offline`);
@@ -1172,7 +1179,7 @@ await scenario('send-fail-receipt-lost', async (result) => {
     try {
       await waitForVisibleText(page, '没发出去', 22000, 'receipt-lost failure visible');
       sawFailure = true;
-      result.details.failureStatus = (await page.locator('[role="status"]').last().innerText()).trim();
+      result.details.failureStatus = (await readFailureStatusText(page)).trim();
       await shot(page, '03c-receipt-lost-failed');
     } catch {
       result.details.failureStatus = 'not shown before delivery';
@@ -1230,7 +1237,7 @@ await scenario('resend-after-receipt-lost', async (result) => {
     // No ACK (swallowed) and no status sync (doc reads held): the 15s RPC
     // timeout must surface an honest failure marker with the real reason.
     await waitForVisibleText(page, '没发出去', 25000, 'resend-lost failure visible');
-    const statusText = (await page.locator('[role="status"]').last().innerText()).trim();
+    const statusText = (await readFailureStatusText(page)).trim();
     result.details.failureStatus = statusText;
     if (/执行机器拒绝|rejected/i.test(statusText)) {
       throw new Error(`resend-lost failure claimed a rejection that never happened: ${statusText}`);
