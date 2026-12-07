@@ -135,6 +135,11 @@ type FixtureOptions = {
   clock: { now: number };
   beforeScan?: () => Promise<void>;
   recoverInterruptedPrompt?: SessionExecutionService['recoverInterruptedPrompt'];
+  /**
+   * Flock write time of `latestUserMsgId`, once that pointer is visible.
+   * This is the machine clock of the write, not the phone's message timestamp.
+   */
+  pointerWrittenAtMs?: number;
 };
 
 const createFixture = (options: FixtureOptions) => {
@@ -204,6 +209,17 @@ const createFixture = (options: FixtureOptions) => {
           await options.beforeScan?.();
           return [{ key: ['e', roomId], value: true }];
         }),
+        getEntry: (key: readonly unknown[]) => {
+          if (options.pointerWrittenAtMs === undefined) return undefined;
+          if (key[2] !== 'latestUserMsgId') return undefined;
+          if (typeof meta.latestUserMsgId !== 'string' || meta.latestUserMsgId.length === 0) {
+            return undefined;
+          }
+          return {
+            data: meta.latestUserMsgId,
+            clock: { physicalTime: options.pointerWrittenAtMs },
+          };
+        },
       }),
       getDocMeta: vi.fn(async () => ({ meta })),
       upsertDocMeta,
@@ -508,6 +524,70 @@ describe('stale backlog on the first look after startup', () => {
     await vi.waitFor(() => expect(fixture.dispatchCount()).toBe(1), { timeout: 3_000 });
     await settle();
     expect(fixture.dispatchCount()).toBe(1);
+    expect(failureNotices(fixture.readHistory())).toHaveLength(0);
+  });
+
+  it('refuses a 45 minute pending row when the startup scan finishes before that session is first checked', async () => {
+    const clock = { now: Date.parse('2026-12-08T12:00:00.000Z') };
+    const turnId = 'turn-after-scan';
+    const fixture = createFixture({
+      clock,
+      history: [
+        turn({
+          id: turnId,
+          text: 'lying there',
+          timestamp: iso(clock.now - 45 * MINUTE),
+          status: 'pending',
+          read: false,
+        }),
+      ],
+      pointerWrittenAtMs: clock.now - 5_000,
+    });
+
+    await fixture.watcher.start();
+    await fixture.bootstrap;
+    expect(fixture.dispatchCount()).toBe(0);
+    expect(fixture.updateHistory).not.toHaveBeenCalled();
+
+    fixture.meta.latestUserMsgId = turnId;
+    await fixture.watcher.enqueueSessionCheck(fixture.sessionId);
+    await settle();
+
+    const history = fixture.readHistory();
+    const notices = failureNotices(history);
+    expect(fixture.dispatchCount()).toBe(0);
+    expect(notices).toHaveLength(1);
+    expect(noticeMessage(notices[0]!)).toContain('没有自动执行');
+    expect(noticeMessage(notices[0]!)).toContain('45');
+    expect(history.find((entry) => entry.id === turnId)).toMatchObject({
+      status: 'failed',
+      promptDelivery: 'not-sent',
+    });
+    expect(userRows(history)).toHaveLength(1);
+  });
+
+  it('runs a slow-clock message checked after the scan when the pointer was written after this process started', async () => {
+    const clock = { now: Date.parse('2026-12-08T12:00:00.000Z') };
+    const turnId = 'turn-live-slow';
+    const fixture = createFixture({
+      clock,
+      history: [
+        turn({
+          id: turnId,
+          text: 'slow but live',
+          timestamp: iso(clock.now - 3 * 60 * MINUTE),
+          status: 'pending',
+          read: false,
+        }),
+      ],
+      pointerWrittenAtMs: clock.now + 1_000,
+    });
+
+    await fixture.watcher.start();
+    await fixture.bootstrap;
+    fixture.meta.latestUserMsgId = turnId;
+    await fixture.watcher.enqueueSessionCheck(fixture.sessionId);
+    await vi.waitFor(() => expect(fixture.dispatchCount()).toBe(1), { timeout: 3_000 });
     expect(failureNotices(fixture.readHistory())).toHaveLength(0);
   });
 

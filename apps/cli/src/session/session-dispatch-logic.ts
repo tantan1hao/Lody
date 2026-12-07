@@ -379,6 +379,24 @@ export function isOlderThanStaleBacklog(ageMs: number): boolean {
   return ageMs > STALE_BACKLOG_MAX_AGE_MS;
 }
 
+/**
+ * The startup scan can finish before this process first reads a session.
+ * A pointer whose flock write is older than this process was already stored;
+ * the phone timestamp is a different clock and must not be compared here.
+ */
+export function pointerWrittenBeforeProcess(
+  writtenAtMs: number | undefined,
+  processStartedAtMs: number | undefined
+): boolean {
+  return (
+    typeof writtenAtMs === 'number' &&
+    Number.isFinite(writtenAtMs) &&
+    typeof processStartedAtMs === 'number' &&
+    Number.isFinite(processStartedAtMs) &&
+    writtenAtMs < processStartedAtMs
+  );
+}
+
 export type StaleBacklogVerdict = { action: 'allow' } | { action: 'refuse'; ageMs: number };
 
 /**

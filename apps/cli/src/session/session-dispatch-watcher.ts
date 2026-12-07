@@ -38,6 +38,7 @@ import {
 import type { SessionUserResolver, SessionUserProfile } from './session-user-resolver';
 import {
   decideStaleBacklog,
+  pointerWrittenBeforeProcess,
   findNextDispatchableUserTurn,
   getPendingUserTurnActivationId,
   hasPendingUserTurnActivation,
@@ -465,9 +466,12 @@ export class SessionDispatchWatcher {
   /**
    * True from start() until the first owned-session scan finishes. Checks
    * enqueued in this window keep the flag even if they run slightly later.
-   * Live checks after the scan do not age-gate.
+   * A check enqueued after the scan still age-gates a pointer that was
+   * written before this process started.
    */
   private startupBacklogOpen = false;
+  /** Machine clock at start(). Not the phone's message timestamp. */
+  private processStartedAtMs: number | undefined;
   /** Turns an explicit resend token already accepted. Age must not refuse them. */
   private readonly explicitRedeliveries = new Set<string>();
   private lifecycleGeneration = 0;
@@ -490,6 +494,7 @@ export class SessionDispatchWatcher {
     }
     this.lifecycleGeneration += 1;
     this.started = true;
+    this.processStartedAtMs = this.nowMs();
     this.startupBacklogOpen = true;
 
     this.detachMetaRoomSyncedListener = this.deps.workspaceDocument.onMetaRoomSynced((reason) => {
@@ -2700,6 +2705,28 @@ export class SessionDispatchWatcher {
     return this.deps.now?.() ?? Date.now();
   }
 
+  /**
+   * Flock clock of `latestUserMsgId` when it still names `turnId`.
+   * Absent or unreadable fails open: a live send must not be refused
+   * just because the startup scan already closed.
+   */
+  private pointerWrittenAtMs(sessionId: SessionId, turnId: string): number | undefined {
+    try {
+      const flock = this.deps.workspaceDocument.repo.getMeta();
+      if (typeof flock.getEntry !== 'function') {
+        return undefined;
+      }
+      const entry = flock.getEntry(['m', getSessionRoomId(sessionId), 'latestUserMsgId']);
+      if (!entry || entry.data !== turnId) {
+        return undefined;
+      }
+      const writtenAt = entry.clock?.physicalTime;
+      return typeof writtenAt === 'number' && Number.isFinite(writtenAt) ? writtenAt : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private static staleBacklogNoticeId(turnId: string): string {
     return `system-notice-stale-${turnId}`;
   }
@@ -2735,7 +2762,14 @@ export class SessionDispatchWatcher {
         lifecycleGeneration,
         startupBacklog
       );
-      if (!nextUserTurn || !startupBacklog) {
+      const startupLook =
+        startupBacklog ||
+        (nextUserTurn != null &&
+          pointerWrittenBeforeProcess(
+            this.pointerWrittenAtMs(sessionId, nextUserTurn.id),
+            this.processStartedAtMs
+          ));
+      if (!nextUserTurn || !startupLook) {
         return nextUserTurn;
       }
       const redeliveryKey = `${sessionId}:${nextUserTurn.id}`;
