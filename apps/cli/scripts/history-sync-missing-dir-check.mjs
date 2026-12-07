@@ -229,6 +229,7 @@ async function makeDaemon(label) {
   let child;
   let machineId;
   let runLogName;
+  let startedAt;
 
   function post(payload) {
     assert(machineId && running(child), 'Control requests require a verified running CLI');
@@ -276,6 +277,7 @@ async function makeDaemon(label) {
         // The checked preload replaces both listens and connections for the
         // desktop's lease, before importing any of the actual CLI code.
         assert(Number(env.LODY_MSG_DELIVERY_LEASE_PORT) !== 17789);
+        startedAt = new Date().toISOString();
         runLogName = attempt ? logName.replace('.log', `-retry-${attempt}.log`) : logName;
         child = launch(
           process.execPath,
@@ -308,7 +310,9 @@ async function makeDaemon(label) {
         } catch (error) {
           await stop(child);
           if (
-            !/address already in use|EADDRINUSE|another instance/i.test(child.output) ||
+            !/address already in use|EADDRINUSE|already owns the local agent runtime/i.test(
+              child.output
+            ) ||
             attempt === 4
           )
             throw error;
@@ -367,7 +371,10 @@ async function makeDaemon(label) {
       const warnings = content
         .flatMap((log) => log.split('\n'))
         .filter(
-          (line) => line.includes('[WARN]') && line.includes('History sync skipped for project')
+          (line) =>
+            line.slice(0, 24) >= startedAt &&
+            line.includes('[WARN]') &&
+            line.includes('History sync skipped for project')
         );
       if (warnings.length) {
         await fs.writeFile(
