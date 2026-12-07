@@ -11,7 +11,7 @@ const require = createRequire(new URL('../../packages/components/package.json', 
 const { chromium, expect } = require('@playwright/test');
 const { machineId, sessionId, turnId } = runningFixture;
 
-export async function assertColdRpcRecovery({ dist, log }) {
+export async function assertColdRpcRecovery({ dist, log, exhaust = false }) {
   const html = await readFile(join(dist, 'index.html'), 'utf8');
   const rpcPath = html.match(/data-module="workspace-machine-rpc" data-src="([^"]+)"/)?.[1];
   const chatPath = html.match(/data-module="chat-landing" data-src="([^"]+)"/)?.[1];
@@ -80,14 +80,15 @@ export async function assertColdRpcRecovery({ dist, log }) {
       const url = new URL(incoming.url, upstream);
       const path = url.pathname;
       const originalRpc = path === rpcPath && !url.search;
-      const cut = originalRpc && ++originals === 1;
+      const replay = path === rpcPath && url.searchParams.has('lody-module-retry');
+      const cut = (originalRpc && ++originals === 1) || (exhaust && replay);
       if (originalRpc && !cut) {
         record({ event: 'original-url-request', url: incoming.url, status: 503 });
         outgoing.writeHead(503).end();
         return;
       }
       if (path === chatPath) await chat.promise;
-      if (path === rpcPath && !cut) {
+      if (path === rpcPath && !originalRpc) {
         record({ event: 'rpc-retry-request', url: incoming.url });
         await retry.promise;
       }
@@ -281,6 +282,26 @@ export async function assertColdRpcRecovery({ dist, log }) {
       await expect(stop).toBeVisible({ timeout: 15_000 });
       await stop.click();
       record({ event: 'stop-clicked' });
+      if (exhaust) {
+        const failure = page.locator('[data-deferred-download-failure]');
+        const reload = failure.getByRole('button', { name: '重试', exact: true });
+        await expect(reload).toBeVisible({ timeout: 15_000 });
+        assert.deepEqual(
+          events
+            .filter(({ event }) => event === 'rpc-reset')
+            .map(({ url }) => new URL(url, origin).search),
+          ['', '?lody-module-retry=1', '?lody-module-retry=2']
+        );
+        assert.ok(!events.some(({ event }) => event === 'cancel-request'));
+        record({ event: 'rpc-retries-exhausted', copy: await failure.innerText() });
+        await reload.click();
+        await expect(stop).toBeVisible({ timeout: 20_000 });
+        await expect(failure).toHaveCount(0);
+        assert.ok(!events.some(({ event }) => event === 'cancel-request'));
+        record({ event: 'recovered-running-session' });
+        await stop.click();
+        record({ event: 'stop-clicked-after-recovery' });
+      }
       await expect
         .poll(() => events.find(({ event }) => event === 'cancel-response-readback'), {
           timeout: 10_000,
@@ -291,20 +312,28 @@ export async function assertColdRpcRecovery({ dist, log }) {
       assert.ok(
         events.some(
           ({ event, url, status }) =>
-            event === 'rpc-complete' && url.includes('?lody-module-retry=') && status === 200
+            event === 'rpc-complete' &&
+            url.includes(exhaust ? '?lody-deferred-retry=' : '?lody-module-retry=') &&
+            status === 200
         )
       );
-      // A second literal import reveals whether this engine reuses the failed entry.
-      const requestsBeforeRepeat = originals;
-      const rejected = await page.evaluate(async (url) => {
-        try {
-          await import(url);
-          return false;
-        } catch {
-          return true;
-        }
-      }, rpcPath);
-      record({ event: 'same-url-import', rejected, newRequests: originals - requestsBeforeRepeat });
+      if (!exhaust) {
+        // A second literal import reveals whether this engine reuses the failed entry.
+        const requestsBeforeRepeat = originals;
+        const rejected = await page.evaluate(async (url) => {
+          try {
+            await import(url);
+            return false;
+          } catch {
+            return true;
+          }
+        }, rpcPath);
+        record({
+          event: 'same-url-import',
+          rejected,
+          newRequests: originals - requestsBeforeRepeat,
+        });
+      }
       record({ event: 'stop-finished' });
       return events;
     } finally {

@@ -21,14 +21,13 @@ const retryViewKey = 'lody:deferred-mobile-view';
 function recoverMobileView(): MobileHomeViewSelection | undefined {
   try {
     const saved = sessionStorage.getItem(retryViewKey);
-    sessionStorage.removeItem(retryViewKey);
     if (!saved) return;
-    const { path, selection } = JSON.parse(saved);
-    if (
-      path === location.pathname &&
-      ['inbox', 'chat', 'projects', 'tasks'].includes(selection?.tab)
-    ) {
-      return selection;
+    const { path, selection }: { path?: unknown; selection?: Partial<MobileHomeViewSelection> } =
+      JSON.parse(saved);
+    if (path !== location.pathname || !selection || typeof selection.query !== 'string') return;
+    const { tab, query } = selection;
+    if (tab === 'inbox' || tab === 'chat' || tab === 'projects' || tab === 'tasks') {
+      return { tab, query, command: '' };
     }
   } catch {
     // Invalid or unavailable storage leaves the usual route selection in place.
@@ -140,7 +139,13 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
     recoverMobileView
   );
   useEffect(() => {
-    if (openedView && selfHostedWeb) rememberMobileRetryView(openedView);
+    if (!openedView || !selfHostedWeb) return;
+    rememberMobileRetryView(openedView);
+    try {
+      sessionStorage.removeItem(retryViewKey);
+    } catch {
+      // The restored selection has already been applied in this document.
+    }
   }, [openedView, selfHostedWeb]);
   const [pendingTab, setPendingTab] = useState<MobileHomeViewSelection['tab']>();
   const [isPending, startTransition] = useTransition();

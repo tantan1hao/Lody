@@ -142,6 +142,16 @@ try {
     afterRef.startsWith(await buildRef(currentDist)),
     'Rebuild apps/web-oss at the current HEAD'
   );
+  await assertColdRpcRecovery({ dist: currentDist, log: join(proof, 'rpc-recovery.jsonl') });
+  await assertColdRpcRecovery({
+    dist: currentDist,
+    log: join(proof, 'rpc-exhaustion.jsonl'),
+    exhaust: true,
+  });
+  await assertDeferredDownloadRecovery({
+    dist: currentDist,
+    log: join(proof, 'deferred-recovery.json'),
+  });
   await prepareRelease(checkout, baselineRef);
   const releaseDist = join(checkout, 'apps/web-oss/dist');
   assert.ok(baselineRef.startsWith(await buildRef(releaseDist)));
@@ -173,7 +183,9 @@ try {
       files: prefetch,
     }))
     .sort((left, right) => left.kb - right.kb)[2];
-  assert.ok(prefetch.files.every(({ path }) => !/\/session-detail-/.test(path)));
+  assert.ok(
+    taps.every(({ prefetch }) => prefetch.every(({ path }) => !/\/session-detail-/.test(path)))
+  );
   const immediate = (samples) => {
     const taps = samples.map(({ immediateTap }) => immediateTap);
     assert.ok(taps.every((tap) => tap.afterHomeMs < 250 && !tap.prefetchReadyAtClick));
@@ -205,11 +217,6 @@ try {
     immediateTap.after.ms <= immediateTap.baseline.ms,
     'Immediate chat tap is slower than release'
   );
-  await assertColdRpcRecovery({ dist: currentDist, log: join(proof, 'rpc-recovery.jsonl') });
-  await assertDeferredDownloadRecovery({
-    dist: currentDist,
-    log: join(proof, 'deferred-recovery.json'),
-  });
 } finally {
   await rm(checkout, { recursive: true, force: true });
 }

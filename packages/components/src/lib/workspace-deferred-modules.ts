@@ -29,7 +29,7 @@ function deferred<T>(load: () => Promise<T>, retryEntry?: (url: string) => Promi
         throw error;
       })
       .catch((error: unknown) => {
-        pending = undefined;
+        if (!globalThis.__lodyDeferredLoadFailed) pending = undefined;
         throw error;
       });
     if (options?.prefetch) return pending;

@@ -15,6 +15,7 @@ import {
   loadDocumentMirrors,
   loadMachineRpc,
   loadMobileChatList,
+  loadSessionDetail,
   loadTasksWorkspace,
 } from '@/lib/workspace-deferred-modules';
 import { MobileHomeDashboard } from './mobile-home-dashboard';
@@ -169,7 +170,12 @@ export function MobileWorkspaceOverview({
       }}
       onOpenChatTab={() => {
         const opened = openChat();
-        if (opened) setOpeningSession(true);
+        if (opened) {
+          setOpeningSession(true);
+          // The user has selected a conversation. Start its code while the route
+          // prepares the drawer, before the lazy component mounts.
+          void loadSessionDetail({ prefetch: true }).catch(() => undefined);
+        }
         return opened;
       }}
       onTabSelect={(tab, query) => onOpenTab({ tab, query, command })}

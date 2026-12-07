@@ -175,9 +175,27 @@ function webBootAssets(): Plugin {
     },
     transform(code, id) {
       if (id === '\0vite/preload-helper.js') {
-        const marker = 'const isCss = dep.endsWith(".css");';
-        if (!code.includes(marker)) throw new Error('Unrecognized Vite preload helper');
-        return code.replace(marker, marker + ' dep += globalThis.__lodyDeferredAssetSuffix || "";');
+        const check = [
+          'if (dep in seen) return;',
+          'seen[dep] = true;',
+          'const isCss = dep.endsWith(".css");',
+          'if (isCss) {\n          return new Promise(',
+        ];
+        if (check.some((marker) => !code.includes(marker))) {
+          throw new Error('Unrecognized Vite preload helper');
+        }
+        return (
+          code
+            .replace(check[0], 'if (dep in seen) return seen[dep];')
+            .replace(check[1], 'seen[dep] = undefined;')
+            // Store the stylesheet promise at the original key used by the
+            // deduplication check, including any failed download.
+            .replace(
+              check[2],
+              check[2] + ' const key = dep; dep += globalThis.__lodyDeferredAssetSuffix || "";'
+            )
+            .replace(check[3], 'if (isCss) {\n          return seen[key] = new Promise(')
+        );
       }
       const wasmFetch = id.endsWith('/loro-crdt/bundler/loro_wasm.js')
         ? 'fetch(module)'
@@ -260,8 +278,7 @@ function webBootAssets(): Plugin {
           resolve(__dirname, '../../packages/components/src', source)
         );
         if (
-          !module ||
-          required.some((key) => !module.exports.includes(key)) ||
+          required.some((key) => !module?.exports?.includes(key)) ||
           chunk?.type !== 'chunk' ||
           !hasDeferredExports(chunk, required)
         ) {
@@ -283,7 +300,10 @@ function webBootAssets(): Plugin {
         '.json';
       preloads.push(`<span data-deferred-recovery="/${recoveryName}"></span>`);
       const directory = output.dir!;
-      await writeFile(resolve(directory, recoveryName), recoveryMap);
+      await Promise.all([
+        writeFile(resolve(directory, recoveryName), recoveryMap),
+        writeFile(resolve(directory, recoveryName + '.gz'), gzipSync(recoveryMap)),
+      ]);
       const htmlPath = resolve(directory, 'index.html');
       const html = await readFile(htmlPath, 'utf8');
       // The production watchdog must run even when no external asset can load.

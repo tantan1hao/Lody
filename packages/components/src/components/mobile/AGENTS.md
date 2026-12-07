@@ -79,7 +79,10 @@ Two families of swipe-back, split by how the surface animates:
   controller loaded on demand. Keep the overview, header, and dock together
   through first paint. Prefetch the deferred surfaces only after the home
   and workspace metadata are ready. Mark the selected entry busy while its
-  transition keeps the overview in place. Decisions use wf `wait` and
+  transition keeps the overview in place. Start the small chat, RPC and document
+  prefetch after metadata sync and a painted Home or More view. Load the session
+  details immediately when the user opens a conversation. Preserve the intended
+  mobile view when Retry reloads the document after a deferred asset failure. Decisions use wf `wait` and
   brain `等长官`, never tool permission requests. Wf `updatedAt` is seconds.
   Home glance counts one current card per root. A review card joins the card in
   its `of` field; the home does not guess families from id suffixes. Keep the

@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { withColdStartFixture } from './cold-start-session-browser.mjs';
 
@@ -48,6 +48,59 @@ async function assertStyledFiles(page, assets, events) {
   });
   assert.deepEqual(header, { display: 'flex', height: 56, border: 'solid' });
   events.push({ event: 'styled-files', header, rowStyle, linkedStyles });
+}
+
+async function assertPrefetchAfterLeavingDashboard(browser, origin, results) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    locale: 'zh-CN',
+    isMobile: true,
+    hasTouch: true,
+    serviceWorkers: 'block',
+  });
+  const meta = Promise.withResolvers();
+  const events = [];
+  results.push({ name: 'more-before-dashboard-ready', events });
+  try {
+    const page = await context.newPage();
+    const requests = [];
+    page.on('request', (req) => requests.push(new URL(req.url()).pathname));
+    await page.addInitScript(() => {
+      window.requestIdleCallback = (callback, options) => {
+        if (!options?.timeout) throw new Error('Idle prefetch has no timeout');
+        window.__testIdleTimeout = options.timeout;
+        return window.setTimeout(
+          () => callback({ didTimeout: true, timeRemaining: () => 0 }),
+          options.timeout
+        );
+      };
+      window.cancelIdleCallback = window.clearTimeout.bind(window);
+    });
+    await page.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (decodeURIComponent(url.pathname) === '/ds/lody/lw_local:meta/bootstrap') {
+        await meta.promise;
+      }
+      return route.continue();
+    });
+    await page.goto(origin, { waitUntil: 'commit' });
+    await expect(page.getByRole('tab', { name: '更多', exact: true })).toBeVisible();
+    await expect(page.locator('[data-home-glance-row="run"]')).toHaveCount(0);
+    await page.getByRole('tab', { name: '更多', exact: true }).click();
+    await expect(page.locator('[data-mobile-more-entry="chat"]')).toBeVisible();
+    meta.resolve();
+    await expect(page.locator('[data-home-prefetch="ready"]')).toBeVisible({ timeout: 15_000 });
+    assert.ok(requests.some((path) => /\/chat-landing-[\w-]{8}\.js$/.test(path)));
+    assert.ok(requests.every((path) => !/\/session-detail-[\w-]{8}\.js$/.test(path)));
+    events.push({
+      event: 'prefetch-finished-on-more',
+      idleTimeout: await page.evaluate(() => window.__testIdleTimeout),
+    });
+  } finally {
+    meta.resolve();
+    await context.close();
+  }
 }
 
 export async function assertDeferredDownloadRecovery({ dist, log }) {
@@ -122,14 +175,12 @@ export async function assertDeferredDownloadRecovery({ dist, log }) {
                   const chunks = [];
                   for await (const chunk of response) chunks.push(chunk);
                   const config = JSON.parse(Buffer.concat(chunks));
-                  outgoing
-                    .writeHead(200, { 'content-type': 'application/json' })
-                    .end(
-                      JSON.stringify({
-                        ...config,
-                        controlOrigin: `http://127.0.0.1:${relay.address().port}`,
-                      })
-                    );
+                  outgoing.writeHead(200, { 'content-type': 'application/json' }).end(
+                    JSON.stringify({
+                      ...config,
+                      controlOrigin: `http://127.0.0.1:${relay.address().port}`,
+                    })
+                  );
                   return;
                 }
                 if (url.pathname === scenario.path) {
@@ -223,6 +274,9 @@ export async function assertDeferredDownloadRecovery({ dist, log }) {
                 page.getByText('Synthetic main brain conversation history', { exact: true }).first()
               ).toBeVisible({ timeout: 20_000 });
               await assertStyledFiles(page, styles, events);
+              if (scenario.name === 'session-stylesheet') {
+                await page.screenshot({ path: join(dirname(log), 'deferred-file-tree.png') });
+              }
             }
             await expect(failure).toHaveCount(0);
             assert.ok(
@@ -252,6 +306,7 @@ export async function assertDeferredDownloadRecovery({ dist, log }) {
             await new Promise((resolve) => relay.close(resolve));
           }
         }
+        await assertPrefetchAfterLeavingDashboard(browser, upstream, results);
       } finally {
         await browser.close();
       }
