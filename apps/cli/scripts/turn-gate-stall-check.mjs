@@ -698,7 +698,7 @@ async function run() {
     return projected;
   }
 
-  async function startHeldSteer(sessionId, attachments = [], baseline = false) {
+  async function startHeldSteer(sessionId, attachments = [], baseline = false, holdOpen = false) {
     await sync(producer, sessionId);
     const a = turn(sessionId, 'steer A', 'WFHOLD turn-gate-a');
     const { ack } = await send(a);
@@ -731,7 +731,7 @@ async function run() {
     assert.ok(steered.steerId && steered.prevPending);
     await writeFile(join(runtime, 'release-turn-gate-b'), '');
     assert.equal((await steerResponse)?.applied, true);
-    await writeFile(join(runtime, 'release-turn-gate-a'), '');
+    if (!holdOpen) await writeFile(join(runtime, 'release-turn-gate-a'), '');
     return { a, b };
   }
 
@@ -768,7 +768,34 @@ async function run() {
     await writeFile(join(imageDir, image.imageId), png);
     await writeFile(join(imageDir, image.imageId + '.meta.json'), JSON.stringify(image));
     await writeFile(join(fileDir, attachment.fileId), file);
-    const steered = await startHeldSteer(steer.sessionId, [image, attachment]);
+    const steered = await startHeldSteer(steer.sessionId, [image, attachment], false, true);
+    const steerVisible = async () => {
+      const rows = await read(steer.sessionId);
+      const users = rows.filter((row) => row.id === steered.b.userTurnId);
+      const assistant = rows.find((row) => row.id === 'assistant:' + steered.b.userTurnId);
+      const row = users[0];
+      return (
+        users.length === 1 &&
+        row?.status === 'processing' &&
+        row.inputConfig?._lodyDeliveryKind === 'steer' &&
+        row.items?.[0]?.text === steered.b.text &&
+        assistant?.finished !== true &&
+        rows
+      );
+    };
+    await until('applied steer stays in the chat history', 70_000, steerVisible);
+    const heldAt = Date.now();
+    await delay(61_000, undefined, { signal });
+    assert.ok(await steerVisible(), 'steer left the chat or the turn ended during the hold');
+    const held_s = (Date.now() - heldAt) / 1000;
+    assert.ok(held_s >= 60, 'held ' + held_s);
+    report.steer_hold = {
+      held_s,
+      status: 'processing',
+      in_chat_history: true,
+      timeout_notice: false,
+    };
+    await writeFile(join(runtime, 'release-turn-gate-a'), '');
     const c = turn(steer.sessionId, 'steer C');
     const d = turn(steer.sessionId, 'steer D');
     for (const next of [c, d]) {
@@ -936,10 +963,10 @@ async function run() {
   assert.ok(later_turn_start_s >= 0 && later_turn_start_s <= 60);
   const gateWait = Number(/after (\d+)ms/.exec(gateLine(a))?.[1]);
   assert.ok(
-    gateWait >= 60_000,
-    `B's document import must extend A's idle deadline: ${gateLine(a)}`
+    gateWait >= 45_000 && gateWait < 60_000,
+    `B's document write must not extend A's idle deadline: ${gateLine(a)}`
   );
-  report.sync_progress = { import_extended_deadline: true, gate_wait_ms: gateWait };
+  report.sync_progress = { import_extended_deadline: false, gate_wait_ms: gateWait };
   report.stalled = { later_turn_ran: true, later_turn_start_s, ...(await waitForReplies(a, b)) };
 
   const localReceipt = await until('local control C entered the fake agent', 60_000, () =>
@@ -1138,6 +1165,40 @@ async function run() {
     });
   }
 
+  async function runBurst() {
+    const burst = await seed('burst');
+    await sync(producer, burst.sessionId);
+    const started = Date.now();
+    const first = turn(burst.sessionId, 'burst A');
+    await send(first);
+    const later = [];
+    for (let index = 1; index <= 3; index += 1) {
+      await delay(Math.max(0, started + index * 30_000 - Date.now()), undefined, { signal });
+      const next = turn(burst.sessionId, 'burst ' + index);
+      await send(next);
+      await publish(next);
+      later.push(next);
+    }
+    const opened = await until('burst A recovered inside the cap', 30_000, () => gateLine(first));
+    const gate_wait_ms = Number(/after (\d+)ms/.exec(opened)?.[1]);
+    assert.ok(
+      gate_wait_ms >= 45_000 && gate_wait_ms < 70_000,
+      `later sends extended the idle deadline: ${opened}`
+    );
+    for (const next of later) {
+      await until(next.text + ' ran', 60_000, () => receipt(next));
+    }
+    const rows = await read(burst.sessionId);
+    assert.equal(rows.filter((row) => row.id === first.userTurnId).length, 1);
+    report.burst = {
+      gate_wait_ms,
+      later_turns_ran: later.length,
+      cap_ms: 120_000,
+      user_a_rows: 1,
+    };
+  }
+
+  await runBurst();
   await runAppliedSteer();
   report.executor_alive = Boolean(live(daemon) && live(streams.child));
   assert.equal(report.executor_alive, true);

@@ -1,8 +1,9 @@
-import { LoroDoc } from 'loro-crdt';
+import { LoroDoc, LoroList, LoroMap } from 'loro-crdt';
 import { Mirror } from 'loro-mirror';
 import {
   buildPendingUserHistoryEntry,
   buildSessionTurnInputConfig,
+  readSessionHistory,
   sessionDocSchema,
   type SessionHistoryInput,
   type SessionId,
@@ -145,7 +146,7 @@ describe('RPC turn history across independent replicas', () => {
     expectPair(reader);
     exec.importFrom(producer.doc);
     expect(exec.mirror.getState().history.filter((row) => row.id === 'A')).toHaveLength(2);
-    reconcileRpcTurnHistory(exec.doc);
+    reconcileRpcTurnHistory(exec.doc, true);
     reader.importFrom(exec.doc);
     expectPair(reader);
   });
@@ -165,7 +166,7 @@ describe('RPC turn history across independent replicas', () => {
     producer.write((history) => history.push(b.row));
     exec.importFrom(producer.doc);
     await gate(exec, b).gate.waitUntilOpen();
-    reconcileRpcTurnHistory(exec.doc);
+    reconcileRpcTurnHistory(exec.doc, true);
     reader.importFrom(exec.doc);
     expectPair(reader);
     expect(
@@ -216,7 +217,7 @@ describe('RPC turn history across independent replicas', () => {
       const before = exec.mirror.getState().history.filter((row) => row.id === 'A');
       expect(before).toHaveLength(2);
       expect(Boolean(before[0].rpcTurnHistory)).toBe(producerPeer === '2');
-      reconcileRpcTurnHistory(exec.doc);
+      reconcileRpcTurnHistory(exec.doc, true);
       exec.write((rows) => {
         const user = rows.find((row) => row.id === 'A')!;
         user.status = 'handled';
@@ -232,7 +233,7 @@ describe('RPC turn history across independent replicas', () => {
       });
     }
   );
-  it('recreates sender fields and original whitespace, with pending_apply for steer', () => {
+  it('recreates sender fields and original whitespace, with processing for an applied steer', () => {
     const text = '  问题\n  ';
     const history: SessionHistoryInput[] = [];
     expect(
@@ -254,13 +255,18 @@ describe('RPC turn history across independent replicas', () => {
       items: [{ type: 'text', text }],
       clientNonce: 'nonce',
       replyToId: 'parent',
-      status: 'pending_apply',
+      status: 'processing',
+      read: true,
       inputConfig: { _lodyDeliveryKind: 'steer' },
     });
     expect(history[0]?.inputConfig?._lodyHistory).toBeUndefined();
+    const plain: SessionHistoryInput[] = [];
+    insertRecoveredUserTurn(plain, a.offer, false);
+    expect(plain[0]).toMatchObject({ status: 'processing', read: true });
+    expect(plain[0]?.inputConfig?._lodyDeliveryKind).toBeUndefined();
   });
 
-  it('waits 45 seconds after the latest sync progress and emits a WARN on backfill', async () => {
+  it('opens 45 seconds after the last backlog progress when that is inside the cap', async () => {
     let progressAt = 0;
     const recover = vi.fn(async () => true);
     const gate = TurnHistoryGate.waitForUserTurn({
@@ -274,8 +280,6 @@ describe('RPC turn history across independent replicas', () => {
     });
     await vi.advanceTimersByTimeAsync(40_000);
     progressAt = Date.now();
-    await vi.advanceTimersByTimeAsync(40_000);
-    progressAt = Date.now();
     await vi.advanceTimersByTimeAsync(44_999);
     expect(recover).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -284,6 +288,29 @@ describe('RPC turn history across independent replicas', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('Recovered user turn progress')
     );
+  });
+
+  it('caps continued backlog progress at 2 minutes from the start of the wait', async () => {
+    let progressAt = 0;
+    const recover = vi.fn(async () => true);
+    const gate = TurnHistoryGate.waitForUserTurn({
+      logger,
+      sessionId,
+      userTurnId: 'capped',
+      readHistory: async () => [],
+      subscribeHistory: () => undefined,
+      lastSyncProgressAt: () => progressAt,
+      recoverUserTurn: recover,
+    });
+    await vi.advanceTimersByTimeAsync(40_000);
+    progressAt = Date.now();
+    await vi.advanceTimersByTimeAsync(40_000);
+    progressAt = Date.now();
+    await vi.advanceTimersByTimeAsync(39_999);
+    expect(recover).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await gate.waitUntilOpen();
+    expect(recover).toHaveBeenCalledOnce();
   });
 
   it('allows the reply to be written when the RPC payload is unavailable', async () => {
@@ -299,5 +326,175 @@ describe('RPC turn history across independent replicas', () => {
     await vi.advanceTimersByTimeAsync(45_000);
     await gate.waitUntilOpen();
     expect(writeReply).toHaveBeenCalledWith('user-turn-unavailable');
+  });
+});
+
+function pushUser(list: LoroList, id: string, recovered: boolean) {
+  const map = list.insertContainer(list.length, new LoroMap());
+  map.set('role', 'user');
+  map.set('id', id);
+  map.set('status', 'processing');
+  if (recovered) map.set('rpcTurnHistory', true);
+  return map;
+}
+
+function pushAssistant(list: LoroList, id: string, userId: string, text: string) {
+  const map = list.insertContainer(list.length, new LoroMap());
+  map.set('role', 'assistant');
+  map.set('id', id);
+  map.set('userTurnId', userId);
+  map.set('finished', text.length > 0);
+  const items = map.setContainer('items', new LoroList());
+  if (text) {
+    const item = items.insertContainer(0, new LoroMap());
+    item.set('type', 'text');
+    item.set('text', text);
+  }
+  return map;
+}
+
+function historyIds(doc: LoroDoc) {
+  return doc
+    .getList('history')
+    .toJSON()
+    .map((row) => (row as { id?: string }).id);
+}
+
+describe('turn history repair ownership', () => {
+  it('does not move an ordinary reply that arrived after the next question', () => {
+    const doc = new LoroDoc();
+    const list = doc.getList('history');
+    pushUser(list, 'A', false);
+    pushUser(list, 'B', false);
+    pushAssistant(list, 'assistant:A', 'A', 'answer');
+    doc.commit();
+    expect(reconcileRpcTurnHistory(doc, true)).toBe(0);
+    expect(historyIds(doc)).toEqual(['A', 'B', 'assistant:A']);
+  });
+
+  it('moves a recovered reply back under its question', () => {
+    const doc = new LoroDoc();
+    const list = doc.getList('history');
+    pushUser(list, 'A', true);
+    pushUser(list, 'B', false);
+    pushAssistant(list, 'assistant:A', 'A', 'answer');
+    doc.commit();
+    expect(reconcileRpcTurnHistory(doc, true)).toBeGreaterThan(0);
+    expect(historyIds(doc)).toEqual(['A', 'assistant:A', 'B']);
+  });
+
+  it('deletes a duplicate reply in place and keeps the container that has the text', () => {
+    const doc = new LoroDoc();
+    const list = doc.getList('history');
+    pushUser(list, 'A', true);
+    const full = pushAssistant(list, 'assistant:A', 'A', 'live answer');
+    pushAssistant(list, 'assistant:A', 'A', '');
+    const fullId = String(full.id);
+    doc.commit();
+    reconcileRpcTurnHistory(doc, true);
+    expect(historyIds(doc)).toEqual(['A', 'assistant:A']);
+    expect(list.toJSON()[1]).toMatchObject({ items: [{ text: 'live answer' }] });
+    expect(String((list.get(1) as LoroMap).id)).toBe(fullId);
+  });
+
+  it('keeps one reply when a reader and the executor both open the same disordered history', () => {
+    const base = new LoroDoc();
+    const list = base.getList('history');
+    pushAssistant(list, 'assistant:A', 'A', 'live');
+    pushUser(list, 'A', true);
+    pushUser(list, 'B', false);
+    base.commit();
+    const snapshot = base.export({ mode: 'snapshot' });
+    const executor = new LoroDoc();
+    const reader = new LoroDoc();
+    executor.setPeerId('1');
+    reader.setPeerId('2');
+    executor.import(snapshot);
+    reader.import(snapshot);
+    const before = reader.getList('history').toJSON();
+    expect(reconcileRpcTurnHistory(reader, false)).toBe(0);
+    expect(reader.getList('history').toJSON()).toEqual(before);
+    expect(reconcileRpcTurnHistory(executor, true)).toBeGreaterThan(0);
+    const merged = new LoroDoc();
+    merged.import(executor.export({ mode: 'update' }));
+    merged.import(reader.export({ mode: 'update' }));
+    expect(historyIds(merged)).toEqual(['A', 'assistant:A', 'B']);
+    expect(
+      merged
+        .getList('history')
+        .toJSON()
+        .filter((row) => (row as { role?: string }).role === 'assistant')
+    ).toHaveLength(1);
+  });
+
+  it('collapses two peers that both moved the same reply down to one', () => {
+    const base = new LoroDoc();
+    const list = base.getList('history');
+    pushAssistant(list, 'assistant:A', 'A', 'live');
+    pushUser(list, 'A', true);
+    pushUser(list, 'B', false);
+    base.commit();
+    const snapshot = base.export({ mode: 'snapshot' });
+    const left = new LoroDoc();
+    const right = new LoroDoc();
+    left.setPeerId('1');
+    right.setPeerId('2');
+    left.import(snapshot);
+    right.import(snapshot);
+    reconcileRpcTurnHistory(left, true);
+    reconcileRpcTurnHistory(right, true);
+    const merged = new LoroDoc();
+    merged.import(left.export({ mode: 'update' }));
+    merged.import(right.export({ mode: 'update' }));
+    reconcileRpcTurnHistory(merged, true);
+    const replies = merged
+      .getList('history')
+      .toJSON()
+      .filter((row) => (row as { id?: string }).id === 'assistant:A');
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ items: [{ text: 'live' }] });
+    expect(historyIds(merged)).toEqual(['A', 'assistant:A', 'B']);
+
+    const againLeft = new LoroDoc();
+    const againRight = new LoroDoc();
+    againLeft.setPeerId('1');
+    againRight.setPeerId('2');
+    const settled = merged.export({ mode: 'snapshot' });
+    againLeft.import(settled);
+    againRight.import(settled);
+    reconcileRpcTurnHistory(againLeft, true);
+    reconcileRpcTurnHistory(againRight, true);
+    const again = new LoroDoc();
+    again.import(againLeft.export({ mode: 'update' }));
+    again.import(againRight.export({ mode: 'update' }));
+    expect(
+      again
+        .getList('history')
+        .toJSON()
+        .filter((row) => (row as { id?: string }).id === 'assistant:A')
+    ).toHaveLength(1);
+  });
+
+  it('shows one reply to a reader when the raw list still has two copies', () => {
+    const history = [
+      { id: 'A', role: 'user', rpcTurnHistory: true },
+      {
+        id: 'assistant:A',
+        role: 'assistant',
+        userTurnId: 'A',
+        items: [{ type: 'text', text: 'live' }],
+        finished: false,
+      },
+      {
+        id: 'assistant:A',
+        role: 'assistant',
+        userTurnId: 'A',
+        items: [],
+        finished: false,
+      },
+      { id: 'B', role: 'user' },
+    ];
+    expect(readSessionHistory(history).map((row) => row.id)).toEqual(['A', 'assistant:A', 'B']);
+    expect(readSessionHistory(history)[1]).toMatchObject({ items: [{ text: 'live' }] });
   });
 });
