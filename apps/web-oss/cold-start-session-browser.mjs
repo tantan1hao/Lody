@@ -32,6 +32,11 @@ const sessions = [
   },
 ];
 const sessionStreamId = (id) => `${workspaceId}:s:${id}`;
+export const runningFixture = {
+  machineId,
+  sessionId: sessions[0].id,
+  turnId: 'cold-start-running-turn',
+};
 
 async function startFixture({ dist, board }) {
   const base = process.env.WF_PORT_BASE;
@@ -81,7 +86,7 @@ async function startFixture({ dist, board }) {
   }
 }
 
-async function seedStreams(origin) {
+async function seedStreams(origin, running, files) {
   // Resolve from components so the fixture and the production renderer use the same
   // versions. The CommonJS transport cannot load its ESM-only Streams dependency.
   const importRepo = (name) =>
@@ -99,6 +104,7 @@ async function seedStreams(origin) {
         baseUrl: origin,
         bucketId: 'lody',
         metaStreamId: `${workspaceId}:meta`,
+        flockDocStreamId: (id) => id,
         docStreamId: (docId) => sessionStreamId(docId.slice('session-'.length)),
         auth: () => undefined,
         persistence: { mode: 'ephemeral' },
@@ -147,6 +153,15 @@ async function seedStreams(origin) {
         const item = turn.setContainer('items', new LoroList()).insertContainer(0, new LoroMap());
         item.set('type', 'text');
         item.setContainer('text', new LoroText()).insert(0, text);
+        if (running && id === runningFixture.sessionId) {
+          const assistant = doc.getList('history').insertContainer(1, new LoroMap());
+          assistant.set('id', runningFixture.turnId);
+          assistant.set('role', 'assistant');
+          assistant.set('timestamp', timestamp);
+          assistant.set('finished', false);
+          assistant.set('fileDiff', []);
+          assistant.setContainer('items', new LoroList());
+        }
         doc.commit();
       } finally {
         await lease.release();
@@ -154,6 +169,22 @@ async function seedStreams(origin) {
     }
     const report = await repo.sync({ scope: 'full', docIds });
     assert.ok(report.ok, 'synthetic metadata and history must be published to Streams');
+    if (files) {
+      const indexId = `${workspaceId}:fi:${sessions[0].id}`;
+      const index = await repo.openFlockDoc(indexId);
+      index.flock.set(['cold-start-proof.txt'], true, lastMessageAt);
+      index.flock.commit();
+      await repo.flush();
+      const reply = await index.syncOnce();
+      assert.ok(reply.ok, 'synthetic file tree must be published to Streams');
+      const persisted = await fetch(origin + '/ds/lody/' + encodeURIComponent(indexId), {
+        signal: AbortSignal.timeout(5_000),
+      });
+      assert.ok(
+        persisted.ok && (await persisted.arrayBuffer()).byteLength > 0,
+        'synthetic file tree stream must contain the published data'
+      );
+    }
   } finally {
     await repo.destroy();
   }
@@ -164,16 +195,16 @@ function getSessionStreamId(url) {
   return /^\/ds\/lody\/([^/]+:s:[^/]+)(?:\/|$)/.exec(path)?.[1];
 }
 
-export async function withColdStartFixture({ dist }, drive) {
+export async function withColdStartFixture({ dist, running = false, files = false }, drive) {
   const dir = await mkdtemp(join(tmpdir(), 'lody-cold-start-sessions-'));
   try {
-    // An empty board disables the dev entry's local fallback session. The rows
+    // A null board disables the dev entry's local fallback session. The rows
     // observed by the browser must come through the real meta stream.
     const board = join(dir, 'board.json');
-    await writeFile(board, '{}');
+    await writeFile(board, 'null');
     const fixture = await startFixture({ dist, board });
     try {
-      await seedStreams(fixture.origin);
+      await seedStreams(fixture.origin, running, files);
       return await drive(fixture.origin);
     } finally {
       await fixture.stop();
@@ -277,8 +308,9 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets, ent
       await navigation.click();
       const sidebar = page.getByRole('dialog', { name: 'Navigation Menu', exact: true });
       const [mainBrain, second] = sessions;
-      const mainBrainRow = sidebar.getByRole('link', { name: mainBrain.title, exact: true });
+      const mainBrainRow = sidebar.getByRole('button', { name: 'Main Brain', exact: true });
       await expect(mainBrainRow).toBeVisible();
+      await sidebar.getByRole('button', { name: '其他', exact: true }).click();
       await expect(sidebar.getByRole('link', { name: second.title, exact: true })).toBeVisible();
       await page.clock.runFor(12_000);
       const sidebarRequests = requestedStreams.slice(homeRequests.length);
@@ -323,7 +355,12 @@ export async function assertColdStartSessionSubscription({ dist, bootAssets, ent
   });
 }
 
-export async function measureColdStartFixture({ dist, screenshot }) {
+export async function measureColdStartFixture({
+  dist,
+  screenshot,
+  firstTap = false,
+  immediateTap = false,
+}) {
   return withColdStartFixture({ dist }, async (origin) => {
     const child = spawn(
       process.execPath,
@@ -332,7 +369,10 @@ export async function measureColdStartFixture({ dist, screenshot }) {
         env: {
           PATH: process.env.PATH,
           LODY_COLD_START_LOCAL_ONLY: '1',
+          VERIFY_LODY_SINGLE_PROCESS: process.env.VERIFY_LODY_SINGLE_PROCESS ?? '',
           LODY_COLD_START_SCREENSHOT: screenshot ?? '',
+          LODY_COLD_START_FIRST_TAP: firstTap ? '1' : '',
+          LODY_COLD_START_IMMEDIATE_TAP: immediateTap ? '1' : '',
         },
         stdio: ['ignore', 'pipe', 'inherit'],
         timeout: 60_000,

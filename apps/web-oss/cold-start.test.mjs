@@ -69,6 +69,27 @@ test('HTML declares each primary WASM with the entry and authorizes its inline b
   assert.ok(csp?.includes(`'sha256-${createHash('sha256').update(inline).digest('base64')}'`));
 });
 
+test('release smoke finds real assets and the deferred recovery map ships with its CSP hash', async (context) => {
+  // Mirror the release smoke's asset selection, including its extension prefix match.
+  const references = new Set(html.match(/assets\/[A-Za-z0-9_.-]+\.(?:js|css)/g));
+  assert.ok(references.size > 0, 'release smoke must find asset references');
+  for (const path of references) {
+    assert.ok(existsSync(resolve(dist, path)), `release smoke would get 404 for ${path}`);
+  }
+
+  const recoveryPath = bootTemplate?.match(/data-deferred-recovery="\/([^"]+)"/)?.[1];
+  assert.ok(recoveryPath, 'missing deferred recovery map');
+  const map = await readFile(resolve(dist, recoveryPath));
+  const compressed = await readFile(resolve(dist, recoveryPath + '.gz'));
+  assert.deepEqual(gunzipSync(compressed), map);
+  assert.ok(Object.keys(JSON.parse(map.toString()).imports).length > 0);
+  const csp = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/)?.[1];
+  assert.ok(csp?.includes(`'sha256-${createHash('sha256').update(map).digest('base64')}'`));
+  context.diagnostic(
+    `${references.size} release smoke assets and the recovery map ${recoveryPath} exist`
+  );
+});
+
 test('preloaded assets fit the release transfer budget with deployable gzip sidecars', async (context) => {
   assert.ok(bootAssets.includes(entry));
   assert.ok(

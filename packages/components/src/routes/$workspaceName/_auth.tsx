@@ -1,5 +1,5 @@
 import { createFileRoute, Navigate, Outlet, useLocation } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOrganization } from '@/hooks/useOrganization';
 import { useAtomValue, useSetAtom } from 'jotai';
@@ -8,8 +8,8 @@ import { WorkspaceCheckoutPendingDialog } from '@/components/workspace-checkout-
 import { ElectronSessionCompletionNotifier } from '@/components/electron-session-completion-notifier';
 import { ElectronMenuHandler } from '@/components/electron-menu-handler';
 import { AppCommands } from '@/components/app-commands';
-import { CommandPalette } from '@/components/commands/command-palette';
-import { AutoArchivePrWatcher } from '@/components/auto-archive-pr-watcher';
+import { useCommandPaletteState } from '@/lib/commands/palette-state';
+
 import { AutoExternalAgentHistoryWatcher } from '@/components/auto-external-agent-history-watcher';
 import { useStableSession } from '@/hooks/useStableSession';
 import { useOnlineMachineIds } from '@/hooks/use-machine-online-status';
@@ -38,7 +38,7 @@ import { writeLastAppRoutePath } from '@/lib/last-app-route';
 import { useWorkspaceBadge } from '@/hooks/use-workspace-badge';
 import { type LodyLiveActivityBridge, useLodyLiveActivity } from '@/hooks/use-lody-live-activity';
 import { isNativeIOSAppShell } from '@/lib/native-platform';
-import { isAccountlessAppPlatform } from '@/lib/app-platform';
+import { isAccountlessAppPlatform, useAppCapability } from '@/lib/app-platform';
 import { useMainBrainSession } from '@/hooks/use-main-brain-session';
 import {
   isStandaloneJiangongSearch,
@@ -47,6 +47,32 @@ import {
 } from '@/lib/jiangong-window';
 import { pendingMainBrainCardDropAtom } from '@/lib/wf-card-drag';
 import { useResolvedWorkspaceScope } from '../../hooks/use-resolved-workspace-scope';
+
+const CommandPalette = lazy(() =>
+  import('@/components/commands/command-palette').then(({ CommandPalette }) => ({
+    default: CommandPalette,
+  }))
+);
+const AutoArchivePrWatcher = lazy(() =>
+  import('@/components/auto-archive-pr-watcher').then(({ AutoArchivePrWatcher }) => ({
+    default: AutoArchivePrWatcher,
+  }))
+);
+
+function WorkspaceOverlays() {
+  const [paletteOpen] = useCommandPaletteState();
+  const [paletteOpened, setPaletteOpened] = useState(paletteOpen);
+  const githubIntegration = useAppCapability('githubIntegration');
+  useEffect(() => {
+    if (paletteOpen) setPaletteOpened(true);
+  }, [paletteOpen]);
+  return (
+    <Suspense fallback={null}>
+      {paletteOpen || paletteOpened ? <CommandPalette /> : null}
+      {githubIntegration ? <AutoArchivePrWatcher /> : null}
+    </Suspense>
+  );
+}
 
 const AUTH_ROUTE_ONESIGNAL_LOGIN_IDLE_TIMEOUT_MS = 10_000;
 
@@ -93,8 +119,7 @@ function LocalPlatformLayoutContent({ workspaceName }: { workspaceName: string }
         <ElectronSessionCompletionNotifier />
         <ElectronMenuHandler />
         <AppCommands />
-        <CommandPalette />
-        <AutoArchivePrWatcher />
+        <WorkspaceOverlays />
         <AutoExternalAgentHistoryWatcher />
       </MainLayout>
     </RouteSuspense>
@@ -393,8 +418,7 @@ function AuthedLayoutContent({
           <ElectronSessionCompletionNotifier />
           <ElectronMenuHandler />
           <AppCommands />
-          <CommandPalette />
-          <AutoArchivePrWatcher />
+          <WorkspaceOverlays />
           <AutoExternalAgentHistoryWatcher />
           <WorkspaceCheckoutPendingDialog />
         </MainLayout>
@@ -459,8 +483,7 @@ function AuthedLayoutContent({
         <Outlet />
         <ElectronSessionCompletionNotifier />
         <ElectronMenuHandler />
-        <CommandPalette />
-        <AutoArchivePrWatcher />
+        <WorkspaceOverlays />
         <AutoExternalAgentHistoryWatcher />
         <WorkspaceCheckoutPendingDialog />
       </MainLayout>

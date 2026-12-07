@@ -9,10 +9,9 @@ import type { SupportedLanguage } from '@lody/shared';
 import { withOneSignal } from '@/lib/onesignal';
 import { queueTranslations } from './message-queue';
 
-import en from '../../../../locales/en.json';
+import { en, zhCN } from './base-translations';
 import lang_en from '../../../../locales/modules/lang/en.json';
 import lang_zhCN from '../../../../locales/modules/lang/zh_CN.json';
-import zhCN from '../../../../locales/zh_CN.json';
 
 export const resources = {
   en: {

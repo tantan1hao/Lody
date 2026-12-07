@@ -23,6 +23,8 @@ again. Contract test: `packages/shared/tests/session-doc-forward-compat.test.ts`
 - Browser home and sidebar render from metadata. Start session body sync on an
   explicit open (including a direct session URL) or send. The background session
   eager-sync coordinator runs on Electron and the native mobile shell only.
+  Load document mirrors on store acquisition and the self-hosted Web Machine
+  RPC client on the first request.
 
 ## Self-hosted composition
 
