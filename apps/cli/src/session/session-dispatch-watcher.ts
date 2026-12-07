@@ -876,6 +876,9 @@ export class SessionDispatchWatcher {
       const index = history.findIndex((entry) => entry.id === userTurnId && entry.role === 'user');
       if (index < 0) return history;
       const entry = history[index];
+      // Indexed access is optional under noUncheckedIndexedAccess. Spreading
+      // that union makes `id` optional and the row no longer type-checks.
+      if (!entry) return history;
       if (entry.promptDelivery !== undefined || typeof entry.status === 'string') {
         wrote = true;
         return history;
