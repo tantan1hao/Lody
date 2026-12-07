@@ -49,6 +49,7 @@ import {
   isAcpThoughtLevelConfigOption,
   isAcpPlanModeConfigOption,
   isSessionHistoryDelivered,
+  machineSupportsSessionPromptDelivery,
   type AcpConfigOptionValue,
   type MessageContent,
   type SessionHistoryParsed,
@@ -2947,9 +2948,9 @@ const UserMessageRowView = ({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const { addCommentReference } = useContext(SessionChatActionContext);
-  // The dispatch-turn RPC ACK means "the executor stashed the turn", nothing
-  // more: the delivered checkmark follows the entry status the machine syncs
-  // back after the prompt was written to the agent.
+  const sessionMeta = useAtomValue(sessionMetaAtomFamily(getSessionRoomId(sessionId)));
+  const machine = useAtomValue(getMachineMetaByIdAtomFamily(sessionMeta?.machineId ?? undefined));
+  const usesHandoffReceipt = machine === null || machineSupportsSessionPromptDelivery(machine);
   const rpcAcceptedTurns = useAtomValue(rpcAcceptedTurnsAtom);
   const sendKey = getRpcAcceptedTurnKey(sessionId, message.id);
   const rpcAccepted = rpcAcceptedTurns.has(sendKey);
@@ -2957,38 +2958,34 @@ const UserMessageRowView = ({
   const isRetryingSend = useAtomValue(retryingSessionSendsAtom).has(sendKey);
   const retryMessageSend = useContext(RetryMessageSendContext);
   const isPendingApply = message.status === 'pending_apply' && !rpcAccepted;
-  // The machine's doc layer auto-marks the latest user entry 'seen' the
-  // moment it syncs (read receipt) — long before the prompt is written to the
-  // agent — so an explicit 'seen' status must not light the sender's delivered
-  // checkmark; it stays in the executor-accepted intermediate state. Legacy
-  // entries without a status field but read=true predate the status system
-  // and keep counting as delivered. A steer the agent applied is confirmed
-  // delivered by its applied ACK; an ordinary message is delivered only by
-  // its synced entry status.
-  const isDelivered =
-    !isPendingApply &&
-    (message.status !== 'seen') &&
-    (isSessionHistoryDelivered(message) || (message.status === 'pending_apply' && rpcAccepted));
-  // Missing-history recovery negatively acknowledged this exact turn
-  // (`SessionMeta.lastMissingHistoryUserMsgId`): the entry is visible but kept
-  // out of every dispatch path permanently, so it renders as a terminal "not
-  // delivered" label instead of an endless "sending" one. The label is the
-  // recovery entry point: clicking it opens a confirmation dialog that resends
-  // the SAME content as a NEW message — the old turn never revives.
-  const sessionMeta = useAtomValue(sessionMetaAtomFamily(getSessionRoomId(sessionId)));
   const isUndelivered = isUndeliveredUserTurnEntry(
     sessionMeta?.lastMissingHistoryUserMsgId,
     message
   );
-  const sendFailure = !isDelivered && !isUndelivered && !isPendingApply ? storedFailure : undefined;
-  // "Executor accepted, prompt not yet handed to the agent": the entry status
-  // is still pending and the sender has no failure. An honest intermediate
-  // state — not the checkmark, not a failure.
+  const isUnconfirmed = message.promptDelivery === 'unconfirmed';
+  const legacyReceipt =
+    !usesHandoffReceipt && (rpcAccepted || (message.status === 'seen' && !storedFailure));
+  const isDelivered =
+    !isPendingApply &&
+    (message.promptDelivery !== undefined
+      ? message.promptDelivery === 'sent'
+      : (message.status !== 'seen' && isSessionHistoryDelivered(message)) ||
+        (message.status === 'pending_apply' && rpcAccepted) ||
+        legacyReceipt);
+  const handoffFailure = message.promptDelivery === 'not-sent' && message.promptDeliveryRetryToken;
+  const sendFailure =
+    !isDelivered && !isUndelivered && !isPendingApply && !isUnconfirmed
+      ? handoffFailure
+        ? 'handoff'
+        : storedFailure
+      : undefined;
   const isAcceptedPendingHandoff =
+    usesHandoffReceipt &&
     rpcAccepted &&
     message.status !== 'pending_apply' &&
     !isDelivered &&
     !isUndelivered &&
+    !isUnconfirmed &&
     !sendFailure;
   const pinCtx = useSessionPin();
   const showSendingSpinner =
@@ -3205,6 +3202,11 @@ const UserMessageRowView = ({
             </div>
           </div>
         </div>
+        {isUnconfirmed ? (
+          <span role="status" className="text-xs text-muted-foreground">
+            {t('sessions.sendFailure.unconfirmed')}
+          </span>
+        ) : null}
         {sendFailure ? (
           <div className="flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs text-destructive">
             <span role="status">
@@ -3214,7 +3216,11 @@ const UserMessageRowView = ({
             <button
               type="button"
               className="shrink-0 rounded-sm underline underline-offset-2 disabled:opacity-60"
-              disabled={isRetryingSend || !retryMessageSend}
+              disabled={
+                isRetryingSend ||
+                !retryMessageSend ||
+                (Boolean(handoffFailure) && !usesHandoffReceipt)
+              }
               onClick={() => void retryMessageSend?.(message.id)}
             >
               {t(isRetryingSend ? 'sessions.sendFailure.retrying' : 'sessions.sendFailure.retry')}

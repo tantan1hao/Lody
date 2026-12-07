@@ -2172,6 +2172,8 @@
   "sessions.sendFailure.offline": "Connection unavailable.",
   "sessions.sendFailure.rejected": "The machine rejected this message.",
   "sessions.sendFailure.timeout": "Delivery confirmation timed out.",
+  "sessions.sendFailure.handoff": "The executor could not hand this message to the agent.",
+  "sessions.sendFailure.unconfirmed": "The executor could not confirm that the agent received this message.",
   "sessions.sendFailure.retry": "Retry",
   "sessions.sendFailure.retrying": "Retrying…",
   "sessions.sendError": "Failed to send message",

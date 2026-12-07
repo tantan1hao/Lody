@@ -336,6 +336,7 @@ export type WorkspaceRuntime = {
       userId: string;
       timestamp: string;
       inputConfig: SessionTurnInputConfig;
+      retryHandoffToken?: string;
     },
     options?: { timeoutMs?: number }
   ) => Promise<SessionDispatchTurnResponse | null>;

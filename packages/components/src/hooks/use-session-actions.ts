@@ -522,11 +522,20 @@ function fireSessionDispatchTurnRpc(
     timestamp: string | undefined;
     inputConfig: SessionTurnInputConfig | undefined;
     dispatchUserId: string | undefined;
+    retryHandoffToken?: string;
     onDelivery?: (failure?: SessionSendFailure) => void;
   }
 ): Promise<boolean> | null {
-  const { sessionId, userTurnId, machineId, timestamp, inputConfig, dispatchUserId, onDelivery } =
-    args;
+  const {
+    sessionId,
+    userTurnId,
+    machineId,
+    timestamp,
+    inputConfig,
+    dispatchUserId,
+    onDelivery,
+    retryHandoffToken,
+  } = args;
   // The Machine RPC fast path rides the facade's per-target routing: local
   // machines go over the local socket RPC, remote machines over the cloud
   // JSON stream.
@@ -539,6 +548,7 @@ function fireSessionDispatchTurnRpc(
     userId: dispatchUserId,
     timestamp,
     inputConfig,
+    ...(retryHandoffToken && { retryHandoffToken }),
   };
   // Attachments ride as R2/local references, so payloads are normally
   // small; skip the fast path for pathological sizes rather than risk an
@@ -881,10 +891,16 @@ export function useSessionActions(): SessionActions {
           return next;
         });
       };
+      const retryHandoffToken =
+        options?.delivery === 'retry' && entry?.promptDelivery === 'not-sent'
+          ? entry.promptDeliveryRetryToken
+          : undefined;
       if (
         options?.delivery === 'retry' &&
+        !retryHandoffToken &&
         (!entry ||
-          isSessionHistoryDelivered(entry) ||
+          (entry.status !== 'seen' && isSessionHistoryDelivered(entry)) ||
+          entry.promptDelivery === 'unconfirmed' ||
           store.get(rpcAcceptedTurnsAtom).has(deliveryKey))
       ) {
         updateDelivery();
@@ -903,6 +919,7 @@ export function useSessionActions(): SessionActions {
           timestamp: entry?.timestamp,
           inputConfig,
           dispatchUserId,
+          retryHandoffToken,
           onDelivery: options?.delivery ? updateDelivery : undefined,
         });
       };
@@ -964,7 +981,7 @@ export function useSessionActions(): SessionActions {
     async (sessionId: SessionId, userTurnId: string, machineId: MachineId) => {
       const key = getRpcAcceptedTurnKey(sessionId, userTurnId);
       const inFlight = store.get(retryingSessionSendsAtom);
-      if (inFlight.has(key) || !store.get(failedSessionSendsAtom)[key]) return;
+      if (inFlight.has(key)) return;
       store.set(retryingSessionSendsAtom, new Set(inFlight).add(key));
       try {
         await requestSessionDispatch(sessionId, userTurnId, { machineId, delivery: 'retry' });

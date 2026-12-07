@@ -1,6 +1,6 @@
 import {
   historyItemsToInputBlocks,
-  isSessionHistoryDelivered,
+  resolveSessionHistoryStatus,
   normalizeSessionInputBlocks,
   type SessionHistoryInput,
   type SessionInputBlock,
@@ -30,7 +30,11 @@ export const isUndeliveredUserTurnEntry = (
   if (!missingHistoryUserMsgId || !entry || entry.role !== 'user') {
     return false;
   }
-  return entry.id === missingHistoryUserMsgId && !isSessionHistoryDelivered(entry);
+  const status = resolveSessionHistoryStatus(entry);
+  return (
+    entry.id === missingHistoryUserMsgId &&
+    (status === undefined || status === 'pending' || status === 'pending_apply')
+  );
 };
 
 /**

@@ -19,6 +19,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { buildLegacyCli, LEGACY_CLI_REVISION } from './msg-delivery-legacy-cli.mjs';
 
 const TOTAL_TIMEOUT_MS = 10 * 60 * 1000;
 const runStartedAt = Date.now();
@@ -30,6 +31,7 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(scriptDir, '..', '..', '..');
 const fakeAgentPath = path.join(scriptDir, 'msg-delivery-fake-agent.mjs');
 const leaseShimPath = path.join(scriptDir, 'msg-delivery-lease-port.mjs');
+const faultShimPath = path.join(scriptDir, 'msg-delivery-cli-faults.mjs');
 const cliEntry = path.join(root, 'apps', 'cli', 'dist-dev', 'index.js');
 const loroBin = path.join(root, 'packages', 'loro-streams-rpc', 'node_modules', '.bin', 'loro');
 
@@ -40,6 +42,9 @@ if (!distArg || !proofArg) {
 }
 const dist = path.resolve(distArg);
 const proof = path.resolve(proofArg);
+const reportPath = path.join(proof, 'delivery.json');
+await fsp.mkdir(proof, { recursive: true });
+await fsp.rm(reportPath, { force: true });
 
 const failFast = async (message) => {
   console.error(`SETUP FAIL: ${message}`);
@@ -50,7 +55,7 @@ const failFast = async (message) => {
   const distReady = await fsp.stat(path.join(dist, 'index.html')).then((entry) => entry.isFile(), () => false);
   if (!distReady) await failFast(`missing built web dist at ${dist}`);
 }
-for (const required of [cliEntry, loroBin, fakeAgentPath, leaseShimPath]) {
+for (const required of [cliEntry, loroBin, fakeAgentPath, leaseShimPath, faultShimPath]) {
   const ok = await fsp.stat(required).then((entry) => entry.isFile() || entry.isSymbolicLink(), () => false);
   if (!ok) await failFast(`missing ${required}`);
 }
@@ -68,26 +73,30 @@ for (const dir of Object.values(dirs)) {
   await fsp.rm(dir, { recursive: true, force: true });
 }
 for (const dir of Object.values(dirs)) await fsp.mkdir(dir, { recursive: true });
-const homeDir = path.join(dirs.runtime, 'home');
-const tmpDir = path.join(dirs.runtime, 'tmp');
-// Isolated but short: the CLI binds three Unix sockets under `<data>/run/`
-// (probe, control, loro-data-plane) and macOS caps sun_path at 103 bytes, which
-// the evidence-dir prefix alone nearly spends. A fresh /tmp directory keeps
-// every isolation property (no operator state, run-scoped) while leaving the
-// path budget open; the symlink below keeps it discoverable from the evidence.
-const dataDir = fs.mkdtempSync('/tmp/lody-msg-delivery-');
-await fsp.rm(path.join(dirs.runtime, 'lody-data'), { recursive: true, force: true });
-await fsp.symlink(dataDir, path.join(dirs.runtime, 'lody-data'));
-for (const dir of [homeDir, tmpDir, dataDir]) await fsp.mkdir(dir, { recursive: true });
-if (Buffer.byteLength(path.join(dataDir, 'run', 'lody-oss-loro-data-plane.sock')) > 103) {
-  await failFast(`LODY_DATA_DIR too long for its Unix sockets: ${dataDir}`);
-}
-process.on('exit', () => {
-  try {
-    fs.cpSync(path.join(dataDir, 'logs'), path.join(dirs.logs, 'cli-file-logs'), { recursive: true });
-  } catch {}
-  fs.rmSync(dataDir, { recursive: true, force: true });
-});
+// A short alias into the evidence directory keeps macOS Unix socket paths
+// within sun_path's limit while all CLI state remains under this run's proof.
+const socketAliasRoot = fs.mkdtempSync('/tmp/lody-msg-delivery-');
+process.on('exit', () => fs.rmSync(socketAliasRoot, { recursive: true, force: true }));
+const makeCliTarget = async (label, entry, machineName) => {
+  const runtime = path.join(dirs.runtime, label);
+  const home = path.join(runtime, 'home');
+  const tmp = path.join(runtime, 'tmp');
+  const data = path.join(runtime, 'data');
+  await Promise.all([home, tmp, data].map((dir) => fsp.mkdir(dir, { recursive: true })));
+  const dataAlias = path.join(socketAliasRoot, label);
+  await fsp.symlink(data, dataAlias);
+  const proofRoot = await fsp.realpath(proof);
+  for (const dir of await Promise.all([home, tmp, dataAlias].map((item) => fsp.realpath(item)))) {
+    const relative = path.relative(proofRoot, dir);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new Error(`CLI ${label} state directory escaped the evidence directory: ${dir}`);
+    }
+  }
+  if (Buffer.byteLength(path.join(dataAlias, 'run', 'lody-oss-loro-data-plane.sock')) > 103) {
+    throw new Error(`LODY_DATA_DIR too long for its Unix sockets: ${dataAlias}`);
+  }
+  return { label, entry, machineName, home, tmp, data, dataAlias };
+};
 
 const logFile = (name) => path.join(dirs.logs, name);
 const proxyLog = fs.createWriteStream(logFile('proxy-events.jsonl'), { flags: 'a' });
@@ -111,6 +120,7 @@ const pickBasePort = async () => {
     });
     probe.close();
     const needed = [port, port + 1, port + 2, port + 3, port + 4, port + 5, port + 6, port + 7];
+    if (needed.includes(17789) || needed.at(-1) > 65535) continue;
     if ((await Promise.all(needed.map(portIsFree))).every(Boolean)) return port;
   }
   await failFast('could not reserve seven loopback ports');
@@ -130,7 +140,7 @@ const cliOrigin = `http://127.0.0.1:${ports.cli}`;
 console.log(`[ports] base=${basePort} web=${ports.web} cli=${ports.cli} streams=${ports.streams} lease=${ports.lease} splits=${ports.browserRpcRes},${ports.browserSession},${ports.browserOther}`);
 
 // ── Web fixture: static dist + well-known + Streams proxy with test gates ────
-const gates = { swallowRpcResponses: false, holdSessionDocReads: false };
+const gates = { swallowRpcResponses: false, holdSessionDocReads: false, holdPhoneMetaWrites: false };
 const heldStreams = [];
 const releaseHeldStreams = () => {
   for (const entry of heldStreams.splice(0)) entry.release();
@@ -166,16 +176,16 @@ const trackSockets = (server) => {
     socket.once('close', () => set.delete(socket));
   });
 };
-const browserOriginPorts = () => [ports.web, ports.browserRpcRes, ports.browserSession, ports.browserOther];
+const browserPorts = new Set([ports.web, ports.browserRpcRes, ports.browserSession, ports.browserOther]);
 const cutBrowserStreams = () => {
   let cut = 0;
-  for (const port of browserOriginPorts()) {
+  for (const port of browserPorts) {
     for (const socket of socketsByPort.get(port) ?? []) { socket.destroy(); cut++; }
   }
   return cut;
 };
 const trackSessionRoomSocket = (req, pathname) => {
-  if (req.socket.localPort !== ports.cli && pathname.includes(':s:')) {
+  if (browserPorts.has(req.socket.localPort) && pathname.includes(':s:')) {
     sessionRoomSockets.add(req.socket);
     req.socket.once('close', () => sessionRoomSockets.delete(req.socket));
   }
@@ -229,17 +239,43 @@ const holdUpstream = (req, res, corsHeaders) => {
           released = true;
           res.writeHead(incoming.statusCode ?? 200, { ...incoming.headers, ...corsHeaders });
           for (const chunk of buffered.splice(0)) res.write(chunk);
-          incoming.pipe(res);
+          if (incoming.readableEnded) res.end();
+          else incoming.pipe(res);
         },
       };
       heldStreams.push(entry);
-      incoming.on('end', () => entry.release());
       incoming.on('error', () => { if (!res.headersSent) res.writeHead(502, corsHeaders); if (!res.writableEnded) res.end(); });
     }
   );
   upstream.on('error', () => { if (!res.headersSent) res.writeHead(502, corsHeaders); if (!res.writableEnded) res.end('upstream error'); });
   res.on('close', () => upstream.destroy());
   req.pipe(upstream);
+};
+
+const acknowledgeDroppedResponse = async (req, res, corsHeaders, event) => {
+  try {
+    // Keep the real stream at its current offset. The CLI receives a valid
+    // append response while the browser's read stream has no ACK to consume.
+    const head = await fetch(`http://127.0.0.1:${ports.streams}${req.url}`, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (head.status === 404) {
+      // The daemon may append before the phone's PUT. Preserve the real 404
+      // so the existing append/create path can establish the stream.
+      res.writeHead(404, corsHeaders);
+      return res.end();
+    }
+    const nextOffset = head.headers.get('stream-next-offset');
+    if (!head.ok || !nextOffset) throw new Error(`response stream HEAD: ${head.status}, offset=${nextOffset}`);
+    proxyEvent('rpc_response_swallowed', { ...event, nextOffset });
+    res.writeHead(204, { ...corsHeaders, 'stream-next-offset': nextOffset });
+    return res.end();
+  } catch (error) {
+    proxyEvent('rpc_swallow_fixture_error', { ...event, error: String(error) });
+    if (!res.headersSent) res.writeHead(502, corsHeaders);
+    return res.end(String(error));
+  }
 };
 
 const handleStreams = (req, res, corsHeaders, pathname) => {
@@ -251,24 +287,13 @@ const handleStreams = (req, res, corsHeaders, pathname) => {
   res.once('close', () => {
     if (!res.writableFinished) proxyEvent('ds_aborted', { method: req.method, path: pathname, port: localPort, durationMs: Date.now() - startedAtMs });
   });
-  if (
-    gates.swallowRpcResponses &&
-    req.method !== 'GET' &&
-    req.method !== 'HEAD' &&
-    pathname.includes(':rpc:res:')
-  ) {
-    proxyEvent('rpc_response_swallowed', { path: pathname });
-    req.resume();
-    res.writeHead(200, { 'content-type': 'application/json', ...corsHeaders });
-    return res.end('{}');
-  }
   // Hold every browser-side doc read that is not an RPC room, on every origin
   // port (the phone reconnects across the split ports; a single-port hold leaks
   // through a new connection). The execution end's own port is never held.
   if (
     gates.holdSessionDocReads &&
     (req.method === 'GET' || req.method === 'HEAD') &&
-    localPort !== ports.cli &&
+    browserPorts.has(localPort) &&
     !pathname.includes(':rpc:')
   ) {
     proxyEvent('session_doc_read_held', { path: pathname, port: localPort });
@@ -278,27 +303,42 @@ const handleStreams = (req, res, corsHeaders, pathname) => {
   req.on('data', (chunk) => chunks.push(chunk));
   req.on('end', () => {
     const body = Buffer.concat(chunks);
+    const bodyText = body.toString('utf8');
     if (pathname.includes(':rpc:req:') && body.length) {
-      const bodyText = body.toString('utf8');
-      if (bodyText.includes('session/dispatch-turn')) proxyEvent('dispatch_turn_request', { path: pathname, bytes: body.length });
-      if (bodyText.includes('"session/steer"')) proxyEvent('steer_request', { path: pathname, bytes: body.length });
+      if (bodyText.includes('session/dispatch-turn')) proxyEvent('dispatch_turn_request', { path: pathname, port: localPort, snippet: bodyText });
+      if (bodyText.includes('"session/steer"')) proxyEvent('steer_request', { path: pathname, port: localPort });
+      if (bodyText.includes('"session/cancel"')) proxyEvent('cancel_request', { path: pathname, port: localPort, snippet: bodyText });
     }
-    if (pathname.includes(':rpc:res:') && req.method !== 'GET' && req.method !== 'HEAD') {
-      proxyEvent('rpc_response_append', { path: pathname, bytes: body.length, snippet: body.subarray(0, 400).toString('utf8') });
-    }
-    const upstream = http.request(
-      { host: '127.0.0.1', port: ports.streams, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${ports.streams}` } },
-      (incoming) => {
-        res.writeHead(incoming.statusCode ?? 502, { ...incoming.headers, ...corsHeaders });
-        incoming.pipe(res);
+    if (localPort === ports.cli && pathname.includes(':rpc:res:') && req.method === 'POST') {
+      if (gates.swallowRpcResponses && bodyText.includes('"session/dispatch-turn"')) {
+        void acknowledgeDroppedResponse(req, res, corsHeaders, { path: pathname, port: localPort, snippet: bodyText });
+        return;
       }
-    );
-    upstream.on('error', (error) => {
-      if (!res.headersSent) res.writeHead(502, corsHeaders);
-      if (!res.writableEnded) res.end(String(error.code ?? error.message));
-    });
-    res.on('close', () => upstream.destroy());
-    upstream.end(body);
+      proxyEvent('rpc_response_append', { path: pathname, port: localPort, bytes: body.length, snippet: bodyText });
+    }
+    const forward = () => {
+      if (res.destroyed) return;
+      const upstream = http.request(
+        { host: '127.0.0.1', port: ports.streams, path: req.url, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${ports.streams}` } },
+        (incoming) => {
+          res.writeHead(incoming.statusCode ?? 502, { ...incoming.headers, ...corsHeaders });
+          incoming.pipe(res);
+        }
+      );
+      upstream.on('error', (error) => {
+        if (!res.headersSent) res.writeHead(502, corsHeaders);
+        if (!res.writableEnded) res.end(String(error.code ?? error.message));
+      });
+      res.on('close', () => upstream.destroy());
+      upstream.end(body);
+    };
+    if (gates.holdPhoneMetaWrites && browserPorts.has(localPort) &&
+      req.method === 'POST' && pathname === '/ds/lody/lw_local:meta') {
+      proxyEvent('phone_meta_write_held', { path: pathname, port: localPort });
+      heldStreams.push({ release: forward });
+      return;
+    }
+    forward();
   });
 };
 
@@ -360,6 +400,50 @@ const webHandler = async (req, res) => {
 };
 
 const webServers = [];
+const children = [];
+const scenarioResults = [];
+let activeScenario;
+let browser;
+let consoleLog;
+const hardStop = setTimeout(() => {
+  const error = 'Message delivery check exceeded its ten-minute deadline';
+  console.error(error);
+  fs.writeFileSync(reportPath, JSON.stringify({
+    runId, pass: false, error, scenarios: activeScenario
+      ? [...scenarioResults, { ...activeScenario, pass: false, error }]
+      : scenarioResults,
+  }, null, 2) + '\n');
+  for (const { child } of children) if (isRunning(child)) child.kill('SIGKILL');
+  void browser?.close().finally(() => process.exit(1));
+  setTimeout(() => process.exit(1), 1000).unref();
+}, Math.max(1, TOTAL_TIMEOUT_MS - (Date.now() - runStartedAt)));
+const isRunning = (child) => child && child.exitCode === null && child.signalCode === null;
+const stopCli = async (child, action = 'SIGTERM', marker = runId) => {
+  if (!isRunning(child)) throw new Error(`CLI is already stopped: pid=${child?.pid}`);
+  const exit = new Promise((resolve) => child.once('close', (code, signal) =>
+    resolve({ code, signal, exitedAt: iso(Date.now()) })));
+  const requestedAt = iso(Date.now());
+  if (action === 'uncaught') {
+    await fsp.writeFile(path.join(dirs.control, `uncaught-${child.pid}`), marker);
+  } else if (!child.kill(action)) {
+    throw new Error(`Could not signal own CLI pid=${child.pid} with ${action}`);
+  }
+  let timer;
+  try {
+    const outcome = await Promise.race([exit, new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        if (isRunning(child)) child.kill('SIGKILL');
+        reject(new Error(`CLI pid=${child.pid} did not exit after ${action}`));
+      }, 15000);
+    })]);
+    return { pid: child.pid, action, requestedAt, ...outcome };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+let exitCode = 1;
+try {
 for (const port of [ports.web, ports.browserRpcRes, ports.browserSession, ports.browserOther, ports.cli]) {
   const server = http.createServer((req, res) => { void webHandler(req, res); });
   await new Promise((resolve, reject) => {
@@ -372,7 +456,6 @@ for (const port of [ports.web, ports.browserRpcRes, ports.browserSession, ports.
 console.log(`[web] serving ${dist} on ${webOrigin} (browser) and ${cliOrigin} (execution end)`);
 
 // ── Processes ────────────────────────────────────────────────────────────────
-const children = [];
 const spawnTracked = (name, command, args, options) => {
   const child = spawn(command, args, options);
   children.push({ name, child });
@@ -402,11 +485,12 @@ loro.stderr.on('data', (chunk) => loroLog.write(chunk));
 console.log('[streams] up');
 
 const machineName = 'WF msg delivery check';
-const cliEnv = () => ({
+const currentCli = await makeCliTarget('current', cliEntry, machineName);
+const cliEnv = (target) => ({
   PATH: process.env.PATH,
-  HOME: homeDir,
-  TMPDIR: tmpDir,
-  LODY_DATA_DIR: dataDir,
+  HOME: target.home,
+  TMPDIR: target.tmp,
+  LODY_DATA_DIR: target.dataAlias,
   LODY_PLATFORM: 'self-hosted',
   LODY_OSS_CONTROL_URL: cliOrigin,
   LODY_OSS_UPDATE_URL: cliOrigin,
@@ -416,9 +500,19 @@ const cliEnv = () => ({
   no_proxy: '127.0.0.1,localhost',
 });
 
-const startCli = async () => {
-  const child = spawnTracked('cli', process.execPath, ['--import', leaseShimPath, cliEntry, 'start', '--machine-name', machineName], {
-    env: cliEnv(), cwd: homeDir, stdio: ['ignore', 'pipe', 'pipe'],
+const cliFaultLog = logFile('cli-faults.jsonl');
+const startCli = async (target = currentCli) => {
+  const faults = target === currentCli
+    ? ['--import', faultShimPath]
+    : [];
+  const child = spawnTracked(target.label, process.execPath, [
+    '--import', leaseShimPath, ...faults, target.entry, 'start', '--machine-name', target.machineName,
+  ], {
+    env: {
+      ...cliEnv(target),
+      LODY_MSG_DELIVERY_FAULTS: JSON.stringify([fakeAgentPath, dirs.control, cliFaultLog]),
+    },
+    cwd: target.home, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let buffer = '';
   const cliStartupNotes = [];
@@ -443,8 +537,7 @@ const startCli = async () => {
     if (cliStartupNotes.includes(`ready@${cliOrigin}`) && cliStartupNotes.includes('workspace=lw_local')) break;
     if (cliStartupNotes.includes('Cannot start')) await failFast('CLI refused to start (host lease conflict?)');
     if (Date.now() > deadlineAt) await failFast(`CLI did not become ready; notes=${JSON.stringify(cliStartupNotes)}`);
-    const exitCode = child.exitCode;
-    if (exitCode !== null) await failFast(`CLI exited early with code ${exitCode}`);
+    if (!isRunning(child)) await failFast(`CLI exited early: code=${child.exitCode} signal=${child.signalCode}`);
     await sleep(250);
   }
   console.log(`[cli] ready pid=${child.pid} notes=${JSON.stringify(cliStartupNotes)}`);
@@ -452,10 +545,10 @@ const startCli = async () => {
 };
 let cliChild = await startCli();
 
-const runCli = (args, { timeoutMs = 60000 } = {}) =>
+const runCli = (args, { timeoutMs = 60000, target = currentCli } = {}) =>
   new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import', leaseShimPath, cliEntry, ...args], {
-      env: cliEnv(), cwd: homeDir, stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawnTracked(`${target.label}-command`, process.execPath, ['--import', leaseShimPath, target.entry, ...args], {
+      env: cliEnv(target), cwd: target.home, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
@@ -481,9 +574,9 @@ const parseJsonLine = (text, marker = '"ok"') => {
 
 const agentNameRequest = 'WF Msg Request';
 const agentNamePrompt = 'WF Msg Prompt';
-for (const [agentName, channel] of [[agentNameRequest, 'request'], [agentNamePrompt, 'prompt']]) {
+const registerAgent = async (agentName, channel, target = currentCli) => {
   const output = await runCli([
-    'agent-config', 'create', '--machine', machineName,
+    'agent-config', 'create', '--machine', target.machineName,
     '--agent-type', `wf-msg-${channel}`,
     '--name', agentName,
     '--command', process.execPath,
@@ -492,20 +585,22 @@ for (const [agentName, channel] of [[agentNameRequest, 'request'], [agentNamePro
     '--arg', path.join(dirs.agent, `${channel}.jsonl`),
     '--arg', dirs.control,
     '--json',
-  ]);
+  ], { target });
   const parsed = parseJsonLine(output.stdout);
   if (!parsed?.ok) await failFast(`agent-config create failed for ${agentName}: ${output.stdout}\n${output.stderr}`);
   console.log(`[agent] registered ${agentName} (${channel} channel)`);
-}
+};
+await registerAgent(agentNameRequest, 'request');
+await registerAgent(agentNamePrompt, 'prompt');
 
-const seedSession = async (agentName, label) => {
+const seedSession = async (agentName, label, target = currentCli) => {
   const output = await runCli([
-    'session', 'create', '--machine', machineName,
+    'session', 'create', '--machine', target.machineName,
     '--agent-config', agentName,
     '--title', `wf msg ${label} ${runId}`,
     '--prompt', `WF seed ${label} ${runId}`,
     '--wait', '--timeout', '90', '--json',
-  ], { timeoutMs: 120000 });
+  ], { timeoutMs: 120000, target });
   const parsed = parseJsonLine(output.stdout);
   if (!parsed?.ok || !parsed.sessionId) await failFast(`session create failed for ${label}: ${output.stdout}\n${output.stderr}`);
   console.log(`[session] ${label} ${parsed.sessionId}`);
@@ -551,8 +646,8 @@ const readProxyEvents = () => {
 // ── Browser ─────────────────────────────────────────────────────────────────
 const requireFromComponents = createRequire(path.join(root, 'packages', 'components', 'package.json'));
 const { chromium } = requireFromComponents('@playwright/test');
-const consoleLog = fs.createWriteStream(logFile('browser-console.log'), { flags: 'a' });
-const browser = await chromium.launch({
+consoleLog = fs.createWriteStream(logFile('browser-console.log'), { flags: 'a' });
+browser = await chromium.launch({
   headless: true,
   // The development sandbox cannot spawn normal Chromium processes; the flow
   // executor runs the same script without this flag.
@@ -782,27 +877,77 @@ const armDeliveredTimer = (page, marker) =>
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
   }, marker);
 const readDeliveredTime = (page) => page.evaluate(() => window.__wfDeliveredAt ?? null);
-const armIntermediateTimer = (page) =>
-  page.evaluate(() => {
+const armIntermediateTimer = (page, marker) =>
+  page.evaluate((needle) => {
     const title = '执行端已收下，正在交给 agent。';
     window.__wfIntermediateAt = null;
+    window.__wfSendFailureAt = null;
     const observer = new MutationObserver(() => {
-      if (window.__wfIntermediateAt) return;
-      if (document.querySelector(`[title="${title}"]`)) {
-        window.__wfIntermediateAt = Date.now();
+      const rows = [...document.querySelectorAll('[data-session-turn-id][data-session-turn-role="user"]')];
+      const group = rows.find((row) => row.textContent.trim() === needle)
+        ?.closest('div[class*="group/usermsg"]');
+      if (group?.querySelector(`[title="${title}"]`)) {
+        window.__wfIntermediateAt ??= Date.now();
+      }
+      if ([...(group?.querySelectorAll('[role="status"]') ?? [])].some((item) =>
+        item.textContent.includes('没发出去') && item.getClientRects().length > 0)) {
+        window.__wfSendFailureAt ??= Date.now();
+      }
+      if (window.__wfIntermediateAt && window.__wfSendFailureAt) {
         observer.disconnect();
       }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
-  });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['title'] });
+  }, marker);
 const readIntermediateTime = (page) => page.evaluate(() => window.__wfIntermediateAt ?? null);
 
-// The failure line is a <span role="status"> inside the failed message row,
-// but the merged release added a mobile sync pill that also carries
-// role="status" (「同步中…」/「已是最新」) later in the DOM. Scope the read to
-// the status element that actually reports the send failure.
-const readFailureStatusText = (page) =>
-  page.locator('[role="status"]').filter({ hasText: '没发出去' }).last().innerText();
+const turnGroup = (page, turnId) => page.locator('div[class*="group/usermsg"]').filter({
+  has: page.locator(`[data-session-turn-id="${turnId}"][data-session-turn-role="user"]`),
+});
+const failureStatus = (group) => group.getByRole('status').filter({ hasText: '没发出去' });
+const retryButton = (group) => group.getByRole('button', { name: /^(重发|Retry)$/ });
+const deliveredCheck = (group) => group.locator('[title="已送达"]');
+const acceptedStatus = (group) => group.locator('[title="执行端已收下，正在交给 agent。"]');
+const tapResendThreeTimes = async (page, retry, result) => {
+  await retry.scrollIntoViewIfNeeded({ timeout: 10000 });
+  const point = await retry.evaluate((button) => {
+    const box = button.getBoundingClientRect();
+    const x = (Math.max(0, box.left) + Math.min(innerWidth, box.right)) / 2;
+    const y = (Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2;
+    if (!button.contains(document.elementFromPoint(x, y))) {
+      throw new Error('resend button is not reachable at its phone viewport coordinates');
+    }
+    return { x, y };
+  });
+  const timestamps = [];
+  result.details.resendTaps = { ...point, timestamps };
+  // Keep tapping the original spot after React disables or removes the
+  // control. Re-resolving the locator would wait out the rapid second tap.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.touchscreen.tap(point.x, point.y);
+    timestamps.push(iso(Date.now()));
+  }
+  result.details.resendClicks = timestamps.length;
+};
+const requireTurnId = async (page, text) => {
+  let turnId;
+  await waitUntil(async () => {
+    turnId = await findTurnId(page, text);
+    return turnId?.includes('-');
+  }, 15000, `durable user bubble for ${text}`);
+  return turnId;
+};
+const requireFailureReason = async (page, turnId, reason) => {
+  const status = failureStatus(turnGroup(page, turnId));
+  await status.waitFor({ state: 'visible', timeout: 25000 });
+  const text = (await status.innerText()).trim();
+  if (!reason.test(text)) throw new Error(`wrong failure reason for ${turnId}: ${text}`);
+  return text;
+};
+
+const rpcEvent = (eventName, turnId, since = 0) =>
+  readProxyEvents().find((event) =>
+    event.event === eventName && Date.parse(event.ts) >= since && event.snippet?.includes(turnId));
 
 // Visible-leaf text scan. Playwright's getByText matches ancestors too, and
 // '.last()' can land on a hidden portal copy of a status string and hang even
@@ -835,7 +980,6 @@ const setPhoneOffline = async (page, offline) => {
 };
 
 // ── Scenario bookkeeping ────────────────────────────────────────────────────
-const scenarioResults = [];
 const dumpDiagnostics = async (name) => {
   const dump = { name, at: iso(Date.now()), url: null, rows: [], localStorage: {} };
   try {
@@ -865,6 +1009,7 @@ const dumpDiagnostics = async (name) => {
 };
 const scenario = async (name, body) => {
   const result = { name, pass: false, sentText: null, receivedText: null, copies: null, uiDeliveredAt: null, cliAcceptedAt: null, agentReceivedAt: null, details: {}, evidence: [] };
+  activeScenario = result;
   const startedAt = Date.now();
   try {
     await body(result);
@@ -880,9 +1025,10 @@ const scenario = async (name, body) => {
     // stopped it on its failure path.
     gates.swallowRpcResponses = false;
     gates.holdSessionDocReads = false;
+    gates.holdPhoneMetaWrites = false;
     releaseHeldStreams();
     if (browserOffline) await setPhoneOffline(page, false).catch(() => {});
-    if (cliChild?.exitCode !== null && cliChild?.exitCode !== undefined) {
+    if (!isRunning(cliChild) && name !== 'legacy-cli-compatibility') {
       try { cliChild = await startCli(); } catch (error) {
         console.log(`[scenario:${name}] CLI restart after failure failed: ${error}`);
       }
@@ -890,6 +1036,7 @@ const scenario = async (name, body) => {
   }
   result.durationMs = Date.now() - startedAt;
   scenarioResults.push(result);
+  activeScenario = undefined;
   console.log(`[scenario:${name}] ${result.pass ? 'PASS' : 'FAIL'} (${result.durationMs}ms)`);
 };
 
@@ -945,7 +1092,7 @@ await scenario('normal-send', async (result) => {
   const text = `WFMSG1 ${runId}`;
   result.sentText = text;
   await armDeliveredTimer(page, text);
-  await armIntermediateTimer(page);
+  await armIntermediateTimer(page, text);
   const sentAt = await sendMessage(page, text);
   const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'normal send receipt');
   result.agentReceivedAt = receipt.records[0].ts;
@@ -1079,31 +1226,22 @@ await scenario('send-fail-cli-down', async (result) => {
   result.sentText = text;
   await openSession(page, sessionIds.s3);
   const cliPid = cliChild.pid;
-  cliChild.kill('SIGTERM');
-  await new Promise((resolve) => cliChild.once('close', resolve));
+  await stopCli(cliChild);
   console.log(`[cli] stopped pid=${cliPid}`);
   await sleep(1500);
   await sendMessage(page, text);
-  await waitForVisibleText(page, '没发出去', 25000, 'send failure visible');
-  const statusText = await readFailureStatusText(page);
+  const turnId = await requireTurnId(page, text);
+  const statusText = await requireFailureReason(page, turnId, /^没发出去\s*[·：:]?\s*连接不可用[。.]?$/);
   await shot(page, '03a-cli-down-failed');
-  const turnId = await findTurnId(page, text);
-  if (!turnId) throw new Error('failed bubble has no turn id');
   result.details.turnId = turnId;
   const recordsBefore = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
   if (recordsBefore.length !== 0) throw new Error(`agent already has ${recordsBefore.length} copies while the execution end was down`);
-  if (!/没发出去/.test(statusText)) throw new Error(`failure status missing reason: ${statusText}`);
   result.details.failureStatus = statusText.trim();
   cliChild = await startCli();
   await sleep(2000);
-  const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
+  const retry = retryButton(turnGroup(page, turnId));
   await retry.waitFor({ state: 'visible', timeout: 20000 });
-  let clicks = 0;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
-    await sleep(120);
-  }
-  result.details.resendClicks = clicks;
+  await tapResendThreeTimes(page, retry, result);
   result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 45000));
   await shot(page, '03a-cli-down-recovered');
   await sleep(2500);
@@ -1121,32 +1259,23 @@ await scenario('send-fail-cli-down', async (result) => {
 await scenario('send-fail-phone-offline', async (result) => {
   const text = `WFDEADB ${runId}`;
   result.sentText = text;
-  await openSession(page, sessionIds.s3);
+  // Start with an idle session so the previous scenario's active dispatch
+  // watcher cannot pick up the offline bubble as it reconnects.
+  await openSession(page, sessionIds.s5);
   await setPhoneOffline(page, true);
   await sendMessage(page, text);
-  await waitForVisibleText(page, '没发出去', 25000, 'send failure visible');
-  const statusText = await readFailureStatusText(page);
+  const turnId = await requireTurnId(page, text);
+  const statusText = await requireFailureReason(page, turnId, /^没发出去\s*[·：:]?\s*连接不可用[。.]?$/);
   await shot(page, '03b-offline-failed');
   const recordsBefore = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
   if (recordsBefore.length !== 0) throw new Error(`agent received ${recordsBefore.length} copies while the phone was offline`);
-  if (!/没发出去/.test(statusText)) throw new Error(`failure status missing reason: ${statusText}`);
   result.details.failureStatus = statusText.trim();
-  const turnId = await findTurnId(page, text);
-  if (!turnId) throw new Error('offline-failed bubble has no turn id');
   result.details.turnId = turnId;
   await setPhoneOffline(page, false);
   await sleep(2500);
-  const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
-  if (await retry.count() > 0) {
-    let clicks = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
-      await sleep(120);
-    }
-    result.details.resendClicks = clicks;
-  } else {
-    result.details.autoRecoveredWithoutResend = true;
-  }
+  const retry = retryButton(turnGroup(page, turnId));
+  await retry.waitFor({ state: 'visible', timeout: 10000 });
+  await tapResendThreeTimes(page, retry, result);
   result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 45000));
   await shot(page, '03b-offline-recovered');
   await sleep(2500);
@@ -1170,35 +1299,36 @@ await scenario('send-fail-receipt-lost', async (result) => {
   try {
     await sendMessage(page, text);
     await waitUntil(async () => Boolean(await findTurnId(page, text)), 15000, 'receipt-lost bubble');
-    const turnId = await findTurnId(page, text);
+    const turnId = await requireTurnId(page, text);
     result.details.turnId = turnId;
     const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'receipt-lost prompt receipt');
     result.agentReceivedAt = receipt.records[0].ts;
     result.receivedText = receipt.records[0].text;
+    await waitUntil(() => rpcEvent('rpc_response_swallowed', turnId), 5000, 'fixture swallowed the dispatch ACK');
     let sawFailure = false;
     try {
-      await waitForVisibleText(page, '没发出去', 22000, 'receipt-lost failure visible');
+      await failureStatus(turnGroup(page, turnId)).waitFor({ state: 'visible', timeout: 22000 });
       sawFailure = true;
-      result.details.failureStatus = (await readFailureStatusText(page)).trim();
-      await shot(page, '03c-receipt-lost-failed');
     } catch {
       result.details.failureStatus = 'not shown before delivery';
+    }
+    if (sawFailure) {
+      result.details.failureStatus = await requireFailureReason(page, turnId, /^没发出去\s*[·：:]?\s*等待送达确认超时[。.]?$/);
+      await shot(page, '03c-receipt-lost-failed');
     }
     result.details.sawFailure = sawFailure;
     result.details.storedFailuresAtCheck = await page
       .evaluate(() => localStorage.getItem('lody-session-send-failures'))
       .catch(() => null);
     gates.swallowRpcResponses = false;
+    if (sawFailure) {
+      await retryButton(turnGroup(page, turnId)).click({ timeout: 10000 });
+      result.details.retriedWhileUnconfirmed = true;
+    }
     gates.holdSessionDocReads = false;
     releaseHeldStreams();
     result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 30000));
-    if (sawFailure) {
-      const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
-      if (await retry.count() > 0) {
-        await retry.click({ timeout: 10000 }).catch(() => {});
-      }
-      await sleep(3000);
-    }
+    if (sawFailure) await sleep(3000);
     await shot(page, '03c-receipt-lost-recovered');
     const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
     result.copies = records.length;
@@ -1229,49 +1359,53 @@ await scenario('resend-after-receipt-lost', async (result) => {
   // connection and the failure marker never becomes guaranteed.
   cutSessionRoomSockets();
   try {
+    await armIntermediateTimer(page, text);
     await sendMessage(page, text);
-    await waitUntil(async () => Boolean(await findTurnId(page, text)), 15000, 'resend-lost bubble');
+    const turnId = await requireTurnId(page, text);
+    const group = turnGroup(page, turnId);
     const receipt = await waitAgentRecord('request', (record) => record.event === 'session/prompt' && (record.text ?? '').startsWith(text), 30000, 'resend-lost prompt receipt');
     result.agentReceivedAt = receipt.records[0].ts;
     result.receivedText = receipt.records[0].text;
     // No ACK (swallowed) and no status sync (doc reads held): the 15s RPC
     // timeout must surface an honest failure marker with the real reason.
-    await waitForVisibleText(page, '没发出去', 25000, 'resend-lost failure visible');
-    const statusText = (await readFailureStatusText(page)).trim();
-    result.details.failureStatus = statusText;
-    if (/执行机器拒绝|rejected/i.test(statusText)) {
-      throw new Error(`resend-lost failure claimed a rejection that never happened: ${statusText}`);
-    }
+    result.details.failureStatus = await requireFailureReason(page, turnId, /^没发出去\s*[·：:]?\s*等待送达确认超时[。.]?$/);
+    const swallowed = rpcEvent('rpc_response_swallowed', turnId);
+    if (!swallowed || swallowed.port !== ports.cli) throw new Error('initial dispatch response was not swallowed on the fixture CLI port');
     await shot(page, '03d-resend-lost-failed');
     const recordsBeforeRetry = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text)).length;
     if (recordsBeforeRetry !== 1) throw new Error(`agent had ${recordsBeforeRetry} copies before resending`);
-    // Let the retry's request through. The phone's response read stays broken
-    // while the doc freeze is on (its doc-pool sockets were cut on purpose
-    // and the response-room live read is a known fragile path), so the
-    // receiver-side evidence below is what counts, not the phone's ACK.
+    // Restore the RPC response path first, keeping the document gate closed
+    // so the rendered intermediary has to come from the retry's real ACK.
     gates.swallowRpcResponses = false;
-    const dispatchRequestsBeforeResend = readProxyEvents().filter(
-      (event) => event.event === 'dispatch_turn_request'
+    const dispatchCount = () => readProxyEvents().filter((event) =>
+      event.event === 'dispatch_turn_request' && event.snippet?.includes(turnId)
     ).length;
-    const retry = page.getByRole('button', { name: /^(重发|Retry)$/ }).last();
+    const dispatchRequestsBeforeResend = dispatchCount();
+    const retryStartedAt = Date.now();
+    const retry = retryButton(group);
     await retry.waitFor({ state: 'visible', timeout: 20000 });
-    let clicks = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try { await retry.click({ timeout: 4000 }); clicks++; } catch { break; }
-      await sleep(120);
-    }
-    result.details.resendClicks = clicks;
-    if (clicks < 1) throw new Error('no resend click landed on the failed bubble');
+    await tapResendThreeTimes(page, retry, result);
     await sleep(1500);
     // The resend really reached the executor: at least one new dispatch-turn
     // request passed the proxy after the failure marker was visible.
-    const dispatchRequestsAfterResend = readProxyEvents().filter(
-      (event) => event.event === 'dispatch_turn_request'
-    ).length;
+    const dispatchRequestsAfterResend = dispatchCount();
     result.details.resendDispatchRequests = dispatchRequestsAfterResend - dispatchRequestsBeforeResend;
     if (dispatchRequestsAfterResend <= dispatchRequestsBeforeResend) {
       throw new Error('resend clicks never produced a dispatch-turn request');
     }
+    await acceptedStatus(group).waitFor({ state: 'visible', timeout: 15000 });
+    const retryAck = rpcEvent('rpc_response_append', turnId, retryStartedAt);
+    if (parseJsonLine(retryAck?.snippet ?? '', '"result"')?.result?.accepted !== true) {
+      throw new Error('the retry did not produce a real accepted dispatch ACK');
+    }
+    result.cliAcceptedAt = retryAck.ts;
+    const intermediateAt = await readIntermediateTime(page);
+    if (!intermediateAt || intermediateAt < Date.parse(swallowed.ts) ||
+      await failureStatus(group).isVisible() || await deliveredCheck(group).isVisible()) {
+      throw new Error('retry ACK did not replace the failed bubble with the accepted, still-unconfirmed state');
+    }
+    result.details.intermediateSeenAt = iso(intermediateAt);
+    await shot(page, '03d-resend-lost-intermediate');
     // Release the freeze: the buffered session doc data flows, the synced
     // status (the executor already ran this turn) hides the marker and
     // lights the delivered checkmark.
@@ -1285,8 +1419,10 @@ await scenario('resend-after-receipt-lost', async (result) => {
     if ((await visibleLeafTextCount(page, '没发出去')) > 0) throw new Error('failure marker stuck after resend recovery');
     const bubbles = await page.getByText(text, { exact: true }).count();
     if (bubbles !== 1) throw new Error(`expected exactly 1 bubble, found ${bubbles}`);
-    result.details.dispatchTurnRequestsTotal = readProxyEvents().filter((event) => event.event === 'dispatch_turn_request').length;
-    result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl', 'shots/03d-resend-lost-failed.png'];
+    result.details.dispatchTurnRequestsTotal = dispatchCount();
+    await shot(page, '03d-resend-lost-recovered');
+    result.evidence = ['agent/request.jsonl', 'logs/proxy-events.jsonl', 'shots/03d-resend-lost-failed.png',
+      'shots/03d-resend-lost-intermediate.png', 'shots/03d-resend-lost-recovered.png'];
   } finally {
     gates.swallowRpcResponses = false;
     gates.holdSessionDocReads = false;
@@ -1469,38 +1605,285 @@ await scenario('composer-draft', async (result) => {
   result.evidence = ['shots/05-draft-reload.png', 'shots/05-draft-and-failure-reload.png', 'shots/05-draft-cleared-after-send.png'];
 });
 
-// 6) Measurement (recorded, not asserted): once the delivered checkmark is
-// up, kill the execution end and bring it back. Does the message reach the
-// agent at all afterwards, and how many copies are in the receipt log?
-await scenario('ack-then-cli-restart', async (result) => {
-  await openSession(page, sessionIds.s1);
-  const text = `WFKILLA ${runId}`;
-  result.sentText = text;
-  await sendMessage(page, text);
-  await waitUntil(async () => Boolean(await findTurnId(page, text)), 15000, 'kill bubble');
-  const turnId = await findTurnId(page, text);
-  result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 20000));
-  await shot(page, '06-ack-before-kill');
-  cliChild.kill('SIGTERM');
-  await new Promise((resolve) => cliChild.once('close', resolve));
-  cliChild = await startCli();
-  await sleep(15000);
-  const records = agentRecordsMatching('request', (record) => (record.text ?? '').startsWith(text));
+const promptReceipts = (text) => agentRecordsMatching('request', (record) =>
+  record.event === 'session/prompt' && record.text?.includes(text)
+);
+const promptResponse = (receipt) => agentRecordsMatching('request', (record) =>
+  record.event === 'session/prompt_response' && record.pid === receipt.pid && record.id === receipt.id
+)[0];
+const verifySingleReceipt = (result, text) => {
+  const records = promptReceipts(text);
   result.copies = records.length;
   result.agentReceivedAt = records[0]?.ts ?? null;
   result.receivedText = records[0]?.text ?? null;
-  // The stale-ACP prompt replay used to duplicate this turn during shutdown
-  // (the prompt was already written to the agent when the connection broke);
-  // replay is now suppressed while the process is shutting down, so the
-  // checkmark-then-restart measurement must land at exactly one copy.
-  if (records.length !== 1) {
-    throw new Error(`checkmark-then-restart delivered ${records.length} copies, expected exactly 1`);
+  if (records.length !== 1 || records[0].text !== text) {
+    throw new Error(`expected one exact agent receipt for ${text}: ${JSON.stringify(records)}`);
   }
-  result.details.measurement =
-    'checkmark observed, then the execution end was killed and restarted; the receipt log must show exactly one copy';
-  result.evidence = ['agent/request.jsonl', 'shots/06-ack-before-kill.png', 'logs/cli.log'];
+  return records[0];
+};
+const waitForPrompt = (text) =>
+  waitAgentRecord('request', (entry) =>
+    entry.event === 'session/prompt' && entry.text?.includes(text), 25000, text
+  );
+const captureRequestStream = async (name, turnId) => {
+  const request = rpcEvent('dispatch_turn_request', turnId);
+  if (!request || !browserPorts.has(request.port)) {
+    throw new Error(`no phone dispatch-turn RPC observed for ${turnId}`);
+  }
+  const response = await fetch(`http://127.0.0.1:${ports.streams}${request.path}?offset=-1`, {
+    signal: AbortSignal.timeout(5000),
+  });
+  const raw = await response.text();
+  if (!response.ok || !raw.includes(turnId) || !raw.includes('"session/dispatch-turn"')) {
+    throw new Error(`independent request stream lacks dispatch for ${turnId}: HTTP ${response.status}`);
+  }
+  const file = `logs/${name}-request-stream.json`;
+  await fsp.writeFile(path.join(proof, file), JSON.stringify({
+    readAt: iso(Date.now()), status: response.status, stream: request.path, request, body: raw,
+  }, null, 2) + '\n');
+  return file;
+};
+const readBackUserTurn = async (sessionId, turnId, text) => {
+  const readerPage = await newPhonePage();
+  try {
+    await openSession(readerPage, sessionId);
+    const readerTurnId = await requireTurnId(readerPage, text);
+    const rows = await readerPage.locator('[data-session-turn-id][data-session-turn-role="user"]').evaluateAll(
+      (entries, needle) => entries.filter((entry) => entry.textContent.trim() === needle)
+        .map((entry) => ({ id: entry.dataset.sessionTurnId, text: entry.textContent.trim() })),
+      text
+    );
+    if (readerTurnId !== turnId || rows.length !== 1) {
+      throw new Error(`reader did not see exactly the original turn ${turnId}: ${JSON.stringify(rows)}`);
+    }
+    return { readAt: iso(Date.now()), ...rows[0], copies: rows.length };
+  } finally {
+    await readerPage.context().close();
+  }
+};
+const waitForFault = async (event, marker, source = 'daemon') => {
+  if (source === 'daemon') {
+    let fault;
+    await waitUntil(async () => {
+      const log = await fsp.readFile(cliFaultLog, 'utf8').catch(() => '');
+      fault = log.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+        .find((entry) => entry.event === event && entry.marker === marker);
+      return fault;
+    }, 25000, event);
+    return fault;
+  }
+  const { records } = await waitAgentRecord('request', (record) =>
+    record.event === event && record.marker === marker, 25000, event
+  );
+  return records[0];
+};
+const releaseControl = (marker) => fsp.writeFile(path.join(dirs.control, `release-${marker}`), 'go\n');
+const restartCurrentCli = async () => {
+  await stopCli(cliChild);
+  cliChild = await startCli();
+};
+
+const handoffFailures = [
+  { name: 'agent-start', sessionId: sessionIds.s1, init: 'fail', event: 'initialize_failed' },
+  { name: 'prompt-write', sessionId: sessionIds.s2Request, event: 'prompt_write_failed' },
+  { name: 'cancel', sessionId: sessionIds.s3, init: 'hold', event: 'initialize_blocked' },
+];
+
+for (const [index, fault] of handoffFailures.entries()) {
+  const name = `handoff-failure-${fault.name}`;
+  await scenario(name, async (result) => {
+    const marker = `${runId}-${fault.name}`;
+    const text = `WFHANDOFF ${marker}`;
+    const shotName = `08${index + 1}-${fault.name}`;
+    result.sentText = text;
+    const faultPath = path.join(dirs.control, fault.init ? 'initialize-fault' : 'fail-prompt-write');
+    if (fault.init) await restartCurrentCli();
+    await openSession(page, fault.sessionId);
+    await fsp.writeFile(faultPath, fault.init ? JSON.stringify({ kind: fault.init, marker }) : marker);
+    try {
+      await sendMessage(page, text);
+      const turnId = await requireTurnId(page, text);
+      const group = turnGroup(page, turnId);
+      result.details.turnId = turnId;
+      result.details.fault = await waitForFault(fault.event, marker, fault.init ? 'agent' : 'daemon');
+      if (fault.name === 'cancel') {
+        await page.getByRole('button', { name: /^(停止|Stop)$/ }).click({ timeout: 20000 });
+        await waitUntil(
+          () => readProxyEvents().some((event) =>
+            event.event === 'cancel_request' && event.snippet?.includes(fault.sessionId) &&
+            Date.parse(event.ts) >= Date.parse(result.details.fault.ts)),
+          6000, 'real cancel request after blocked initialization'
+        );
+      }
+      result.details.failureStatus = await requireFailureReason(
+        page, turnId, /^没发出去\s*[·：:]?\s*执行端没能把这条消息交给 agent[。.]?$/
+      );
+      result.details.receiptsBeforeRetry = promptReceipts(text).length;
+      if (result.details.receiptsBeforeRetry !== 0 || await deliveredCheck(group).isVisible()) {
+        throw new Error('pre-handoff fault already delivered or lit the checkmark');
+      }
+      await shot(page, `${shotName}-failed`);
+      await fsp.rm(faultPath, { force: true });
+      if (fault.init === 'hold') await releaseControl(marker);
+      await retryButton(group).click({ timeout: 10000 });
+      await waitForPrompt(text);
+      result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 25000));
+      await waitUntil(() => promptReceipts(text).some(promptResponse), 15000, 'retried prompt finished');
+      result.details.serverTurn = await readBackUserTurn(fault.sessionId, turnId, text);
+      result.details.requestStreamFile = await captureRequestStream(name, turnId);
+      verifySingleReceipt(result, text);
+      if (await failureStatus(group).isVisible() || await retryButton(group).isVisible()) {
+        throw new Error('retry left an actionable failure on the delivered bubble');
+      }
+      await shot(page, `${shotName}-recovered`);
+      result.evidence = ['agent/request.jsonl', 'logs/cli.log',
+        result.details.requestStreamFile, `shots/${shotName}-failed.png`, `shots/${shotName}-recovered.png`];
+      if (!fault.init) result.evidence.push('logs/cli-faults.jsonl');
+    } finally {
+      await fsp.rm(faultPath, { force: true });
+      if (fault.init === 'hold') await releaseControl(marker);
+    }
+  });
+}
+
+await scenario('post-receipt-agent-failure', async (result) => {
+  const marker = `${runId}-post-receipt`;
+  const text = `WFPOSTFAIL ${marker}`;
+  const sessionId = sessionIds.s5;
+  result.sentText = text;
+  await openSession(page, sessionId);
+  try {
+    await sendMessage(page, text);
+    const turnId = await requireTurnId(page, text);
+    const group = turnGroup(page, turnId);
+    const { records: [receipt] } = await waitForPrompt(text);
+    result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 20000));
+    if (promptResponse(receipt)) throw new Error('fixture returned before handoff was confirmed');
+    await shot(page, '084-post-receipt-before-failure');
+    await releaseControl(marker);
+    await waitUntil(() => promptResponse(receipt)?.error, 10000, 'agent returns its injected failure');
+    result.details.agentError = promptResponse(receipt);
+    await sendButtonOf(page).waitFor({ state: 'visible', timeout: 20000 });
+    result.details.serverTurn = await readBackUserTurn(sessionId, turnId, text);
+    result.details.requestStreamFile = await captureRequestStream('post-receipt-failure', turnId);
+    if (!await deliveredCheck(group).isVisible() || await failureStatus(group).isVisible() ||
+        await retryButton(group).isVisible()) {
+      throw new Error('failure after receipt removed the checkmark or offered to resend');
+    }
+    verifySingleReceipt(result, text);
+    await shot(page, '084-post-receipt-failed');
+    result.evidence = ['agent/request.jsonl', 'logs/cli.log', result.details.requestStreamFile,
+      'shots/084-post-receipt-before-failure.png', 'shots/084-post-receipt-failed.png'];
+  } finally {
+    await releaseControl(marker);
+  }
 });
 
+// Kill only the owned daemon while an already received prompt is blocked.
+// A fresh send after restart exercises the same session and agent connection
+// before we count the original receipt again.
+for (const [index, action] of ['SIGTERM', 'SIGKILL', 'uncaught'].entries()) {
+  const name = action === 'SIGTERM' ? 'ack-then-cli-restart' : `ack-then-cli-${action.toLowerCase()}-restart`;
+  await scenario(name, async (result) => {
+    const marker = `${runId}-${action}`;
+    const text = `WFHOLD ${marker}`;
+    const sessionId = [sessionIds.s1, sessionIds.s2Request, sessionIds.s3][index];
+    result.sentText = text;
+    await openSession(page, sessionId);
+    try {
+      await sendMessage(page, text);
+      const turnId = await requireTurnId(page, text);
+      const { records: [receipt] } = await waitForPrompt(text);
+      result.details.receiptBeforeCrash = receipt;
+      result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 20000));
+      await shot(page, `06${index + 1}-blocked-before-crash`);
+      if (promptResponse(receipt)) throw new Error('agent already returned the prompt before the crash');
+      const oldCli = cliChild;
+      const stopped = await stopCli(oldCli, action, marker);
+      result.details.stop = stopped;
+      if (action === 'SIGKILL' && stopped.signal !== 'SIGKILL') {
+        throw new Error(`expected SIGKILL exit, got ${JSON.stringify(stopped)}`);
+      }
+      if (action === 'uncaught') {
+        const fault = await waitForFault('uncaught_exception_injected', marker);
+        result.details.exception = fault;
+        const log = await fsp.readFile(logFile('cli.log'), 'utf8');
+        if (fault.pid !== oldCli.pid || stopped.code !== 1 ||
+            !log.includes(`Uncaught exception in CLI: Error: Fixture uncaught exception: ${marker}`)) {
+          throw new Error('fixture did not take the real CLI uncaught exception shutdown path');
+        }
+      }
+      if (Date.parse(receipt.ts) > Date.parse(stopped.requestedAt) || promptResponse(receipt)) {
+        throw new Error('could not prove the prompt was outstanding throughout CLI exit');
+      }
+      cliChild = await startCli();
+      result.details.restartPid = cliChild.pid;
+      // Let a regression in replay complete, so that it is counted as a
+      // duplicate even if it would otherwise block the recovery probe.
+      await releaseControl(marker);
+      await openSession(page, sessionId);
+      const probe = `WF recovery probe ${marker}`;
+      await sendMessage(page, probe);
+      await waitForPrompt(probe);
+      await waitDeliveredByText(page, probe, 25000);
+      result.details.serverTurn = await readBackUserTurn(sessionId, turnId, text);
+      result.details.requestStreamFile = await captureRequestStream(`restart-${action}`, turnId);
+      result.details.agentPipeClosed = agentRecordsMatching('request', (entry) =>
+        entry.event === 'session/prompt_disconnected' && entry.pid === receipt.pid &&
+        entry.id === receipt.id)[0] ?? null;
+      verifySingleReceipt(result, text);
+      result.details.receiptExplanation =
+        'The original agent logged the prompt before shutdown and the harness withheld its reply until after the old daemon exited. The restarted daemon processed another message in the session and the original still had one receipt.';
+      await shot(page, `06${index + 1}-after-restart`);
+      result.evidence = ['agent/request.jsonl', 'logs/cli.log', result.details.requestStreamFile,
+        `shots/06${index + 1}-blocked-before-crash.png`, `shots/06${index + 1}-after-restart.png`];
+      if (action === 'uncaught') result.evidence.push('logs/cli-faults.jsonl');
+    } finally {
+      await releaseControl(marker);
+      result.copies = promptReceipts(text).length;
+    }
+  });
+}
+
+await scenario('unhanded-turn-recovered-after-restart', async (result) => {
+  const marker = `${runId}-unhanded`;
+  const text = `WFUNHANDED ${marker}`;
+  const sessionId = sessionIds.s4;
+  const initPath = path.join(dirs.control, 'initialize-fault');
+  result.sentText = text;
+  await restartCurrentCli();
+  await openSession(page, sessionId);
+  await fsp.writeFile(initPath, JSON.stringify({ kind: 'hold', marker }));
+  try {
+    await sendMessage(page, text);
+    const turnId = await requireTurnId(page, text);
+    result.details.blockedAt = (await waitForFault('initialize_blocked', marker, 'agent')).ts;
+    result.details.persistedBeforeCrash = await readBackUserTurn(sessionId, turnId, text);
+    result.details.receiptsBeforeCrash = promptReceipts(text).length;
+    if (result.details.receiptsBeforeCrash !== 0) throw new Error('prompt reached agent before startup release');
+    await shot(page, '064-unhanded-before-crash');
+    result.details.stop = await stopCli(cliChild, 'SIGKILL');
+    await fsp.rm(initPath);
+    cliChild = await startCli();
+    await waitForPrompt(text);
+    result.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 25000));
+    result.details.serverTurn = await readBackUserTurn(sessionId, turnId, text);
+    result.details.requestStreamFile = await captureRequestStream('restart-unhanded', turnId);
+    verifySingleReceipt(result, text);
+    result.details.receiptExplanation =
+      'The independent reader saw the stored user turn before SIGKILL. Initialization never released, and the agent first recorded this prompt after daemon restart.';
+    if (Date.parse(result.agentReceivedAt) < Date.parse(result.details.stop.exitedAt)) {
+      throw new Error('unhanded message was recorded before the killed daemon exited');
+    }
+    await shot(page, '064-unhanded-after-restart');
+    result.evidence = ['agent/request.jsonl', 'logs/cli.log', result.details.requestStreamFile,
+      'shots/064-unhanded-before-crash.png', 'shots/064-unhanded-after-restart.png'];
+  } finally {
+    await fsp.rm(initPath, { force: true });
+    await releaseControl(marker);
+    result.copies = promptReceipts(text).length;
+  }
+});
 
 // 7) Cold start after an execution-end restart: the ACK is immediate while
 // the agent respawn + initialize + session restore take real time, so the
@@ -1512,12 +1895,10 @@ await scenario('cold-start-intermediate-state', async (result) => {
   const slowInitPath = path.join(dirs.control, 'slow-init');
   await fsp.writeFile(slowInitPath, 'on\n');
   try {
-    cliChild.kill('SIGTERM');
-    await new Promise((resolve) => cliChild.once('close', resolve));
-    cliChild = await startCli();
+    await restartCurrentCli();
     await sleep(2000);
     await armDeliveredTimer(page, text);
-    await armIntermediateTimer(page);
+    await armIntermediateTimer(page, text);
     await sendMessage(page, text);
     // The ACK means "the executor stashed the turn": it must appear while the
     // slow agent is still coming up, with no failure marker in sight.
@@ -1560,6 +1941,93 @@ await scenario('cold-start-intermediate-state', async (result) => {
   }
 });
 
+await scenario('legacy-cli-compatibility', async (result) => {
+  result.details.revision = LEGACY_CLI_REVISION;
+  result.details.sends = [];
+  result.evidence = ['agent/request.jsonl', 'logs/cli.log', 'logs/legacy-build.log', 'logs/proxy-events.jsonl'];
+  const entry = await buildLegacyCli(root, dirs.runtime, logFile('legacy-build.log'));
+  const legacy = await makeCliTarget('legacy', entry, 'WF legacy delivery check');
+  await stopCli(cliChild);
+  const legacyChild = await startCli(legacy);
+  try {
+    const legacyAgentName = 'WF Legacy Msg Request';
+    await registerAgent(legacyAgentName, 'request', legacy);
+    const sessionId = await seedSession(legacyAgentName, 'legacy', legacy);
+    for (let index = 1; index <= 3; index++) {
+      const marker = `${runId}-legacy-${index}`;
+      const text = `WFHOLD ${marker}`;
+      const send = { sentText: text, pass: false };
+      result.details.sends.push(send);
+      try {
+        await openSession(page, sessionId);
+        await armIntermediateTimer(page, text);
+        await armDeliveredTimer(page, text);
+        // Keep the browser's durable meta pointer off the server until the
+        // prompt reaches the legacy agent. The old CLI must act on its real
+        // RPC offer, even if the user entry itself has already synced.
+        gates.holdPhoneMetaWrites = true;
+        const gateClosedAt = Date.now();
+        const sentAt = await sendMessage(page, text);
+        const turnId = await requireTurnId(page, text);
+        const { records: [receipt] } = await waitForPrompt(text);
+        send.turnId = turnId;
+        send.agentReceivedAt = receipt.ts;
+        send.receivedText = receipt.text;
+        await waitUntil(() => {
+          send.ack = rpcEvent('rpc_response_append', turnId);
+          return send.ack;
+        }, 5000, 'legacy CLI dispatch ACK');
+        const disposition = send.ack && parseJsonLine(send.ack.snippet, '"result"')?.result;
+        if (disposition?.accepted !== true || disposition.disposition !== 'accepted') {
+          throw new Error(`old daemon did not accept the turn through its RPC stash: ${send.ack?.snippet}`);
+        }
+        send.cliAcceptedAt = send.ack.ts;
+        await waitUntil(() => {
+          send.metaWriteHeld = readProxyEvents().find((event) =>
+            event.event === 'phone_meta_write_held' && Date.parse(event.ts) >= gateClosedAt);
+          return send.metaWriteHeld;
+        }, 5000, 'legacy fast-path send also attempted a durable pointer write');
+        gates.holdPhoneMetaWrites = false;
+        releaseHeldStreams();
+        const group = turnGroup(page, turnId);
+        send.uiDeliveredAt = iso(await waitDeliveredByText(page, text, 20000));
+        // Keep each prompt open beyond the normal 15s confirmation
+        // timeout so a transient checkmark cannot conceal a late failure.
+        await sleep(Math.max(0, sentAt + 16000 - Date.now()));
+        send.failureShownAt = await page.evaluate(() => window.__wfSendFailureAt);
+        if (send.failureShownAt || await readIntermediateTime(page) || await acceptedStatus(group).isVisible() ||
+          await failureStatus(group).isVisible() || await retryButton(group).isVisible() ||
+          !await deliveredCheck(group).isVisible() || promptResponse(receipt)) {
+          throw new Error('legacy running turn lost its checkmark, acquired a resend action, or entered the new handoff state');
+        }
+        send.serverTurn = await readBackUserTurn(sessionId, turnId, text);
+        send.requestStreamFile = await captureRequestStream(`legacy-${index}`, turnId);
+        const screenshot = `09${index}-legacy-running`;
+        await shot(page, screenshot);
+        await releaseControl(marker);
+        await waitUntil(() => promptResponse(receipt), 15000, 'legacy prompt completed');
+        verifySingleReceipt(send, text);
+        result.evidence.push(send.requestStreamFile, `shots/${screenshot}.png`);
+        send.pass = true;
+      } catch (error) {
+        send.error = String(error?.stack ?? error);
+        await shot(page, `09${index}-legacy-failed`);
+      } finally {
+        gates.holdPhoneMetaWrites = false;
+        releaseHeldStreams();
+        await releaseControl(marker);
+        send.copies = promptReceipts(text).length;
+      }
+    }
+    for (const send of result.details.sends) send.copies = promptReceipts(send.sentText).length;
+    if (result.details.sends.filter((send) => send.pass && send.copies === 1).length !== 3) {
+      throw new Error('legacy CLI compatibility did not pass all three sends');
+    }
+  } finally {
+    if (isRunning(legacyChild)) await stopCli(legacyChild);
+  }
+});
+
 
 // ── Report ───────────────────────────────────────────────────────────────────
 const finishedAt = Date.now();
@@ -1574,31 +2042,40 @@ const report = {
   machineName,
   scenarios: scenarioResults,
   limits: [
-    'The local server and the production nginx both serve /ds/ over HTTP/1.1 (ops/lody-oss/nginx-public-web.inc uses proxy_http_version 1.1 with no http2 on the listener), so the browser per-origin connection budget applies to the real entry too; the product manages inside it and this check only splits test loopback ports so the harness does not starve the pool.',
-    'The dispatch-turn ACK returns immediately (executor stashed the turn) and never occupies a control-channel slot; the delivered checkmark follows the entry status the machine syncs back after the prompt was written to the agent. Scenario 1 and the cold-start scenario assert the executor-accepted intermediate state renders between the ACK and the checkmark, and that the checkmark never precedes the agent receipt log entry (the receipt timestamp is written by the fake agent on stdin read).',
-    'The stale-ACP prompt replay during process shutdown is suppressed (apps/cli/src/lib/cli-process-shutdown-state.ts); the checkmark-then-restart measurement asserts exactly one agent receipt. A stale connection that breaks outside shutdown can still be indistinguishable from a never-delivered prompt; that pre-existing release behavior is a documented limit, not a verified fix.',
+    'This fixture uses HTTP/1.1 and splits browser connections across run-owned loopback ports. The nginx template specifies HTTP/1.1 for the upstream hop. The browser-facing protocol at the public entry was not measured.',
+    'The fake agent observes its own stdin, ACP replies and notifications. The legacy fixture builds archived 5439d263 source with existing dependencies, so it tests that revision rather than the exact packages installed on the two machines.',
+    'New handoff and recovery semantics require the updated CLI bundled with Lody OSS on both the Mac mini and the Mac Pro. This check installs nothing on either machine.',
+    'The public entry, iPhone Safari, real Claude and Codex adapters, and a crash at an ambiguous in-flight pipe write are outside these controlled cases.',
   ],
 };
-await fsp.writeFile(path.join(proof, 'delivery.json'), JSON.stringify(report, null, 2) + '\n');
+await fsp.writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');
 for (const result of scenarioResults) {
   console.log(`[delivery] ${result.name}: ${result.pass ? 'PASS' : 'FAIL'}`);
   if (!result.pass) console.log(`[delivery] ${result.name} error: ${result.error}`);
 }
 console.log(`[delivery] overall: ${pass ? 'PASS' : 'FAIL'}`);
-
-// ── Cleanup: own PIDs only, headless browser, loopback-only pages ─────────────
-try { await page.context().close(); } catch {}
-try { await browser.close(); } catch {}
-for (const { child, name } of children.splice(0).reverse()) {
-  if (child.exitCode === null && !child.killed) {
-    try { child.kill('SIGTERM'); } catch {}
+exitCode = pass ? 0 : 1;
+} catch (error) {
+  console.error(error);
+  await fsp.writeFile(reportPath, JSON.stringify({
+    pass: false, runId, setupError: String(error?.stack ?? error), scenarios: scenarioResults,
+  }, null, 2) + '\n');
+} finally {
+  // Close only fixture resources, including on setup failure.
+  try { await browser?.close(); } catch {}
+  for (const { child } of children.reverse()) {
+    if (isRunning(child)) await stopCli(child).catch((error) => console.error(error.message));
   }
+  for (const sockets of socketsByPort.values()) for (const socket of sockets) socket.destroy();
+  await Promise.all(webServers.map((server) => new Promise((resolve) => server.close(resolve))));
+  await Promise.all([proxyLog, cliLog, loroLog, consoleLog].filter(Boolean).map((log) =>
+    new Promise((resolve) => log.end(resolve))));
+  for (const [label, destination] of [['current', 'cli-file-logs'], ['legacy', 'legacy-cli-file-logs']]) {
+    const source = path.join(dirs.runtime, label, 'data', 'logs');
+    if (fs.existsSync(source)) await fsp.cp(source, logFile(destination), { recursive: true });
+  }
+  await fsp.rm(path.join(dirs.runtime, 'legacy-source'), { recursive: true, force: true });
+  clearTimeout(hardStop);
+  console.log('Cleanup OK');
 }
-await sleep(1500);
-await Promise.allSettled(webServers.map((server) => new Promise((resolve) => server.close(resolve))));
-proxyLog.end();
-cliLog.end();
-loroLog.end();
-await sleep(500);
-console.log('Cleanup OK');
-process.exit(pass ? 0 : 1);
+process.exit(exitCode);

@@ -88,9 +88,7 @@ it('shows the executor-accepted state until the entry status confirms handoff', 
     // The dispatch-turn ACK means "the executor stashed the turn": an honest
     // intermediate state — not the delivered checkmark, not a failure.
     expect(container.textContent).toContain('Accepted text');
-    expect(container.textContent).toContain(
-      'Accepted by the executor, handing it to the agent.'
-    );
+    expect(container.textContent).toContain('Accepted by the executor, handing it to the agent.');
     expect(container.textContent).not.toContain('Not sent');
     expect(container.querySelector('[title="Delivered"]')).toBeNull();
 
@@ -100,7 +98,10 @@ it('shows the executor-accepted state until the entry status confirms handoff', 
     await act(async () => {
       root.render(
         <Provider store={store}>
-          <MessageRowView sessionId={sessionId} message={{ ...message, status: 'seen', read: true }} />
+          <MessageRowView
+            sessionId={sessionId}
+            message={{ ...message, status: 'seen', read: true }}
+          />
         </Provider>
       );
     });
@@ -119,6 +120,56 @@ it('shows the executor-accepted state until the entry status confirms handoff', 
     });
     expect(container.textContent).not.toContain('Accepted by the executor');
     expect(container.querySelector('[title="Delivered"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('keeps a failed turn retryable only when the executor proves it never reached ACP', async () => {
+  await initI18n('en');
+  const sessionId = 'terminal-send-state' as SessionId;
+  const message: SessionHistoryParsed = {
+    id: 'handoff-turn',
+    role: 'user',
+    items: [{ type: 'text', text: 'Check handoff' }],
+    status: 'failed',
+    timestamp: '2026-12-07T08:00:00.000Z',
+    read: true,
+  };
+  const store = createStore();
+  store.set(rpcAcceptedTurnsAtom, new Set([`${sessionId}:${message.id}`]));
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  async function render(delivery: SessionHistoryParsed['promptDelivery']) {
+    await act(async () => {
+      root.render(
+        <Provider store={store}>
+          <MessageRowView
+            sessionId={sessionId}
+            message={{
+              ...message,
+              promptDelivery: delivery,
+              promptDeliveryRetryToken: delivery === 'not-sent' ? 'test-retry-token' : undefined,
+            }}
+          />
+        </Provider>
+      );
+    });
+  }
+  try {
+    await render('not-sent');
+    expect(container.textContent).toContain('Not sent');
+    expect(container.textContent).toContain('Retry');
+    expect(container.querySelector('[title="Delivered"]')).toBeNull();
+
+    await render('sent');
+    expect(container.textContent).not.toContain('Retry');
+    expect(container.querySelector('[title="Delivered"]')).not.toBeNull();
+
+    await render('unconfirmed');
+    expect(container.textContent).toContain('could not confirm');
+    expect(container.textContent).not.toContain('Retry');
+    expect(container.querySelector('[title="Delivered"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
   }
