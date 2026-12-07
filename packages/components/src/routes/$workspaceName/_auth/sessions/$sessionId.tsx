@@ -3,8 +3,9 @@ import { createFileRoute } from '@tanstack/react-router';
 import { lazy, Suspense } from 'react';
 import { AppThemeShell } from '@/components/app-theme-shell';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { loadSessionDetail } from '@/components/sessions/session-detail-preload';
 
-const SessionDetail = lazy(() => import('@/components/sessions/session-detail'));
+const SessionDetail = lazy(loadSessionDetail);
 
 export type SessionDetailSearch = {
   tab?: string;

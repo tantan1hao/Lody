@@ -18,3 +18,12 @@ Parent `AGENTS.md` files also apply.
 The mobile home glance and supervisor list both use `latestWfCards` to pick
 one current row per `of` chain before counting status. The supervisor's project
 collapse and age folding only affect presentation.
+
+## Brain task owner navigation
+
+Resolve a task's ledger `sessionId` against visible session rows by exact ID.
+Carry the task provenance on the navigation history entry so the session can
+show its task strip and return to the source. Normal session navigation uses
+the same composer and does not inherit the task provenance. A missing match
+opens task details, where the existing steering capability still governs
+whether the task can receive a message.

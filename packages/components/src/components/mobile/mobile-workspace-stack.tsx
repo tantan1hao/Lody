@@ -10,6 +10,7 @@ import { mobileWorkspaceBaseContextAtom, type MobileWorkspaceBaseContext } from 
 import { isNativeAppShell } from '@/lib/native-platform';
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
+import { returnFromBrainOwner } from '@/components/jiangong/brain-owner-navigation';
 
 const CHAT_ROUTE_ID = '/$workspaceName/_auth/chat';
 const SESSION_ROUTE_ID = '/$workspaceName/_auth/sessions/$sessionId';
@@ -117,6 +118,7 @@ export function MobileWorkspaceStack({ workspaceName }: { workspaceName: string 
   const rendered = lastSessionRef.current;
 
   const handleClose = () => {
+    if (returnFromBrainOwner(router.history)) return;
     // Do not use raw history.back() here. PR/browser drawers can push then
     // replace same-session history entries; popping one keeps `sessionId`
     // present, so Vaul has already written a half-open transform but controlled

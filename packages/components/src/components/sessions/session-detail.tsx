@@ -28,7 +28,9 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/ui/button';
-import { useRouter } from '@tanstack/react-router';
+import { useLocation, useRouter } from '@tanstack/react-router';
+import { BrainOwnerSessionStrip } from '@/components/jiangong/brain-owner-session-strip';
+import { returnFromBrainOwner } from '@/components/jiangong/brain-owner-navigation';
 import { usePostHog } from '@posthog/react';
 import {
   buildPendingUserHistoryEntry,
@@ -686,6 +688,7 @@ const SessionDetail = ({
 }) => {
   const { t } = useTranslation();
   const router = useRouter();
+  const brainOwnerVisit = useLocation({ select: (location) => location.state.brainOwnerVisit });
   const postHog = usePostHog();
   const isMobile = useIsMobile();
   const hidesBillingUi = isMobile || isNativeAppShell();
@@ -1637,6 +1640,7 @@ const SessionDetail = ({
 
           return { ...prev, tab: nextTab };
         },
+        state: true,
         replace: true,
       });
     },
@@ -1666,6 +1670,7 @@ const SessionDetail = ({
           }
           return { ...prev, pr: nextPrNumber };
         },
+        state: true,
         replace: !push,
       });
     },
@@ -1696,6 +1701,7 @@ const SessionDetail = ({
           }
           return { ...prev, browser: true };
         },
+        state: true,
         replace: !push,
       });
     },
@@ -3181,7 +3187,10 @@ const SessionDetail = ({
   );
 
   const canUseSmywLeft =
-    !isMobile && isElectronRenderer() && typeof window !== 'undefined' && Boolean(window.ipc?.invoke);
+    !isMobile &&
+    isElectronRenderer() &&
+    typeof window !== 'undefined' &&
+    Boolean(window.ipc?.invoke);
 
   const refreshSmywPreviews = useCallback(async (): Promise<SmywPreviewCandidate[]> => {
     if (!canUseSmywLeft || !window.ipc?.invoke) return [];
@@ -3590,7 +3599,14 @@ const SessionDetail = ({
     if (isSidebarOpen && activeSidebarTab !== null && activeSidebarTab !== 'jiangong') return;
     setIsSidebarOpen(true);
     activateSidebarTab('jiangong');
-  }, [activeSession?.id, activeSession?.wf, activateSidebarTab, activeSidebarTab, isMobile, isSidebarOpen]);
+  }, [
+    activeSession?.id,
+    activeSession?.wf,
+    activateSidebarTab,
+    activeSidebarTab,
+    isMobile,
+    isSidebarOpen,
+  ]);
 
   // Fixed panels are persistable side-panel tabs; Side Chat is an action that
   // creates a new durable session instead, so the two lists stay separate and
@@ -4895,9 +4911,18 @@ const SessionDetail = ({
       />
     );
 
+  const ownerStrip = brainOwnerVisit ? (
+    <BrainOwnerSessionStrip
+      taskId={brainOwnerVisit.taskId}
+      sessionId={sessionId}
+      onBack={isMobile ? undefined : () => returnFromBrainOwner(router.history)}
+    />
+  ) : null;
+
   // Mobile layout
   if (isMobile) {
     const handleMobileSessionBack = () => {
+      if (returnFromBrainOwner(router.history)) return;
       if (onMobileBack) {
         onMobileBack();
       } else if (workspaceSlug) {
@@ -5139,7 +5164,13 @@ const SessionDetail = ({
       // here we only need the session's own flex column.
       <div
         className="relative flex h-full flex-col bg-background"
-        style={{ '--conversation-top-inset': mobileHeaderInset } as CSSProperties}
+        style={
+          {
+            '--conversation-top-inset': ownerStrip
+              ? `calc(${mobileHeaderInset} + 2.5rem)`
+              : mobileHeaderInset,
+          } as CSSProperties
+        }
       >
         <BaseHeader
           truncateTitle={false}
@@ -5175,6 +5206,11 @@ const SessionDetail = ({
             </div>
           }
         />
+        {ownerStrip ? (
+          <div className="absolute inset-x-0 z-30" style={{ top: mobileHeaderInset }}>
+            {ownerStrip}
+          </div>
+        ) : null}
         <MobileSessionTabSheet
           open={mobileTabSheetOpen}
           onOpenChange={setMobileTabSheetOpen}
@@ -6149,10 +6185,7 @@ const SessionDetail = ({
     >
       {smywLeftOpen && smywLeftPath ? (
         <>
-          <div
-            className="h-full min-w-[360px] shrink-0"
-            style={{ width: `${smywLeftWidthPct}%` }}
-          >
+          <div className="h-full min-w-[360px] shrink-0" style={{ width: `${smywLeftWidthPct}%` }}>
             <SmywLeftPreviewPanel
               sessionId={activeSession.id}
               filePath={smywLeftPath}
@@ -6188,7 +6221,16 @@ const SessionDetail = ({
       <div className="h-full min-w-[320px] flex-1 overflow-hidden">
         <DesktopSessionDetailLayout
           defaultSizes={defaultSizes}
-          topBar={tabBar}
+          topBar={
+            ownerStrip ? (
+              <>
+                {tabBar}
+                {ownerStrip}
+              </>
+            ) : (
+              tabBar
+            )
+          }
           chatSurfaces={desktopChatSurfaces}
           terminalDock={<TerminalDockHost />}
           secondaryPanel={desktopSecondaryPanel}

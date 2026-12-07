@@ -32,6 +32,13 @@ export type BrainTask = {
   note?: string;
 };
 
+export function resolveBrainOwnerSession(
+  task: BrainTask,
+  hasSession?: (sessionId: string) => boolean
+): string | undefined {
+  return task.sessionId && hasSession?.(task.sessionId) ? task.sessionId : undefined;
+}
+
 export type BrainTasksBoard = {
   /** 台账自己的更新时间（ISO 字符串） */
   updatedAt?: string;
@@ -81,7 +88,7 @@ export function parseBrainTasks(raw: unknown): BrainTasksBoard | null {
   for (const item of obj.tasks) {
     if (!item || typeof item !== 'object') continue;
     const t = item as Record<string, unknown>;
-    const id = str(t.id) ? t.id as string : undefined;
+    const id = str(t.id) ? (t.id as string) : undefined;
     const title = str(t.title);
     if (!id || !title || seen.has(id)) continue;
     seen.add(id);
@@ -99,7 +106,7 @@ export function parseBrainTasks(raw: unknown): BrainTasksBoard | null {
       owner: str(t.owner),
       startedAt: str(t.startedAt),
       updatedAt: str(t.updatedAt),
-      note: str(t.note) ? t.note as string : undefined,
+      note: str(t.note) ? (t.note as string) : undefined,
     });
   }
   return {
@@ -156,7 +163,10 @@ export function countBrainTasks(tasks: BrainTask[]): Record<BrainTaskStatus, num
  */
 export type BrainLaneCounts = { needsYou: BrainTask[]; running: BrainTask[] };
 
-export function brainLaneCounts(board: BrainTasksBoard | null, nowMs: number): BrainLaneCounts | null {
+export function brainLaneCounts(
+  board: BrainTasksBoard | null,
+  nowMs: number
+): BrainLaneCounts | null {
   if (!board || board.tasks.length === 0) return null;
   if (brainLedgerStaleDays(board, nowMs) > 0) return null;
   return {
@@ -181,7 +191,13 @@ export function brainDeadlineTime(deadline: string | undefined, now: Date): numb
   const match = /^(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})$/.exec(text);
   if (!match) return 0;
   const at = (year: number) =>
-    new Date(year, Number(match[1]) - 1, Number(match[2]), Number(match[3]), Number(match[4])).getTime();
+    new Date(
+      year,
+      Number(match[1]) - 1,
+      Number(match[2]),
+      Number(match[3]),
+      Number(match[4])
+    ).getTime();
   const candidates = [at(now.getFullYear()), at(now.getFullYear() + 1)].filter((t) =>
     Number.isFinite(t)
   );
@@ -208,7 +224,9 @@ export function fmtBrainTime(iso: string | undefined, now: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const sameDay =
-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
   return sameDay ? hhmm : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`;
 }
 

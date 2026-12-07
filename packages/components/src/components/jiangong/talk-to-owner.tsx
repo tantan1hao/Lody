@@ -53,19 +53,21 @@ export function TalkToOwnerButton({
   onOpen,
   className,
   onOpenTask,
+  taskOpensSession,
   unavailableReason,
 }: {
   sessionId?: string | null;
   onOpen: (id: string) => void;
   className?: string;
   onOpenTask?: () => void;
+  taskOpensSession?: boolean;
   unavailableReason?: string;
 }) {
   const { t } = useTranslation();
   return (
     <button
       type="button"
-      aria-haspopup={onOpenTask ? 'dialog' : undefined}
+      aria-haspopup={onOpenTask && !taskOpensSession ? 'dialog' : undefined}
       onClick={(event) => {
         event.stopPropagation();
         if (onOpenTask) onOpenTask();
